@@ -79,4 +79,3 @@ export const PgTransactor = {
     return Transactor.make({ kind: (params.kind ?? "pg") as K, driver: driver(params.db) });
   },
 };
-

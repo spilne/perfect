@@ -469,10 +469,12 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     const pg = PgTransactor.make({ db });
 
     await run(
-      pg.transact(function* () {
-        yield* insertItem(pg, "tx_commit", "a");
-        yield* insertItem(pg, "tx_commit", "b");
-      }).orDie(),
+      pg
+        .transact(function* () {
+          yield* insertItem(pg, "tx_commit", "a");
+          yield* insertItem(pg, "tx_commit", "b");
+        })
+        .orDie(),
     );
 
     expect(await countItems(sqlClient, "tx_commit")).toBe(2);
@@ -502,13 +504,15 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     let seenInside = -1;
 
     await run(
-      pg.transact(function* () {
-        yield* insertItem(pg, "tx_isolation", "a");
-        seenInside = yield* fromPromise(
-          () => countItems(other, "tx_isolation"),
-          (cause) => cause,
-        ).orDie();
-      }).orDie(),
+      pg
+        .transact(function* () {
+          yield* insertItem(pg, "tx_isolation", "a");
+          seenInside = yield* fromPromise(
+            () => countItems(other, "tx_isolation"),
+            (cause) => cause,
+          ).orDie();
+        })
+        .orDie(),
     );
 
     expect(seenInside).toBe(0);
@@ -534,7 +538,7 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     expect(await countItems(sqlClient, "tx_commit")).toBe(2); // the pool still works
   }, 20_000);
 
-  it("pg-transactor: a second transactor left at \"pg\" cannot use the first one's transaction", async () => {
+  it('pg-transactor: a second transactor left at "pg" cannot use the first one\'s transaction', async () => {
     await sqlClient`CREATE TABLE tx_same_kind (id text PRIMARY KEY)`;
     const main = PgTransactor.make({ db });
     const billing = PgTransactor.make({ db });
