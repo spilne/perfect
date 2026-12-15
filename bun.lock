@@ -29,7 +29,7 @@
     },
     "packages/core": {
       "name": "@spilne/perfect-core",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "devDependencies": {
         "effect": "^4.1.0",
         "mitata": "^1.0.34",
@@ -37,9 +37,9 @@
     },
     "packages/http": {
       "name": "@spilne/perfect-http",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-core": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
       },
       "devDependencies": {
         "axios": "^1.21.0",
@@ -52,11 +52,11 @@
     },
     "packages/http-otel": {
       "name": "@spilne/perfect-http-otel",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
         "@opentelemetry/api": "^1.10.0",
-        "@spilne/perfect-core": "^0.7.0",
-        "@spilne/perfect-http": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
+        "@spilne/perfect-http": "^0.7.1",
       },
     },
     "packages/integration": {
@@ -79,16 +79,16 @@
     },
     "packages/kafka": {
       "name": "@spilne/perfect-kafka",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-core": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
       },
     },
     "packages/kafka-kafkajs": {
       "name": "@spilne/perfect-kafka-kafkajs",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-kafka": "^0.7.0",
+        "@spilne/perfect-kafka": "^0.7.1",
       },
       "devDependencies": {
         "kafkajs": "^2.2.4",
@@ -99,9 +99,9 @@
     },
     "packages/kafka-platformatic": {
       "name": "@spilne/perfect-kafka-platformatic",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-kafka": "^0.7.0",
+        "@spilne/perfect-kafka": "^0.7.1",
       },
       "devDependencies": {
         "@platformatic/kafka": "^2.14.0",
@@ -112,9 +112,9 @@
     },
     "packages/net": {
       "name": "@spilne/perfect-net",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-core": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
       },
       "devDependencies": {
         "@bufbuild/protobuf": "^2.2.0",
@@ -137,17 +137,17 @@
     },
     "packages/otel": {
       "name": "@spilne/perfect-otel",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
         "@opentelemetry/api": "^1.10.0",
-        "@spilne/perfect-core": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
       },
     },
     "packages/postgres": {
       "name": "@spilne/perfect-postgres",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-core": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
         "drizzle-orm": "0.45.4",
         "postgres": "^3.4.5",
       },
@@ -157,9 +157,9 @@
     },
     "packages/redis": {
       "name": "@spilne/perfect-redis",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-core": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
       },
       "devDependencies": {
         "ioredis": "^5.7.0",
@@ -168,27 +168,27 @@
     },
     "packages/swc-plugin": {
       "name": "@spilne/perfect-swc-plugin",
-      "version": "0.7.0",
+      "version": "0.7.1",
     },
     "packages/topology": {
       "name": "@spilne/perfect-topology",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-core": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
       },
     },
     "packages/transform": {
       "name": "@spilne/perfect-transform",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "devDependencies": {
         "@swc/core": "1.16.20",
       },
     },
     "templates/stackblitz": {
       "name": "perfect-stackblitz-playground",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "dependencies": {
-        "@spilne/perfect-core": "^0.7.0",
+        "@spilne/perfect-core": "^0.7.1",
       },
       "devDependencies": {
         "typescript": "^7.0.2",

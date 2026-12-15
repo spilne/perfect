@@ -1,3 +1,7 @@
+## 0.7.1 (2026-12-15)
+
+This was a version bump only, there were no code changes.
+
 ## 0.7.0 (2026-12-15)
 
 ### 🚀 Features
