@@ -1,7 +1,12 @@
 # Networking
 
-`@spilne/perfect-net` sends typed messages over TCP, Unix domain sockets and
-TLS, as effects. It runs on Node and Bun (it uses `node:net` and `node:tls`).
+Use a typed connection for a worker that sends progress updates to a
+coordinator. Add channels when several jobs share one connection. If the
+worker can reconnect, decide which messages are safe to replay and test
+disconnects with the simulated network before opening a real socket.
+
+`@spilne/perfect-net` supports TCP, Unix domain sockets, TLS and WebSockets
+on Node and Bun.
 
 ```bash
 bun add @spilne/perfect-net
@@ -55,10 +60,7 @@ const replies = await eff(function* () {
 })
   .orDie()
   .run();
-assertEq(replies, [
-  { type: "pong", n: 1 },
-  { type: "pong", n: 2 },
-]);
+console.log(replies); // → [ { type: "pong", n: 1 }, { type: "pong", n: 2 }, ]
 ```
 
 <!-- @end -->
@@ -83,10 +85,7 @@ const chained = await Tcp.listen({ host: "127.0.0.1", port: 0 }, { codec, handle
   )
   .orDie()
   .run();
-assertEq(chained, [
-  { type: "pong", n: 1 },
-  { type: "pong", n: 2 },
-]);
+console.log(chained); // → [ { type: "pong", n: 1 }, { type: "pong", n: 2 }, ]
 ```
 
 <!-- @end -->
@@ -136,11 +135,7 @@ const ticks = await WebSocketClient.connect(url, { codec, text: true })
   .use((feed) => feed.send({ symbol: "ACME" }).flatMap(() => feed.messages.take(3).toArray()))
   .orDie()
   .run();
-assertEq(ticks, [
-  { symbol: "ACME", price: 101 },
-  { symbol: "ACME", price: 102 },
-  { symbol: "ACME", price: 103 },
-]);
+console.log(ticks); // → [ { symbol: "ACME", price: 101 }, { symbol: "ACME", price: 102 }, { symbol: "ACME", price: 103 }, ]
 ```
 
 <!-- @end -->
@@ -328,10 +323,7 @@ const [primary, backup] = ring.owners("customer-42", 2); // for a replica
 const moves = ring.moved(ring.with("worker-4"), customers);
 console.log(primary); // → owner
 console.log(backup !== primary); // → true
-assertEq(
-  moves.every((move) => move.to === "worker-4"),
-  true,
-);
+console.log(moves.every((move) => move.to === "worker-4")); // → true
 ```
 
 <!-- @end -->

@@ -1,13 +1,17 @@
 # Error handling
 
-Two kinds of errors flow through Perfect:
+A missing shipping rate can produce a message for the customer. A broken
+invariant needs investigation. A disconnected client may no longer need
+the quote. Give each case a different path.
 
-- **Typed failures** (`Throws<E>`) — expected, recoverable. You opt in by
-  calling `fail(e)`.
-- **Defects** (`Cause.Die`) — unexpected. Caused by `throw` inside a `sync`
-  body, programming mistakes, OOM, etc. Not in the typed channel.
+| Situation | How it appears | What to do |
+| --- | --- | --- |
+| Expected business outcome | `fail(error)` adds `Throws<E>` | Recover from one case with `.catchTag`. Let other typed failures reach the caller. |
+| Unexpected exception | A throw inside `sync` becomes `Cause.Die` | Inspect the cause with `.runExit()` and fix the underlying defect. |
+| Work was cancelled | `Cause.Interrupt` | Let scoped cleanup run. Ordinary `.catch` leaves cancellation intact. |
 
-There's also `Cause.Interrupt` for cooperative cancellation.
+Use `.catch` when every typed failure has the same recovery. For example,
+a page may hide an optional recommendation panel if any lookup fails.
 
 ## Typed failures with `.catch`
 

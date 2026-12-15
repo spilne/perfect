@@ -1,9 +1,13 @@
 # Stateful Topologies
 
-Use `Stream` for general pull-based transformations. Use
-`@spilne/perfect-topology` for long-running event processing that needs keyed state,
-windows, joins, deduplication, checkpoints, partition ownership, or distributed
-shuffle stages.
+Use a [stream](./09-streams.md) to filter and enrich orders as they arrive.
+For a running total per store that must survive restarts, use a topology.
+Choose the store ID as the key, decide whether late orders belong in an
+earlier time window, and pick a state backend that can restore progress.
+
+Check [delivery guarantees](#delivery-guarantees) before choosing a sink.
+A restart can replay an event, so the sink may need to recognize duplicate
+order IDs.
 
 ## Build and run
 

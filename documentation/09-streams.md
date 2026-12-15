@@ -1,7 +1,14 @@
 # Streams
 
-Lazy, fused, effect-typed sequences. Adjacent pure operators (`map` /
-`filter` / `tap`) compile to a single chunk walk for performance.
+For a large order export, read rows as they arrive, filter cancelled
+orders, then enrich the rest with `.parEvalMap(8, lookup)`. At most eight
+lookups run at once and the output keeps input order. If a slow lookup
+should never hold up faster results, use `.parEvalMapUnordered`.
+
+Choose a terminal operation before running the stream. Use `.drain()`
+when the work happens in effects along the way. Use `.toArray()` only
+when the complete result fits in memory. For a preview, put `.take(20)`
+before `.toArray()` so the source can stop early.
 
 ## Build a stream
 

@@ -1,17 +1,20 @@
 # Resilience + Coordination Primitives
 
-Interface-first primitives for production coordination: rate limiting,
-circuit breaking, bulkheads, request deduplication, weighted permits, queues, broadcast,
-reactive state, barriers, latches, deferred values, and resource pooling.
+Choose a primitive by deciding what must be limited or shared. For example,
+a catalog can receive ten simultaneous requests for the same SKU and still
+need to respect a provider-wide request budget. Those are separate problems.
 
-All are **interface-first** — the in-process implementation ships with
-`@spilne/perfect-core`, but distributed backends (Redis, Postgres, etc.) can
-implement the same `Eff`-typed interface and slot in via Layer.
+| Symptom | Tool | What changes |
+| --- | --- | --- |
+| Ten callers fetch the same SKU at once | `Singleflight` | Callers share one in-flight lookup for that key. |
+| A page needs prices for many different SKUs | `RequestResolver` | Batch independent requests into a backend call. |
+| Too many requests per second | `RateLimiter` | Control admission over time. |
+| Too many requests in flight | `Semaphore` | Limit concurrent work with permits. |
+| The waiting line itself needs a cap | `Bulkhead` | Bound active and waiting work. |
+| A dependency repeatedly fails | `CircuitBreaker` | Stop sending ordinary traffic while the circuit is open. |
 
-The backend effect parameter defaults to `never` for in-process use. Remote
-implementations keep their failures visible, such as `Throws<RedisError>` or
-`Throws<PostgresError>`, without changing callers that depend on the shared
-interface.
+Core implementations coordinate callers in one process. For a limit shared
+by several replicas, see the [distributed backends](./17-distributed-backends.md).
 
 ## Queue
 
@@ -317,10 +320,7 @@ const CustomerById = RequestResolver.make({
 
 const orders = [{ customer: "c1" }, { customer: "c2" }, { customer: "c1" }];
 const customers = await all(orders.map((order) => CustomerById.get(order.customer))).run();
-assertEq(
-  customers.map((customer) => customer?.name),
-  ["customer c1", "customer c2", "customer c1"],
-);
+console.log(customers.map((customer) => customer?.name)); // → ["customer c1", "customer c2", "customer c1"]
 console.log(queries); // → [["c1", "c2"]]
 ```
 

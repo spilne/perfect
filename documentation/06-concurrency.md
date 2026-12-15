@@ -1,8 +1,20 @@
 # Concurrency
 
-Structured concurrency via fibers — lightweight green threads scheduled
-cooperatively. Forked fibers are tied to the parent's scope; if the parent
-is interrupted, children are interrupted too.
+A dashboard needs a profile and recent orders. Start both with
+`all({ profile, orders })` and destructure the result by name. If each
+order then needs a separate lookup, use `forEachPar` with a concurrency
+limit so a large account cannot exhaust the connection pool.
+
+| Goal | Choose |
+| --- | --- |
+| Collect a fixed set of independent results | `all` with a record or tuple |
+| Bound the number of active lookups | `forEachPar(items, lookup, { concurrency: 8 })` |
+| Accept the first successful replica response | `raceSuccess` |
+| Start work now and decide later when to wait or cancel | `fork`, then `join` or `interrupt` |
+
+Child fibers are tied to their parent by default. Interrupting the parent
+also interrupts its children. Keep operations sharing a single
+[transaction handle](./02-effects.md#transactions) sequential.
 
 ## Fork and join
 

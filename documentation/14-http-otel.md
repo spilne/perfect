@@ -1,7 +1,10 @@
 # HTTP — OpenTelemetry
 
-`@spilne/perfect-http-otel` provides drop-in OpenTelemetry tracing for
-`@spilne/perfect-http`. Two integration points compose independently:
+When checkout slows down, a client span tells you how long the payment
+request took. Trace propagation lets you follow that request into the
+payment service. Install the middleware for timing, the transport for
+propagation, or both for an end-to-end trace. Review redaction before
+exporting URLs that can contain customer identifiers.
 
 | Piece | What it does |
 |---|---|

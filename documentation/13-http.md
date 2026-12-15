@@ -1,9 +1,14 @@
 # HTTP
 
-`@spilne/perfect-http` is the typed-effect HTTP client. Three tiers of fetch, a
-configurable client with middleware, retry with full outcome control, native
-streaming (text / lines / NDJSON / SSE), typed error response bodies, and a
-test-double mock — all returning `Eff<A, Throws<HttpClientError>>`.
+Choose the smallest API that owns the behavior you need.
+
+| Task | Start with |
+| --- | --- |
+| Inspect headers or handle a custom status yourself | `httpFetch` for a raw `Response` |
+| Turn a non-success status into a typed failure | `httpFetchOk` |
+| Decode an API response and validate its shape | `httpRequest` with a schema |
+| Share authentication or retry behavior across routes | `HttpClient` with middleware |
+| Test a 503 followed by a successful response | `mock.onSequence(...)` on a `MockHttpClient` |
 
 ```bash
 bun add @spilne/perfect-http

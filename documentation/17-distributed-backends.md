@@ -1,8 +1,12 @@
 # Redis and PostgreSQL Backends
 
-Remote implementations retain the same core interfaces while adding typed
-driver failures. Callers can swap in-process and distributed implementations
-without changing their coordination logic.
+When several replicas share a request budget, an in-process limiter gives
+each replica its own allowance. Use a shared limiter in Redis or PostgreSQL
+to enforce one budget across the service.
+
+If your orders already live in PostgreSQL, [publish an event with each insert](#postgresql-transactions)
+using PGMQ. For a processor that also tracks source positions and state,
+see [transactional topology delivery](#transactional-topology-delivery).
 
 ## Redis
 
@@ -77,6 +81,7 @@ the public `DrizzleDb` type also accepts other Drizzle PostgreSQL drivers.
 | `PgChangeStream` | LISTEN/NOTIFY wakeups with offset-based polling replay so notifications are not the durability boundary |
 | `PgRateLimiter` / `PgThrottle` | cross-instance admission and pacing |
 | `PgSingleflight` | one leader execution per distributed key |
+| `PgTransactor` | group Drizzle writes and PGMQ publications in one transaction |
 | `PgRef` | transactional shared reference |
 | `PgLeaderElection` | session advisory-lock leadership with explicit release |
 | `PgStateBackend` | durable keyed state and checkpoint storage |
@@ -118,7 +123,58 @@ for queue creation, batched send, read/pop, delete/archive, visibility changes,
 metrics, notifications, and FIFO index creation. Use those when the
 `Streamable`/`Sinkable`/`Acknowledgeable` wrapper is not the desired boundary.
 
+### PostgreSQL transactions
+
+If an order commits and the process stops before publishing its event, a
+worker can miss the order. Put the insert and the PGMQ send in one
+`PgTransactor` transaction. A failed send then rolls back the insert, and
+workers can only see the event after commit.
+
+This example assumes the PGMQ extension and an `orders` table with a text
+primary key named `id`. Use the same database for the queue and transactor.
+
+```ts
+import { sql } from "drizzle-orm";
+import { fromPromise } from "@spilne/perfect-core";
+import { createPostgresDb, PgTransactor, PostgresError } from "@spilne/perfect-postgres";
+import { PgmqQueue } from "@spilne/perfect-postgres/pgmq";
+
+const db = createPostgresDb(process.env.DATABASE_URL!);
+const pg = PgTransactor.make({ db });
+const events = await PgmqQueue.create<{ orderId: string }>(db, "order_created");
+
+const insertOrder = (orderId: string) =>
+  pg.withHandle(({ db: tx }) =>
+    fromPromise(
+      () => tx.execute(sql`insert into orders (id) values (${orderId})`),
+      (cause) => new PostgresError({ operation: "insertOrder", cause }),
+    ),
+  );
+
+const placeOrder = (orderId: string) =>
+  pg.transact(function* () {
+    yield* insertOrder(orderId);
+    yield* events.publishIn(pg, { orderId });
+  });
+
+const outcome = await placeOrder("order-42").runExit();
+```
+
+Use the `tx` passed to `withHandle` for queries. Calling the outer `db`
+or using ordinary `events.publish` would bypass this transaction. Keep
+operations sequential because they share one connection.
+
+`placeOrder` carries `Commits<"pg">` and can fail with `PostgresError` or
+`PgmqQueueError`. An interruption during commit can still leave a committed
+order. Check the order ID before retrying and make consumers idempotent.
+See [transaction semantics](./02-effects.md#transactions) and the
+[PostgreSQL reference](../packages/postgres/README.md#transactions).
+
 ## Transactional topology delivery
+
+For a topology, the runtime manages source progress and acknowledgement
+alongside output. Use the backend contract below for that workflow.
+
 
 `PgPartitionedStateBackend` stores partition-scoped state, source progress,
 checkpoints, dedupe records, owner leases, and fencing epochs. When a

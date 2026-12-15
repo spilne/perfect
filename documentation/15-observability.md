@@ -1,5 +1,10 @@
 # Observability
 
+Use a metric to see whether checkout latency is rising, a trace to find
+the slow call, and a structured log to inspect one failed order. Put
+order IDs in log fields or span attributes. Keep metric labels bounded
+with values such as the operation name and outcome.
+
 Perfect exposes logging, tracing, and metrics as core services. The default
 runtime includes a console logger, a no-op tracer, and an in-memory metrics
 registry; application code can replace any of them with `provide` or `Layer`.

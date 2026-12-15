@@ -1,26 +1,31 @@
-# Perfect — documentation
+# Perfect for TypeScript services
 
-A TypeScript effect runtime. Effects are values you build, compose, and run —
-typed errors, dependency injection, structured concurrency, resource safety,
-with typed errors and service requirements tracked in the type system.
-Defects, interruption, and resource lifetimes are runtime concerns.
+A checkout has several ways to fail. A shipping rate can be missing, an item
+can sell out, or a database write can fail after a customer clicks **Pay**.
+Perfect lets you decide where to recover, what must roll back together, and
+which work to cancel. TypeScript tracks the errors and services left at each step.
 
-```ts
-import { eff, succeed, run } from "@spilne/perfect-core";
+## Start with a task
 
-const program = eff(function* () {
-  const a = yield* succeed(21);
-  const b = yield* succeed(2);
-  return a * b;
-});
+| I want to… | Start here |
+| --- | --- |
+| Show a fallback price or message | [Handle a missing shipping rate](./01-getting-started.md#your-first-program) with `.catchTag` |
+| Reserve every item or leave stock unchanged | [Try a transaction in memory](./02-effects.md#transactions) |
+| Save an order and queue its event together | [Use PostgreSQL and PGMQ](./17-distributed-backends.md#postgresql-transactions) |
+| Load independent parts of a dashboard | [Run named effects with `all`](./06-concurrency.md) |
+| Stop work when a client disconnects | [Pass an abort signal to the runner](./02-effects.md#running) and [scope resources](./07-resources-and-scopes.md) |
+| Call a flaky API | [Handle HTTP failures](./13-http.md) and [retry transient errors](./08-retry-and-schedule.md) |
+| Import a large file with limited parallelism | [Process a stream](./09-streams.md) with `parEvalMap` |
+| Check a discount rule across hundreds of carts | [Generate reproducible inputs](./10-testing.md#test-a-discount-rule) |
+| Process events across restarts | [Choose a delivery guarantee](./18-topologies.md#delivery-guarantees) |
 
-console.log(await run(program)); // 42
-```
+New to effects? Start with [your first program](./01-getting-started.md)
+or edit an example in the [playground](./playground.md).
 
 ## Guide
 
 1. [Getting started](./01-getting-started.md) — install, first program, three syntaxes
-2. [Effects](./02-effects.md) — `Eff<A, S>`, `Throws<E>`, `Needs<D>`
+2. [Effects](./02-effects.md) — `Eff<A, S>`, `Throws<E>`, `Needs<D>`, transactions
 3. [Syntax](./03-syntax.md) — generator vs `.flatMap` vs `eff($)` rewriter
 4. [Services and Layers](./04-services-and-layers.md) — typed dependency injection
 5. [Error handling](./05-error-handling.md) — `.catch`, `.catchTag`, `Cause`, defects vs failures
@@ -35,7 +40,7 @@ console.log(await run(program)); // 42
 14. [HTTP — OpenTelemetry](./14-http-otel.md) — tracing middleware + W3C `traceparent` injection
 15. [Observability](./15-observability.md) — structured logging, spans, metrics, general OTel bridge
 16. [Messaging contracts and Kafka](./16-messaging.md) — connector capabilities, codecs, acknowledgements, drivers
-17. [Redis and PostgreSQL backends](./17-distributed-backends.md) — distributed primitives, Redis Streams, PGMQ
+17. [Redis and PostgreSQL backends](./17-distributed-backends.md) — distributed primitives, Redis Streams, PostgreSQL transactions, PGMQ
 18. [Stateful topologies](./18-topologies.md) — keyed state, windows, shuffle stages, delivery guarantees
 19. [Package map](./19-packages.md) — every public package, adapter, internal validation workspace, and subpath export
 20. [Networking](./20-networking.md) — typed TCP and WebSocket connections, channels, reconnecting, gossip clusters, hash rings, a network simulator
@@ -67,7 +72,7 @@ bun test packages/core/test/examples.test.ts
 Embedded code blocks in `.md` files are generated from `examples/` via
 `bun documentation/build.ts`. CI runs `bun documentation/build.ts --check` —
 if anyone edits an embedded example without rebuilding, the docs go red.
-The example test covers the core, HTTP, and HTTP tracing example files.
+The example test runs standalone TypeScript examples across the workspace.
 Embedded blocks are excerpts: some use shared fixtures from their source file,
 such as `StubTransport`, `UserSchema`, or `tick`. Run the full example file for
 that setup. Connector snippets require the stated external services; the

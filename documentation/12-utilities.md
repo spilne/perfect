@@ -1,5 +1,11 @@
 # Utilities
 
+A service that refreshes exchange rates needs a cache lifetime, a provider
+URL, and a way to finish in-flight work on shutdown. Read the URL with
+`Config`, express the lifetime with `Duration`, and use `cachedBy` when
+each currency pair needs its own cached result. To merge only simultaneous
+requests, see [Singleflight](./11-resilience-and-coordination.md#singleflight).
+
 ## Duration
 
 Type-safe time arithmetic. Eliminates magic millisecond numbers in your
@@ -287,10 +293,7 @@ console.log(String(loaded.apiKey)); // → "<secret>"
 const broken = await provide(settings, ConfigProvider, new TestConfigProvider({ APP_ENV: "qa" }))
   .either()
   .run();
-assertEq(
-  broken._tag === "Left" ? broken.left.message : "",
-  'DATABASE_URL is not set; APP_ENV: "qa" is not one of dev, prod; API_KEY is not set',
-);
+console.log(broken._tag === "Left" ? broken.left.message : ""); // → 'DATABASE_URL is not set; APP_ENV: "qa" is not one of dev, prod; API_KEY is not set'
 ```
 
 <!-- @end -->
@@ -334,10 +337,7 @@ const loadConfig = eff(function* () {
 
 const files = new TestFileSystem({ "/etc/app.conf": "debug=true\n" });
 console.log(await provide(loadConfig, FileSystem, files).run()); // → "debug=true"
-assertEq(
-  await provide(loadConfig, FileSystem, new TestFileSystem()).run(),
-  "missing /etc/app.conf",
-);
+console.log(await provide(loadConfig, FileSystem, new TestFileSystem()).run()); // → "missing /etc/app.conf"
 ```
 
 <!-- @end -->

@@ -1,9 +1,9 @@
 # Effects
 
-The `Eff<A, S>` type is the heart of Perfect. Building one describes what you
-*want* to happen; running it makes it happen. The `S` parameter is a flat
-union of effect tags — typed errors (`Throws<E>`), service dependencies
-(`Needs<D>`), and other markers — that the type system uses to keep you honest.
+When you call a store method, hover over its return type. The first argument
+of `Eff<A, S>` tells you what you get on success. The second shows what the
+caller must handle or provide, and which resources the operation can commit.
+Build the effect in your domain code and run it at the application boundary.
 
 ## The shape
 
@@ -87,6 +87,62 @@ await run(wired);
 
 Calling `run` on an effect that still has unhandled `Throws` or `Needs`
 shows a TypeScript error pointing at the unhandled tags.
+
+## Transactions
+
+A shopper orders a mug and some tea. The mug is available, but the tea is
+sold out. The first reservation must roll back when the second fails.
+Use `Transactor.memory()` to exercise that rule without a database.
+
+<!-- @embed packages/core/examples/18-storefront.ts#reserve-stock -->
+
+```ts
+import { eff, fail, succeed, Transactor } from "@spilne/perfect-core";
+
+const { transactor, table } = Transactor.memory();
+const stock = table<number>("stock");
+await transactor.transact(stock.set("mug", 5)).run();
+
+const reserve = (sku: string) =>
+  eff(function* () {
+    const available = (yield* stock.get(sku)) ?? 0;
+    if (available === 0) return yield* fail({ _tag: "SoldOut" as const, sku });
+    yield* stock.set(sku, available - 1);
+  });
+
+const checkout = transactor.transact(function* () {
+  yield* reserve("mug");
+  yield* reserve("tea");
+  return "confirmed";
+});
+
+const message = await checkout.catchTag("SoldOut", ({ sku }) => succeed(`Sold out: ${sku}`)).run();
+console.log(message); // → "Sold out: tea"
+console.log(stock.snapshot().get("mug")); // → 5
+```
+
+<!-- @end -->
+
+The final count is still five. The placement of `.catchTag` matters here.
+The failure leaves the transaction before the handler turns it into a
+message. Recovering **inside** the transaction would let the body succeed
+and commit the mug reservation.
+
+| Expression | What TypeScript tracks |
+| --- | --- |
+| `stock.get("mug")` | `Tx<"memory", MemoryTxHandle>` requires an open transaction. |
+| `reserve("mug")` | The same transaction requirement plus a possible `SoldOut` failure. |
+| `transactor.transact(...)` | Supplies the handle, preserves typed errors and records `Commits<"memory">`. |
+| `checkout.catchTag("SoldOut", ...)` | Only the commit marker remains. `.run()` accepts it. |
+
+Use a distinct `kind` for each independent resource. The commit marker lets
+TypeScript reject a transaction that tries to commit a different resource,
+even when the inner call already supplied its own handle. Nesting the same
+transactor joins the open transaction without creating a savepoint.
+
+Only writes through the transaction participate in rollback. For email or
+other external work, [enqueue an event in the same PostgreSQL transaction](./17-distributed-backends.md#postgresql-transactions)
+and let a worker deliver it after commit.
 
 ## Pure values, side effects, and laziness
 

@@ -1,8 +1,14 @@
 # Retry and Schedule
 
-Retry transient failures with controlled backoff and jitter. Use the fluent
-`.retry(policy)` method on any effect; pass either an inline config or a
-`RetryPolicy` builder for richer behavior.
+Retry a catalog lookup when the service is temporarily unavailable.
+A missing product usually needs a different response, so separate that
+case before applying a retry policy. Each attempt runs the effect again.
+Create the request inside the effect so a retry starts a fresh request.
+
+Use `.retry({ times, delay })` for a small fixed budget. For a shared
+service, use exponential backoff with jitter to spread out retries.
+Before retrying a write, decide how the server will recognize a duplicate.
+A lost response can hide a successful commit.
 
 ## Inline config
 

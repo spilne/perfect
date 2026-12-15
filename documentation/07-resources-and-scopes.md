@@ -1,8 +1,13 @@
 # Resources and Scopes
 
-Anything you acquire — file handles, db connections, locks, subscriptions —
-needs to be released. Perfect guarantees release runs on success, failure,
-*and* interrupt via `acquireRelease` and `scoped`.
+When a request opens a connection to send one report, call
+`connectionResource.use(sendReport)`. The connection closes as soon as
+that effect finishes, including when the client cancels the request.
+
+For a job that needs a file and a connection across several steps, acquire
+both inside one `scoped` program. Each successful acquisition registers
+its release immediately, so a failure opening the second resource still
+releases the first. Use `.ensuring` for cleanup such as clearing a busy flag.
 
 ## acquireRelease
 

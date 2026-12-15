@@ -1,7 +1,9 @@
 # Testing
 
-Time, randomness, and IO are services in Perfect — which means tests can
-swap in deterministic implementations.
+To check a retry policy, run the real policy against a virtual clock and
+assert both the elapsed time and the logged attempts. To reproduce a
+random failure, supply a seeded `TestRandom`. For input combinations you
+might overlook, [generate carts and test a discount rule](#test-a-discount-rule).
 
 ## TestRuntime
 
@@ -29,10 +31,7 @@ const answer = await t.runAdvancing(
 console.log(answer); // → "ok"
 // waited 1 s, then 2 s, in test time
 console.log(t.clock.now()); // → 3_000
-assertEq(
-  t.logger.atLevel("warn").map((entry) => entry.message),
-  ["attempt 1 failed", "attempt 2 failed"],
-);
+console.log(t.logger.atLevel("warn").map((entry) => entry.message)); // → ["attempt 1 failed", "attempt 2 failed"]
 ```
 
 <!-- @end -->
@@ -219,20 +218,48 @@ that doesn't pass one; set it back when the test ends.
 
 ## Property-based testing — `Gen` and `forAll`
 
-Lightweight property testing built on the same Random service:
+### Test a discount rule
+
+A coupon can reduce a cart total to zero. It should never make the total
+negative or raise it above the subtotal. Generate both inputs together and
+let TypeScript infer their types from the shape.
+
+<!-- @embed packages/core/examples/18-storefront.ts#discount -->
 
 ```ts
-import { Gen, forAll, provide, Random, TestRandom } from "@spilne/perfect-core";
+import { forAll, Gen, provide, Random, TestRandom } from "@spilne/perfect-core";
 
-const positiveInts = Gen.int(1, 1000);
+const cart = Gen.object({
+  subtotal: Gen.int(0, 100_001),
+  coupon: Gen.int(0, 5_001),
+});
+const total = (subtotal: number, coupon: number) => Math.max(0, subtotal - coupon);
 
-const property = forAll(positiveInts, 100, (n) => n + 0 === n);
+const check = forAll(cart, 500, ({ subtotal, coupon }) => {
+  const due = total(subtotal, coupon);
+  return due >= 0 && due <= subtotal;
+});
 
-// .orDie() because a failed property is a typed PropertyFailure, and run()
-// only accepts effects whose errors are handled.
-await provide(property, Random, new TestRandom(42)).orDie().run();
-// passes for all 100 generated values, or rejects with the counterexample
+await provide(check, Random, new TestRandom(42)).orDie().run();
 ```
+
+<!-- @end -->
+
+Try removing `Math.max(0, ...)` from `total`. The first oversized coupon
+stops the run. To inspect the counterexample, replace the final line with
+the following handler. It receives the original cart and the one-based
+attempt number.
+
+```ts
+import { succeed } from "@spilne/perfect-core";
+
+const report = check.catch(({ value, attempt }) =>
+  succeed({ cart: value, attempt }),
+);
+console.log(await provide(report, Random, new TestRandom(42)).run());
+```
+
+A passing run returns `undefined`.
 
 `forAll` shares the same random source between the generator and the
 predicate. The predicate can return a boolean or an effect that reads

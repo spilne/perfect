@@ -10,7 +10,7 @@ workspace package to its detailed guide and package reference.
 
 | Package | Purpose | Detailed guide |
 | --- | --- | --- |
-| `@spilne/perfect-core` | `Eff`, typed errors/dependencies, fibers, scopes, streams, concurrency, observability services, and connector contracts | [Core guide](./02-effects.md), [Streams](./09-streams.md), [package reference](../packages/core/README.md) |
+| `@spilne/perfect-core` | `Eff`, typed errors and dependencies, `Transactor.memory()`, `Tx`, `Commits`, fibers, scopes, streams, concurrency, observability services, and connector contracts | [Core guide](./02-effects.md), [Transactions](./02-effects.md#transactions), [Streams](./09-streams.md), [package reference](../packages/core/README.md) |
 | `@spilne/perfect-http` | Typed HTTP client, middleware, retries, streaming decoders, and mocks | [HTTP](./13-http.md), [package reference](../packages/http/README.md) |
 | `@spilne/perfect-http-otel` | HTTP client spans, W3C trace propagation, and attribute redaction | [HTTP OpenTelemetry](./14-http-otel.md), [package reference](../packages/http-otel/README.md) |
 | `@spilne/perfect-otel` | General OpenTelemetry bridge for the core `Tracer` and `Metrics` services | [Observability](./15-observability.md), [package reference](../packages/otel/README.md) |
@@ -18,7 +18,7 @@ workspace package to its detailed guide and package reference.
 | `@spilne/perfect-kafka-kafkajs` | KafkaJS driver adapter for Bun and Node.js | [Kafka drivers](./16-messaging.md#drivers), [package reference](../packages/kafka-kafkajs/README.md) |
 | `@spilne/perfect-kafka-platformatic` | Platformatic Kafka driver adapter and bounded native-stream bridge for Node.js | [Kafka drivers](./16-messaging.md#drivers), [package reference](../packages/kafka-platformatic/README.md) |
 | `@spilne/perfect-redis` | Distributed coordination primitives, cache/state backends, Redis Streams, and Pub/Sub | [Redis backend](./17-distributed-backends.md#redis), [package reference](../packages/redis/README.md) |
-| `@spilne/perfect-postgres` | PostgreSQL coordination, queues, change streams, state, and the `@spilne/perfect-postgres/pgmq` subpath | [PostgreSQL backend](./17-distributed-backends.md#postgresql), [package reference](../packages/postgres/README.md) |
+| `@spilne/perfect-postgres` | `PgTransactor`, PostgreSQL coordination, queues, change streams, state, and the `@spilne/perfect-postgres/pgmq` subpath | [PostgreSQL backend](./17-distributed-backends.md#postgresql), [Write and publish](./17-distributed-backends.md#postgresql-transactions), [package reference](../packages/postgres/README.md) |
 | `@spilne/perfect-net` | TCP, Unix-socket, TLS and WebSocket connections as effects, typed message codecs (JSON, MessagePack, Protobuf), channels over one connection, reconnecting connections, cluster membership by gossip, consistent hashing, and a network simulator for tests | [Networking](./20-networking.md), [package reference](../packages/net/README.md) |
 | `@spilne/perfect-topology` | Stateful event-processing DAGs, windows, joins, shuffle stages, partition state, and delivery guarantees | [Stateful topologies](./18-topologies.md), [package reference](../packages/topology/README.md) |
 | `@spilne/perfect-swc-plugin` | Canonical SWC WASM compiler for `eff(($) => ...)` | [Syntax](./03-syntax.md#eff-rewriter), [package reference](../packages/swc-plugin/README.md) |
@@ -50,7 +50,7 @@ part of this map.
 | `@spilne/perfect-core/syntax/*` | Single syntax modules, e.g. `@spilne/perfect-core/syntax/generator` |
 | `@spilne/perfect-core/thenable` | Import it once to make `await eff` run the effect (off by default; skips `run`'s check that every error is handled) |
 | `@spilne/perfect-core/worker` | Worker executors and `WorkerPool` |
-| `@spilne/perfect-postgres/pgmq` | Typed `PgmqQueue` plus low-level PGMQ queue, read, send, acknowledgement, metrics, notify, and FIFO helpers |
+| `@spilne/perfect-postgres/pgmq` | Typed `PgmqQueue`, `publishIn` for transactional sends, plus low-level PGMQ queue, read, send, acknowledgement, metrics, notify, and FIFO helpers |
 | `@spilne/perfect-transform` | `rewriteEffBlocks` / `RewriteError`, the rewriter on its own |
 | `@spilne/perfect-transform/preload` | Bun preload: both source syntaxes plus automatic imports |
 | `@spilne/perfect-transform/plugin` | The same Bun plugin, registered when imported |

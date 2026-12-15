@@ -1,8 +1,13 @@
 # Perfect
 
-A TypeScript effect runtime with cats-effect / ZIO-level ergonomics — typed
-errors, typed dependencies, structured concurrency, and pull-based streams,
-behind a fluent API with no `pipe()`.
+Perfect helps you write TypeScript services where a request can fail, time out,
+or be cancelled midway through a database operation. Compose the work with
+ordinary method calls or `yield*`. TypeScript tracks which errors you still
+need to handle and which services you still need to supply.
+
+For example, a profile page can fall back to an anonymous user when a lookup
+returns `NotFound`. The lookup depends on a database, so you can run the same
+program with a small in-memory implementation in a test.
 
 ```ts
 import {
@@ -27,7 +32,7 @@ interface Db {
 }
 const Db = service<Db>()("Db");
 
-const liveDb: Db = {
+const testDb: Db = {
   findUser: (id) =>
     id === "u1"
       ? succeed({ name: "Ada" })
@@ -40,7 +45,7 @@ const program = eff(function* () {
   return user.name;
 }).catchTag("NotFound", () => succeed("anonymous"));
 
-console.log(await provide(program, Db, liveDb).run()); // Ada
+console.log(await provide(program, Db, testDb).run()); // Ada
 ```
 
 ## Install
@@ -67,6 +72,9 @@ the monorepo in CI.
   `.timeout()` as methods. Three authoring styles: method chains, generators
   (`eff(function* () { yield* e })`), and compile-time `eff(($) => { … })`
   sugar via the SWC plugin.
+- **[Transactions](./documentation/02-effects.md#transactions)** — reserve
+  several items together or [write an order and enqueue its event](./documentation/17-distributed-backends.md#postgresql-transactions).
+  TypeScript flags a missing transaction and prevents mixing resource kinds.
 - **Structured concurrency** — fibers with parent/child lifecycles, scopes
   with cleanup on exit and cooperative interruption.
 - **Deterministic core time** — core sleep, retry, stream timing, and rate
@@ -84,7 +92,7 @@ the monorepo in CI.
 | [@spilne/perfect-kafka](https://www.npmjs.com/package/@spilne/perfect-kafka) | Driver-neutral Kafka backend for the `connect` contracts — typed failures, offset-safe parallel commits, and a config builder |
 | [@spilne/perfect-kafka-kafkajs](https://www.npmjs.com/package/@spilne/perfect-kafka-kafkajs) | KafkaJS adapter for `@spilne/perfect-kafka` (Bun and Node.js) |
 | [@spilne/perfect-kafka-platformatic](https://www.npmjs.com/package/@spilne/perfect-kafka-platformatic) | Platformatic Kafka adapter for `@spilne/perfect-kafka` (Node.js) |
-| [@spilne/perfect-postgres](https://www.npmjs.com/package/@spilne/perfect-postgres) | Postgres coordination, LISTEN/NOTIFY streams, durable state, and PGMQ queues with optional FIFO message groups |
+| [@spilne/perfect-postgres](https://www.npmjs.com/package/@spilne/perfect-postgres) | Postgres transactions, coordination, LISTEN/NOTIFY streams, durable state, and PGMQ queues with optional FIFO message groups |
 | [@spilne/perfect-redis](https://www.npmjs.com/package/@spilne/perfect-redis) | Redis-backed concurrency primitives, durable state, Redis Streams, and bounded Pub/Sub connectors |
 | [@spilne/perfect-net](https://www.npmjs.com/package/@spilne/perfect-net) | Typed TCP, Unix-socket, TLS and WebSocket connections, channels over one connection, reconnecting connections, cluster membership by gossip, consistent hashing, discovery, and a network simulator for tests |
 | [@spilne/perfect-topology](https://www.npmjs.com/package/@spilne/perfect-topology) | Flink-style stream topology engine: windows, joins, stage planning, distributed runs over a shuffle transport |

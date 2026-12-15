@@ -1,9 +1,8 @@
 # Getting Started
 
-Perfect is a TypeScript effect runtime — like effect-ts or ZIO, but with a
-flat union type, fluent API, and three syntactic styles for the same
-underlying machinery. Start with a runnable repository example, then compose
-and run your own effects.
+Build a shipping quote that returns a price for a supported country and a
+helpful message everywhere else. The core package and plain TypeScript are
+enough for this example.
 
 ## Install
 
@@ -11,34 +10,39 @@ and run your own effects.
 bun add @spilne/perfect-core
 ```
 
-Optional packages:
-
-```bash
-bun add @spilne/perfect-swc-plugin   # SWC WASM plugin — compiles eff(($) => …) in Next.js/Vite/SWC builds
-bun add @spilne/perfect-transform    # Bun-plugin rewriter — eff(($) => …) and for { x <- e } yield under Bun
-```
-
-To run the examples in this guide, clone the repository:
-
-```bash
-git clone https://github.com/spilne/perfect.git
-cd perfect
-bun install
-bun packages/core/examples/01-hello.ts
-```
-
-To read the guide locally, run `bun run documentation:dev` and open the URL
-printed by VitePress.
-
-The [built-in playground](./playground.md) has editable examples for typed
-errors, concurrency, retry, state, cancellation, and observation. Programs run
-in an isolated worker directly inside this guide. You can also
-[open it in StackBlitz](https://stackblitz.com/fork/github/spilne/perfect/tree/main/templates/stackblitz?title=Perfect%20Playground),
-which installs the published npm package.
-
 ## Your first program
 
-The smallest possible Eff:
+Save this as `quote.ts` and run `bun quote.ts`. Prices are in cents.
+
+<!-- @embed packages/core/examples/18-storefront.ts#shipping -->
+
+```ts
+import { fail, succeed } from "@spilne/perfect-core";
+
+const shipping = (country: string) =>
+  country === "CA" ? succeed(800) : fail({ _tag: "NoRate" as const, country });
+
+const quote = (country: string) =>
+  shipping(country)
+    .map((cents) => `Shipping: $${(cents / 100).toFixed(2)}`)
+    .catchTag("NoRate", ({ country }) => succeed(`Contact us for shipping to ${country}`));
+
+console.log(await quote("CA").run()); // → "Shipping: $8.00"
+console.log(await quote("NZ").run()); // → "Contact us for shipping to NZ"
+```
+
+<!-- @end -->
+
+`shipping` describes two outcomes. On success, `.map` formats the number.
+On failure, `.catchTag` narrows the error to `NoRate` and gives the handler
+its `country` field. Both paths now produce a string, so `.run()` returns
+a `Promise<string>`.
+
+Try removing `.catchTag(...)`. TypeScript will flag the calls to `.run()`
+because `NoRate` can still reach the caller. In a larger application you
+can return the effect and let a page or request handler pick the fallback.
+
+## Run synchronous work
 
 <!-- @embed packages/core/examples/01-hello.ts#hello-sync -->
 
@@ -55,11 +59,31 @@ console.log(greet.runSync()); // → "hello, perfect"
 `runSync` requires the program to complete synchronously. For timers, I/O,
 or other work that waits asynchronously, use `run`, which returns a `Promise`.
 
+## Playground and repository examples
+
+To run the examples in this guide, clone the repository:
+
+```bash
+git clone https://github.com/spilne/perfect.git
+cd perfect
+bun install
+bun packages/core/examples/18-storefront.ts
+```
+
+To read the guide locally, run `bun run documentation:dev` and open the URL
+printed by VitePress.
+
+The [built-in playground](./playground.md) has editable examples for typed
+errors, concurrency, retry, state, cancellation, and observation. Programs run
+in an isolated worker directly inside this guide. You can also
+[open it in StackBlitz](https://stackblitz.com/fork/github/spilne/perfect/tree/main/templates/stackblitz?title=Perfect%20Playground),
+which installs the published npm package.
+
 ## Three syntactic styles
 
-Perfect supports three ways to write effect pipelines, all compiling to the
-same fiber walk. Pick by readability — the perf table is in
-[`bench/await-vs-flatmap-vs-dollar.md`](../packages/core/bench/await-vs-flatmap-vs-dollar.md).
+Use `.map` for a pure transformation and `.flatMap` when the next step
+returns an effect. Switch to a generator when later steps need several
+earlier values. The following examples compute the same result.
 
 ### Generator (recommended — no build step)
 
@@ -106,6 +130,13 @@ const program = eff(($) => {
   const b = $(succeed(2));
   return a * b;
 });
+```
+
+Optional packages:
+
+```bash
+bun add @spilne/perfect-swc-plugin   # SWC WASM plugin — compiles eff(($) => …) in Next.js/Vite/SWC builds
+bun add @spilne/perfect-transform    # Bun-plugin rewriter — eff(($) => …) and for { x <- e } yield under Bun
 ```
 
 This form is rewritten at build time into the composed `.flatMap` chain. Use

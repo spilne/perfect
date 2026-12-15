@@ -1,8 +1,14 @@
 # Messaging Contracts and Kafka
 
-`@spilne/perfect-core/connect` is the queue-agnostic boundary between applications,
-connectors, and `@spilne/perfect-topology`. Backends implement only the capabilities
-they actually support.
+A worker that sends an order confirmation needs to acknowledge the message
+after the send succeeds. Require `Acknowledgeable` so the worker controls
+that moment. If the process stops between sending and acknowledging, the
+message may return. Use the order ID to recognize a repeated delivery.
+
+For a read-only feed, accept `Streamable`. For a producer, accept `Sinkable`.
+These contracts live in `@spilne/perfect-core/connect`, so application
+functions can declare the operations they use and preserve each driver's
+failure types.
 
 ## Capability interfaces
 

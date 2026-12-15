@@ -1,7 +1,13 @@
 # Services and Layers
 
-Dependency injection, typed and tracked. Define a service interface, get a
-tag, request the service inside a program. Provide it once at the edge.
+Suppose your checkout needs a price catalog. Give it a `Catalog` service
+and write the checkout once. At startup, supply an HTTP implementation.
+In a test, supply a small table of prices with `provide`. TypeScript flags
+any path that still needs a catalog when you call `.run()`.
+
+Use a `Layer` when constructing the catalog itself requires configuration,
+a client, or cleanup. Use `FiberLocal` for a request ID that changes from
+one checkout to the next.
 
 ## Services
 
@@ -405,10 +411,7 @@ const orders = await provide(all([handleRequest("r-1"), handleRequest("r-2")]), 
   .orDie()
   .run();
 console.log(orders); // → ["orders for r-1", "orders for r-2"]
-assertEq(
-  logger.entries.map((e) => e.annotations.requestId),
-  ["r-1", "r-2"],
-);
+console.log(logger.entries.map((e) => e.annotations.requestId)); // → ["r-1", "r-2"]
 ```
 
 <!-- @end -->

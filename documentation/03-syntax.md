@@ -1,7 +1,12 @@
 # Syntax — three styles, same machinery
 
-Perfect supports three ways to express effect pipelines. They all compile to
-the same fiber walk; choose by readability and tradeoff. The full bench is in
+For a single lookup followed by formatting, chain `.map`. For a checkout
+that reads a cart, checks stock and builds an order from both results,
+use `eff(function* () { ... })` and name each value with `yield*`. You can
+call a chained effect from a generator and return either style from a service.
+
+If generator overhead shows up in a profile, compare the same path with
+`.flatMap` or the compiler plugin. See the
 [`bench/await-vs-flatmap-vs-dollar.md`](../packages/core/bench/await-vs-flatmap-vs-dollar.md).
 
 | Style | Build step? | Relative cost | Best for |
