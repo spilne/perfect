@@ -1,3 +1,9 @@
+## 0.8.0 (2026-12-15)
+
+### 🚀 Features
+
+- **core:** add STM, fiber diagnostics, stream debugging, shrinking and parallel collections ([a30023b](https://github.com/spilne/perfect/commit/a30023b))
+
 ## 0.7.1 (2026-12-15)
 
 This was a version bump only, there were no code changes.
