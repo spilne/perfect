@@ -1,3 +1,13 @@
+## 0.7.0 (2026-12-15)
+
+### 🚀 Features
+
+- add transactions as effects ([3cf42a9](https://github.com/spilne/perfect/commit/3cf42a9))
+
+### 🩹 Fixes
+
+- **core:** type Random dependencies and streamline property testing ([f8406e5](https://github.com/spilne/perfect/commit/f8406e5))
+
 ## 0.6.1 (2026-11-08)
 
 ### 🚀 Features
