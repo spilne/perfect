@@ -4,6 +4,8 @@
 
 import {
   Transactor,
+  TRef,
+  STM,
   Gen,
   Random,
   forAll,
@@ -34,6 +36,8 @@ import {
   run,
   runSync,
   all,
+  allSettled,
+  type ExitT,
   scoped,
   cached,
   RequestResolver,
@@ -48,6 +52,7 @@ import {
   sync,
   Layer,
   forEachPar,
+  forEachParDiscard,
   race,
   fork,
   join,
@@ -864,3 +869,48 @@ const unrelated = service<Random>()("OtherRandom");
 forAll(Gen.bool, 1, () => unrelated.get.map(() => true));
 // @ts-expect-error symbol fields must be generators too
 Gen.object({ [Symbol.iterator]: 123 });
+
+const _mixedExits: Eff<[ExitT<never, number>, ExitT<string, never>]> = allSettled([
+  succeed(1),
+  fail("missing"),
+] as const);
+const _namedExits: Eff<{ count: ExitT<never, number>; error: ExitT<number, never> }> = allSettled({
+  count: succeed(1),
+  error: fail(404),
+});
+const _legacyExits: Eff<ExitT<string, number>[]> = allSettled<number, Throws<string>>([
+  succeed(1),
+  fail("bad"),
+]);
+// @ts-expect-error settling a failure cannot satisfy a service dependency
+run(allSettled({ random: Random.get }));
+// @ts-expect-error symbol values must also be effects
+all({ [Symbol.iterator]: 123 });
+const otherWrite = Transactor.memory({ kind: "other" }).transactor.transact(succeed(1));
+// @ts-expect-error settling does not erase the kind of an inner transaction
+Transactor.memory().transactor.transact(allSettled({ write: otherWrite }));
+
+const _discard: Eff<void, Needs<Random, "Random">> = forEachParDiscard([1], () => Random.get);
+// @ts-expect-error discard only removes the output
+run(forEachParDiscard([1], () => fail("failed")));
+// @ts-expect-error discarded values cannot be collected
+const _discardedValues: Eff<number[]> = forEachParDiscard([1], succeed);
+
+const stockRef = runSync(TRef.make(2));
+const order = STM.gen(function* () {
+  const n = yield* stockRef.get;
+  if (n < 1) return yield* STM.fail("empty" as const);
+  yield* stockRef.set(n - 1);
+  return n;
+});
+const _atomic: Eff<number, Throws<"empty">> = order.commit();
+// @ts-expect-error handle the error before running
+run(order.commit());
+// @ts-expect-error a normal effect cannot be retried as part of STM
+STM.gen(function* () {
+  yield* succeed(1);
+});
+// @ts-expect-error mutable references cannot be widened
+const _unsafeRef: TRef<number | string> = stockRef;
+// @ts-expect-error shrinkers must preserve the generated type
+Gen.withShrink(Gen.bool, () => [0]);

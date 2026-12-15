@@ -8,6 +8,8 @@ limit so a large account cannot exhaust the connection pool.
 | Goal | Choose |
 | --- | --- |
 | Collect a fixed set of independent results | `all` with a record or tuple |
+| Show partial results when an independent lookup fails | `allSettled({ profile, alerts })` |
+| Refresh a cache without collecting results | `forEachParDiscard(ids, refresh, { concurrency: 8 })` |
 | Bound the number of active lookups | `forEachPar(items, lookup, { concurrency: 8 })` |
 | Accept the first successful replica response | `raceSuccess` |
 | Start work now and decide later when to wait or cancel | `fork`, then `join` or `interrupt` |
@@ -143,6 +145,37 @@ console.log(friends); // → ["bob", "carol"]
 
 <!-- @end -->
 
+### Show partial results with `allSettled`
+
+A dashboard can show a profile even if the alerts service is offline.
+Use `allSettled` when each panel can handle its own failure. Use `all`
+when the page needs every result to render.
+
+<!-- @embed packages/core/examples/07-concurrency.ts#partial-dashboard -->
+
+```ts
+import { succeed, allSettled, fail } from "@spilne/perfect-core";
+
+const dashboard = await allSettled({
+  profile: succeed({ name: "Ada" }),
+  alerts: fail({ _tag: "Offline" as const }),
+}).run();
+
+const heading = dashboard.profile._tag === "Success" ? dashboard.profile.value.name : "Guest";
+console.log(heading); // → "Ada"
+console.log(dashboard.alerts._tag); // → "Failure"
+```
+
+<!-- @end -->
+
+Each field has its own `Exit<E, A>`. Check `_tag` before reading `value`
+or `cause`. A tuple also keeps the type of each position. A failed child
+leaves its siblings running, and the parent waits for all of them. Service
+requirements and transaction markers still appear on the combined effect.
+
+For a large collection, use `forEachPar(ids, id => lookup(id).exit(), { concurrency: 8 })`
+to collect individual outcomes with a limit on active lookups.
+
 ## Bounded parallel traversal — `forEachPar`
 
 `forEachPar(items, f, { concurrency })` maps each item to an effect and runs
@@ -188,6 +221,31 @@ console.log(names); // → ["user-1", "user-2", "user-3", "user-4", "user-5"]
 
 To cap a list of effects you already have, map with the identity function:
 `forEachPar(effects, (e) => e, { concurrency: 4 })`.
+
+### Run a batch for its side effects
+
+Use `forEachParDiscard` when the work is complete as soon as every item
+has been processed. It returns `void` and skips allocating an array of
+results. Calling `.asVoid()` after `forEachPar` would still build that array.
+
+<!-- @embed packages/core/examples/07-concurrency.ts#discard-results -->
+
+```ts
+import { sleep, forEachParDiscard } from "@spilne/perfect-core";
+
+const cache = new Map<number, string>();
+const refresh = (id: number) => sleep(1).map(() => cache.set(id, `user-${id}`));
+
+await forEachParDiscard([1, 2, 3, 4], refresh, { concurrency: 2 }).run();
+console.log(cache.size); // → 4
+```
+
+<!-- @end -->
+
+Both traversal functions default to unbounded concurrency. For a long
+or infinite source, pass a finite limit and a lazy iterable. A failure
+still stops new work and waits for in-flight cleanup. Writes that already
+succeeded remain visible.
 
 ## CPU-heavy work — `WorkerPool`
 
@@ -246,16 +304,13 @@ Things to know:
 
 ## Structured teardown
 
-`all`, `race`, `forEachPar` and the combinators built on them (`allSettled`,
-`raceEither`, `validate`, `timeoutOption`, `timeoutFail`/`timeout`, `hedged`,
-`parZip`) do not return while one of their children is still running. When a
-child fails, when a race has its first result, or when the combinator itself is
-interrupted, the remaining children are interrupted (and `forEachPar` stops
-pulling items) and the combinator waits until every one of them has finished,
-finalizers included. All of them share one implementation, so the ordering
-and the causes below are the same for each. Finalizers around the
-combinator therefore run after its children's finalizers, never alongside
-them:
+A failing `all`, `forEachPar`, or `forEachParDiscard` interrupts its remaining
+children. A winning `race` interrupts the losers. `allSettled` collects child
+failures and lets the other children finish. Interrupting the parent cancels
+outstanding work in all these cases.
+
+Each combinator waits for its children to finish cleanup before returning.
+In the following example the parent releases its resources last.
 
 ```ts
 import { all, ensuring, sync } from "@spilne/perfect-core";
@@ -408,7 +463,54 @@ const takeSlot = async<number>((resume) => {
 
 ## Fiber status and supervision
 
-`Fiber` exposes lightweight diagnostics for tests and debugging:
+### Find a blocked worker
+
+When a batch stalls, start a monitor **before** starting the work. The
+snapshot below shows a parent waiting on `all` and two children waiting
+on the same signal.
+
+<!-- @embed packages/core/examples/19-debugging-and-stm.ts#inspect-waits -->
+
+```ts
+import { all, FiberDiagnostics, Deferred, runFiber, awaitFiber } from "@spilne/perfect-core";
+
+const signal = await Deferred.make<void>().run();
+const monitor = FiberDiagnostics.start();
+const worker = runFiber(all([signal.await, signal.await]));
+try {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const blocked = monitor.snapshot().filter((row) => row.wait === "Deferred.await");
+  console.log(blocked.length); // → 2
+  console.log(monitor.dump().includes("on Deferred.await")); // → true
+} finally {
+  await signal.succeed(undefined).run();
+  await awaitFiber(worker).run();
+  monitor.stop();
+}
+```
+
+<!-- @end -->
+
+`dump()` prints a tree. `snapshot()` returns rows with stable IDs for this
+monitor, `parentId`, `status`, `childCount`, `ageMs`, `wait`, `waitMs`,
+`interrupted` and `interruptible`. Times use the process monotonic clock.
+A `masked` fiber is currently running with interruption disabled.
+`scopeFinalizers` counts pending releases in the innermost active scope.
+A count that grows on a long-lived worker can point to resources held
+longer than intended. Check whether each iteration needs its own scope.
+
+The monitor sees fibers started through the runtime's supervision hooks
+across the process. Completed fibers disappear. Detached workers appear as
+roots. A long wait can be intentional, so compare snapshots over time.
+Built-in waits name operations such as `Queue.take`, `sleep`, `join` and
+`STM.retry`. Label your own waits with `async(register, "inventory reply")`.
+Use a short label without customer data.
+
+Call `.stop()` in a `finally` block or use `using monitor = FiberDiagnostics.start()`
+in environments with explicit resource management. Stopping the monitor
+releases its references without interrupting the work.
+
+### Observe individual lifecycle events
 
 ```ts
 import { addFiberSupervisor, sleep } from "@spilne/perfect-core";
@@ -540,11 +642,12 @@ need services; provide them inside `receive`.
 | `awaitFiber(fiber)` | await Exit (never throws) |
 | `race(effects[])` / `a.race(b)` | first to settle wins, success or failure; losers are interrupted and awaited |
 | `raceSuccess(effects[])` | first to **succeed** wins; fails only when all fail |
-| `allSettled(effects[])` | run all, collect every `Exit`; never fails (was `raceAll`) |
+| `allSettled(tasks)` | collect a typed `Exit` per tuple position or record key |
 | `raceEither([a, b])` / `a.raceEither(b)` | returns `Either<A, B>` |
 | `all(effects[])` | parallel + collect tuple |
 | `all({ a, b })` | parallel + collect record |
 | `forEachPar(items, f, { concurrency })` | map items to effects, at most N in flight, results in order |
+| `forEachParDiscard(items, f, { concurrency })` | run the same traversal without storing results |
 | `a.zip(b)` / `a.zipWith(b, f)` | run `a` then `b`, and pair (or combine) the results |
 | `a.parZip(b)` / `a.parZipWith(b, f)` | the same, but `a` and `b` run at the same time |
 | `validate(effects[])` | like `all`, but runs every effect to the end and fails with all the errors, not just the first |

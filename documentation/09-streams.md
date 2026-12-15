@@ -267,6 +267,51 @@ acceptable.
 nor adds fork failures to the stream error type. Prefer `observe` for reliable
 work and reserve the forked form for best-effort telemetry.
 
+## Diagnose slow streams
+
+Put `.debug` between two stages to see which side is waiting. In this
+example the producer spends 10 ms preparing a chunk and the consumer
+spends 30 ms processing it before requesting another. The test clock
+makes both durations reproducible.
+
+<!-- @embed packages/core/examples/19-debugging-and-stm.ts#stream-timings -->
+
+```ts
+import { Stream, TestClock, Clock, provide } from "@spilne/perfect-core";
+
+const clock = new TestClock();
+const timings: number[] = [];
+const stream = Stream.of("a", "b")
+  .tap(() => clock.advance(5))
+  .debug({
+    label: "orders",
+    onEvent(event) {
+      if (event.phase === "chunk") timings.push(event.upstreamMs);
+      if (event.phase === "end") timings.push(event.downstreamMs);
+    },
+  })
+  .tap(() => clock.advance(15));
+
+console.log(await provide(stream.toArray(), Clock, clock).run()); // → ["a", "b"]
+console.log(timings); // → [10, 30]
+```
+
+<!-- @end -->
+
+| Signal | Interpretation |
+| --- | --- |
+| `pull` | Downstream requested another chunk. A long gap before the response points upstream. |
+| `chunk` | `upstreamMs` measures the pull. `chunkSize`, `totalItems` and `chunks` describe output at this point. |
+| `downstreamMs` | Time between the last response and the next request. A long gap can indicate downstream backpressure or scheduling delays. |
+| `itemsPerSecond` | Average throughput since the first pull, including downstream delays. It is `null` until time advances. |
+| `end`, `failure`, `interrupt` | The pull ended the source, failed, or was interrupted. |
+
+A downstream `.take(1)` can finish without asking for another chunk.
+In that case there is no final `end` pull. Use `.onFinalize` for cleanup.
+Metrics reset on each run and use the active `Clock`. The observer receives
+metadata only. Keep it quick because synchronous reporting adds time to
+the pipeline. Observer errors are isolated.
+
 ## Time and buffering
 
 | Operator | Semantics |

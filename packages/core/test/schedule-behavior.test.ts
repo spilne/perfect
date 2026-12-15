@@ -1,5 +1,17 @@
 import { describe, test, expect } from "bun:test";
-import { sync, run, Ref, Schedule, retryWith, repeat } from "../src";
+import { sync, run, TestRuntime, Ref, Schedule, retryWith, repeat } from "../src";
+
+function delays(schedule: Schedule, count: number) {
+  const result: number[] = [];
+  let state = schedule.initial;
+  while (result.length < count) {
+    const step = schedule.step(undefined, state);
+    if (step._tag === "Done") break;
+    result.push(step.delay);
+    state = step.state;
+  }
+  return result;
+}
 
 describe("Schedule", () => {
   test("recurs(3) retries 3 times", async () => {
@@ -10,7 +22,7 @@ describe("Schedule", () => {
       return "ok";
     });
 
-    expect(await run(retryWith(flaky, Schedule.recurs(5)))).toBe("ok");
+    expect(await run(retryWith(flaky, Schedule.recurs(3)))).toBe("ok");
     expect(attempts).toBe(4);
   });
 
@@ -33,51 +45,25 @@ describe("Schedule", () => {
       return "ok";
     });
 
-    const start = Date.now();
-    await run(retryWith(flaky, Schedule.intersect(Schedule.recurs(3), Schedule.spaced(30))));
-    const elapsed = Date.now() - start;
-    expect(elapsed).toBeGreaterThanOrEqual(25);
+    const runtime = TestRuntime.make();
+    const policy = Schedule.intersect(Schedule.recurs(3), Schedule.spaced(30));
+    expect(await runtime.runAdvancing(retryWith(flaky, policy))).toBe("ok");
+    expect(runtime.clock.now()).toBe(30);
+    expect(attempts).toBe(2);
   });
 
   test("exponential backoff", () => {
-    const sched = Schedule.exponential(100, 2);
-    const d1 = sched.step(null, sched.initial);
-    expect(d1._tag).toBe("Continue");
-    if (d1._tag === "Continue") {
-      expect(d1.delay).toBe(100);
-      const d2 = sched.step(null, d1.state);
-      if (d2._tag === "Continue") {
-        expect(d2.delay).toBe(200);
-        const d3 = sched.step(null, d2.state);
-        if (d3._tag === "Continue") expect(d3.delay).toBe(400);
-      }
-    }
+    expect(delays(Schedule.exponential(100, 2), 3)).toEqual([100, 200, 400]);
   });
 
-  test("intersect combines schedules", () => {
-    const sched = Schedule.intersect(Schedule.recurs(2), Schedule.spaced(100));
-    const d1 = sched.step(null, sched.initial);
-    expect(d1._tag).toBe("Continue");
-    if (d1._tag === "Continue") {
-      expect(d1.delay).toBe(100);
-      const d2 = sched.step(null, d1.state);
-      if (d2._tag === "Continue") {
-        const d3 = sched.step(null, d2.state);
-        expect(d3._tag).toBe("Done"); // recurs(2) = 2 retries then stop
-      }
-    }
+  test("intersect stops when either schedule finishes", () => {
+    const schedule = Schedule.intersect(Schedule.recurs(2), Schedule.spaced(100));
+    expect(delays(schedule, 3)).toEqual([100, 100]);
   });
 
   test("maxDelay caps delay", () => {
-    const sched = Schedule.maxDelay(Schedule.exponential(100, 2), 300);
-    let state = sched.initial;
-    for (let i = 0; i < 5; i++) {
-      const d = sched.step(null, state);
-      if (d._tag === "Continue") {
-        expect(d.delay).toBeLessThanOrEqual(300);
-        state = d.state;
-      }
-    }
+    const capped = Schedule.maxDelay(Schedule.exponential(100, 2), 300);
+    expect(delays(capped, 5)).toEqual([100, 200, 300, 300, 300]);
   });
 
   test("repeat runs effect multiple times", async () => {

@@ -17,6 +17,9 @@ which work to cancel. TypeScript tracks the errors and services left at each ste
 | Call a flaky API | [Handle HTTP failures](./13-http.md) and [retry transient errors](./08-retry-and-schedule.md) |
 | Import a large file with limited parallelism | [Process a stream](./09-streams.md) with `parEvalMap` |
 | Check a discount rule across hundreds of carts | [Generate reproducible inputs](./10-testing.md#test-a-discount-rule) |
+| Move inventory between in-memory stores atomically | [Compose `TRef` updates](./11-resilience-and-coordination.md#atomic-updates-across-references) |
+| Find workers that stopped making progress | [Inspect live fiber waits](./06-concurrency.md#find-a-blocked-worker) |
+| Distinguish a slow source from a busy consumer | [Measure stream demand](./09-streams.md#diagnose-slow-streams) |
 | Process events across restarts | [Choose a delivery guarantee](./18-topologies.md#delivery-guarantees) |
 
 New to effects? Start with [your first program](./01-getting-started.md)

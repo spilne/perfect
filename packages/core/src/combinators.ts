@@ -1,46 +1,65 @@
-import { type Eff, type InferValue, type InferEffects, Suspend, Op } from "./eff.js";
+import { setField } from "./internal/record.js";
+import {
+  type Eff,
+  type ErrorsOf,
+  type InferValue,
+  type InferEffects,
+  type Throws,
+  Suspend,
+  Op,
+} from "./eff.js";
+import type { Exit } from "./exit.js";
 
-// standalone combinators only — fluent methods live in syntax/
-
-type AllValues<T extends readonly Eff<unknown, unknown>[]> = {
-  [K in keyof T]: InferValue<T[K]>;
+type Task = Eff<unknown, unknown>;
+type Values<T> = { [K in keyof T]: InferValue<T[K]> };
+type Outcomes<T> = {
+  -readonly [K in keyof T]: Exit<ErrorsOf<InferEffects<T[K]>>, InferValue<T[K]>>;
 };
-type AllEffects<T extends readonly Eff<unknown, unknown>[]> = InferEffects<T[number]>;
+type Remaining<T> = Exclude<InferEffects<T>, Throws<unknown>>;
 
-type ObjValues<T extends Record<string, Eff<unknown, unknown>>> = {
-  [K in keyof T]: T[K] extends Eff<infer A, unknown> ? A : never;
-};
-type ObjEffects<T extends Record<string, Eff<unknown, unknown>>> =
-  T[keyof T] extends Eff<unknown, infer S> ? S : never;
+/** Run all tasks in parallel. A failure interrupts siblings and waits for their cleanup. */
+export function all<const T extends readonly Task[]>(
+  effects: T,
+): Eff<Values<T>, InferEffects<T[number]>>;
+export function all<T extends Record<keyof T, Task>>(
+  effects: T,
+): Eff<Values<T>, InferEffects<T[keyof T]>>;
+export function all(effects: readonly Task[] | Record<PropertyKey, Task>): Suspend {
+  return collect(effects, Op.All);
+}
 
-/**
- * Run effects in parallel, collect results.
- *
- * Tuple form — `all([a, b, c])` → `Eff<[A, B, C]>`
- * Object form — `all({ a, b, c })` → `Eff<{ a: A, b: B, c: C }>`
- *
- * If any effect fails, the rest are interrupted, and the failure is returned
- * once they have finished.
- */
-export function all<const T extends readonly Eff<unknown, unknown>[]>(
+/** Run every task and collect its Exit by position or key. Dependencies and commit markers remain. */
+export function allSettled<const T extends readonly Task[]>(
   effects: T,
-): Eff<AllValues<T>, AllEffects<T>>;
-export function all<T extends Record<string, Eff<unknown, unknown>>>(
+): Eff<Outcomes<T>, Remaining<T[number]>>;
+export function allSettled<T extends Record<keyof T, Task>>(
   effects: T,
-): Eff<ObjValues<T>, ObjEffects<T>>;
-export function all(
-  effects: readonly Eff<unknown, unknown>[] | Record<string, Eff<unknown, unknown>>,
+): Eff<Outcomes<T>, Remaining<T[keyof T]>>;
+export function allSettled<A, S>(
+  effects: readonly Eff<A, S>[],
+): Eff<Exit<ErrorsOf<S>, A>[], Exclude<S, Throws<unknown>>>;
+export function allSettled(effects: readonly Task[] | Record<PropertyKey, Task>): Suspend {
+  return collect(effects, Op.AllSettled);
+}
+
+/** @deprecated Use allSettled. */
+export const raceAll: typeof allSettled = allSettled;
+
+function collect(
+  effects: readonly Task[] | Record<PropertyKey, Task>,
+  op: Op.All | Op.AllSettled,
 ): Suspend {
   if (Array.isArray(effects)) {
-    return new Suspend(Op.All, effects, null);
+    return new Suspend(op, op === Op.All ? effects : effects.slice(), null);
   }
-  // Object form: collect by keys, run in parallel, rebuild record.
-  const record = effects as Record<string, Eff<unknown, unknown>>;
-  const keys = Object.keys(record);
-  const arr = keys.map((k) => record[k]);
-  return new Suspend(Op.FlatMap, new Suspend(Op.All, arr, null), (results: unknown[]) => {
-    const out: Record<string, unknown> = {};
-    for (let i = 0; i < keys.length; i++) out[keys[i]!] = results[i];
+  const record = effects as Record<PropertyKey, Task>;
+  const keys = Reflect.ownKeys(record);
+  const tasks = keys.map((key) => record[key]);
+  return new Suspend(Op.FlatMap, new Suspend(op, tasks, null), (results: unknown[]) => {
+    const out: Record<PropertyKey, unknown> = {};
+    for (let i = 0; i < keys.length; i++) {
+      setField(out, keys[i]!, results[i]);
+    }
     return new Suspend(Op.Succeed, out, null);
   });
 }
@@ -59,8 +78,8 @@ export interface ForEachParOptions {
  * `concurrency` at a time, collecting results in input order.
  *
  * `items` is read when the effect runs, and the next item is pulled and passed
- * to `f` only when a slot frees up — memory for pending work stays bounded by
- * `concurrency`, and an infinite iterable is fine under a timeout or interrupt.
+ * to `f` only when a slot frees up. The results array grows with the number
+ * of completed items. Use forEachParDiscard for side effects alone.
  * A one-shot iterable (a generator object) is used up by the first run; pass
  * an array or a re-iterable object to run the effect more than once.
  *
@@ -81,6 +100,27 @@ export function forEachPar<A, R extends Eff<unknown, unknown>>(
   f: (item: A, index: number) => R,
   options?: ForEachParOptions,
 ): Eff<InferValue<R>[], InferEffects<R>> {
+  return traversal(items, f, options, false) as Eff<InferValue<R>[], InferEffects<R>>;
+}
+
+/**
+ * Like forEachPar, but release each result immediately. With a finite concurrency
+ * limit the traversal needs no output array, even for a long-running iterable.
+ */
+export function forEachParDiscard<A, R extends Task>(
+  items: Iterable<A>,
+  f: (item: A, index: number) => R,
+  options?: ForEachParOptions,
+): Eff<void, InferEffects<R>> {
+  return traversal(items, f, options, true) as Eff<void, InferEffects<R>>;
+}
+
+function traversal<A>(
+  items: Iterable<A>,
+  f: (item: A, index: number) => Task,
+  options: ForEachParOptions | undefined,
+  discard: boolean,
+): Suspend {
   const concurrency = options?.concurrency ?? "unbounded";
   if (
     concurrency !== "unbounded" &&
@@ -91,5 +131,5 @@ export function forEachPar<A, R extends Eff<unknown, unknown>>(
     );
   }
   const limit = concurrency === "unbounded" ? Infinity : concurrency;
-  return new Suspend(Op.ForEachPar, items, { f, limit }) as Eff<InferValue<R>[], InferEffects<R>>;
+  return new Suspend(Op.ForEachPar, items, { f, limit, discard });
 }

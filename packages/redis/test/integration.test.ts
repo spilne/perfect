@@ -1,3 +1,4 @@
+import { closeIdleConnections } from "../src/internal";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { fail, fromPromise, run, succeed } from "@spilne/perfect-core";
 import {
@@ -73,6 +74,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
   }, 180_000);
 
   afterAll(async () => {
+    if (redis) closeIdleConnections(redis);
     driver?.disconnect();
     await container?.stop();
   });

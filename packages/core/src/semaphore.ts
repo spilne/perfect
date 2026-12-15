@@ -59,7 +59,7 @@ export class InProcessSemaphore implements Semaphore {
         this.waiters.remove(node);
         this.releaseMany(0);
       };
-    });
+    }, "Semaphore.acquire");
   }
 
   releaseMany(n: number): void {

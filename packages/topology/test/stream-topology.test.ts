@@ -11,6 +11,7 @@ import {
 import {
   StreamTopology,
   TopologyRunner,
+  type TopologyHandle,
   WindowManager,
   JoinBuffer,
   ConsumerGroup,
@@ -225,6 +226,12 @@ describe("StreamTopology builder — declarative processing DAG", () => {
 // ---------------------------------------------------------------------------
 // TopologyRunner — end-to-end execution tests
 // ---------------------------------------------------------------------------
+
+async function finish(handle: TopologyHandle) {
+  const exits = await handle.awaitExit();
+  await handle.shutdown();
+  expect(exits.map((exit) => exit._tag)).toEqual(["Success"]);
+}
 
 describe("TopologyRunner — compiles and runs a topology", () => {
   test("restores an assigned partition before delivery and releases it after revocation", async () => {
@@ -584,8 +591,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-map") });
 
     // Give the stream time to process
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([10, 20, 30, 40, 50]);
   });
@@ -599,8 +605,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-filter") });
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([2, 4, 6]);
   });
@@ -614,8 +619,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-async") });
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual(["item-1", "item-2", "item-3"]);
   });
@@ -641,8 +645,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-process") });
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([
       { sensorId: "s1", count: 1 },
@@ -668,8 +671,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-dedup") });
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([
       { id: "a", v: 1 },
@@ -956,13 +958,14 @@ describe("TopologyRunner — metrics and backpressure", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-metrics") });
-    await new Promise((r) => setTimeout(r, 200));
+    await finish(handle);
+    // A sub-millisecond run has no measurable rate until the wall clock ticks.
+    if (handle.metrics().itemsPerSecond === 0)
+      await new Promise((resolve) => setTimeout(resolve, 1));
 
     const metrics = handle.metrics();
     expect(metrics.itemsProcessed).toBe(5);
     expect(metrics.itemsPerSecond).toBeGreaterThan(0);
-
-    await handle.shutdown();
   });
 
   test("runs with maxBufferSize without errors", async () => {
@@ -978,8 +981,7 @@ describe("TopologyRunner — metrics and backpressure", () => {
       maxBufferSize: 2,
     });
 
-    await new Promise((r) => setTimeout(r, 300));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([10, 20, 30, 40, 50]);
   });
@@ -1002,11 +1004,10 @@ describe("TopologyRunner — metrics and backpressure", () => {
       maxDedupeSize: 5, // Only keep last 5 keys
     });
 
-    await new Promise((r) => setTimeout(r, 300));
-    await handle.shutdown();
+    await finish(handle);
 
     // First 20 items should all pass (unique)
     // item-0 and item-1 should pass again because they were evicted from the LRU (size 5)
-    expect(sink.items.length).toBe(22);
+    expect(sink.items).toEqual(repeated);
   });
 });

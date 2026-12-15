@@ -37,6 +37,7 @@ export const enum Op {
   YieldNow = 17,
   ForkDaemon = 18,
   ForEachPar = 19,
+  AllSettled = 22,
   // Continuation frames (only ever appear on the Cont stack, not as Suspend nodes):
   EnsuringFrame = 20,
   ScopeFrame = 21,

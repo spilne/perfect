@@ -98,7 +98,8 @@ const clicks: Click[] = [
 async function runToEnd(
   topology: Parameters<typeof DistributedRunner.run>[0],
   group: string,
-): Promise<void> {
+  stages = 2,
+) {
   const handle = await DistributedRunner.run(topology, {
     group: ConsumerGroup(group),
     shuffleTransport: liveTransport(),
@@ -106,13 +107,14 @@ async function runToEnd(
   });
   const exits = await handle.awaitExit();
   await handle.shutdown();
-  expect(exits.every((exit) => exit._tag === "Success")).toBe(true);
+  expect(exits.map((exit) => exit._tag)).toEqual(Array(stages).fill("Success"));
+  return handle.metrics();
 }
 
 describe("DistributedRunner with state after shuffle()", () => {
   test("keyBy → shuffle → tumbling window → count (the documented example)", async () => {
     const out = listSink<{ key: string; window: { start: number; end: number }; count: number }>();
-    await runToEnd(
+    const metrics = await runToEnd(
       StreamTopology.source(listSource(clicks))
         .keyBy((click) => click.user)
         .shuffle()
@@ -121,6 +123,7 @@ describe("DistributedRunner with state after shuffle()", () => {
         .to(out),
       "window-after-shuffle",
     );
+    expect(metrics.itemsProcessed).toBe(clicks.length * 2);
     // The click at 1500 closes the first window of every user; the rest is
     // emitted when the input ends.
     expect(out.items).toEqual([
@@ -172,6 +175,7 @@ describe("DistributedRunner with state after shuffle()", () => {
         })
         .to(out),
       "two-shuffles",
+      3,
     );
     expect(out.items).toEqual(["/a:1", "/a:2", "/b:1", "/b:2"]);
   });

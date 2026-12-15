@@ -97,7 +97,7 @@ class InProcessQueue<A> implements Queue<A> {
       return async<boolean, QueueClosed>((resume) => {
         const node = this.offerers.push(new OfferWaiter(value, resume));
         return () => this.offerers.remove(node);
-      });
+      }, "Queue.offer");
     });
   }
 
@@ -127,7 +127,7 @@ class InProcessQueue<A> implements Queue<A> {
       return async<A, QueueClosed>((resume) => {
         const node = this.takers.push(new ResumeWaiter(resume));
         return () => this.takers.remove(node);
-      });
+      }, "Queue.take");
     });
   }
 
@@ -187,7 +187,7 @@ class InProcessQueue<A> implements Queue<A> {
       }
       const node = this.closeWaiters.push(new ResumeWaiter(() => resume(succeed(undefined))));
       return () => this.closeWaiters.remove(node);
-    });
+    }, "Queue.awaitClose");
   }
 
   get awaitShutdown(): Eff<void, never> {

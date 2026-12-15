@@ -72,7 +72,7 @@ export class InProcessDeferred<A, E = never> implements Deferred<A, E> {
         canceled = true;
         waiters.delete(waiter);
       };
-    });
+    }, "Deferred.await");
   }
 
   get isDone(): Eff<boolean, never> {

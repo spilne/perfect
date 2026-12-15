@@ -8,6 +8,8 @@ import {
   join,
   race,
   all,
+  allSettled,
+  forEachParDiscard,
   forEachPar,
   eff,
   fail,
@@ -142,4 +144,23 @@ const balances = await eff(function* () {
   .orDie()
   .run();
 assertEq(balances, { ann: 50, bob: 20 });
+// <<< example
+
+// >>> example: partial-dashboard
+const dashboard = await allSettled({
+  profile: succeed({ name: "Ada" }),
+  alerts: fail({ _tag: "Offline" as const }),
+}).run();
+
+const heading = dashboard.profile._tag === "Success" ? dashboard.profile.value.name : "Guest";
+assertEq(heading, "Ada");
+assertEq(dashboard.alerts._tag, "Failure");
+// <<< example
+
+// >>> example: discard-results
+const cache = new Map<number, string>();
+const refresh = (id: number) => sleep(1).map(() => cache.set(id, `user-${id}`));
+
+await forEachParDiscard([1, 2, 3, 4], refresh, { concurrency: 2 }).run();
+assertEq(cache.size, 4);
 // <<< example

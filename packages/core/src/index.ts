@@ -57,7 +57,7 @@ export type { RetryConfig } from "./constructors.js";
 export { RetryAttempt } from "./retry-attempt.js";
 export { RetryPolicy, runRetry } from "./retry-policy.js";
 export type { RetryDetails } from "./retry-policy.js";
-export { all, forEachPar } from "./combinators.js";
+export { all, forEachPar, forEachParDiscard } from "./combinators.js";
 export type { ForEachParOptions } from "./combinators.js";
 export {
   trapError,
@@ -158,12 +158,14 @@ export {
 export { createGracefulShutdown, type GracefulShutdown } from "./graceful-shutdown.js";
 export { type Brand, type Unbrand, nominal, refined, BrandError } from "./brand.js";
 export { Gen, forAll } from "./gen.js";
-export type { PropertyFailure } from "./gen.js";
+export type { PropertyFailure, PropertyOptions } from "./gen.js";
 export { run, runSync, runFiber, runExit, runSafe, type RunOptions } from "./runtime.js";
 export { acquireDisposable, runDisposable, type DisposableResource } from "./disposable.js";
+export { FiberDiagnostics, type FiberInfo } from "./fiber-diagnostics.js";
 export { Fiber, addFiberSupervisor } from "./fiber.js";
 export type { FiberSnapshot, FiberStatus, FiberSupervisor } from "./fiber.js";
 export { Ref } from "./ref.js";
+export { STM, TRef } from "./stm.js";
 export { Deferred } from "./deferred.js";
 export { Queue, QueueClosed, QueueShutdown } from "./queue.js";
 export {
@@ -219,6 +221,8 @@ export type {
   PushOptions,
   PushOverflow,
   SchemaParser,
+  StreamDebugEvent,
+  StreamDebugOptions,
   StatefulMapOptions,
 } from "./stream/index.js";
 

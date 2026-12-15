@@ -33,6 +33,16 @@ interface IdleConnection {
 
 const idleConnections = new WeakMap<RedisClient, IdleConnection[]>();
 
+export function closeIdleConnections(redis: RedisClient): void {
+  const idle = idleConnections.get(redis);
+  if (!idle) return;
+  idleConnections.delete(redis);
+  for (const { client, closeTimer } of idle) {
+    clearTimeout(closeTimer);
+    closeRedisClient(client);
+  }
+}
+
 async function borrowConnection(redis: RedisClient): Promise<RedisClient> {
   const idle = idleConnections.get(redis)?.pop();
   if (idle !== undefined) {

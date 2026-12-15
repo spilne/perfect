@@ -7,6 +7,7 @@
 // Consumer drives: upstream only runs when downstream pulls.
 // Backpressure is structural — no buffering, no highWaterMark.
 
+import { debugStream, type StreamDebugOptions } from "./debug.js";
 import type { Sink } from "./sink.js";
 import {
   type Eff,
@@ -1287,6 +1288,10 @@ export class Stream<A, S = never> {
     return this.evalMap((value) =>
       options.process(value, options.stateBackend, options.keyBy(value)),
     );
+  }
+
+  debug(options: StreamDebugOptions): Stream<A, S> {
+    return debugStream(this, options);
   }
 
   tap(f: (a: A) => void): Stream<A, S> {

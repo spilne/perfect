@@ -65,8 +65,9 @@ export function async<A, E = never>(
   register: (
     resume: (value: Eff<A, Throws<E>>, onDiscard?: () => void) => void,
   ) => (() => void) | void,
+  waitLabel?: string,
 ): Eff<A, WithError<never, E>> {
-  return new Suspend(Op.Async, register, null) as Eff<A, WithError<never, E>>;
+  return new Suspend(Op.Async, register, waitLabel) as Eff<A, WithError<never, E>>;
 }
 
 // alias: fromPromise — same as tryPromise (matches the "from*" naming family).
@@ -103,14 +104,14 @@ export function tryPromise<A, E>(
         (e) => resume(fail(onReject(e))),
       );
       return () => controller.abort();
-    }) as Eff<A, Throws<E>>;
+    }, "promise") as Eff<A, Throws<E>>;
   }
   const eff = async<A, E>((resume) => {
     (promise as () => Promise<A>)().then(
       (a) => resume(succeed(a)),
       (e) => resume(fail(onReject(e))),
     );
-  }) as Eff<A, Throws<E>>;
+  }, "promise") as Eff<A, Throws<E>>;
   // Remember the promise for the thenable fast path. Going through run()
   // costs ~500 ns (fiber spawn + register/resume cycle) on top of the
   // promise. For a bare `await tryPromise(p)` (no further composition) the
@@ -150,13 +151,15 @@ export function forkDaemon<A, S>(
  * raw Cause, so even defects could be caught with .catch.)
  */
 export function join<A, E>(fiber: Fiber<A, E>): Eff<A, WithError<never, E>> {
-  return async<A, E>((resume) =>
-    // Returning the remover means a join that gives up stops listening.
-    fiber.onComplete((result) => {
-      if (result.ok) resume(succeed(result.value));
-      // A Fiber<A, E> fails with E; FiberResult just doesn't carry it.
-      else resume(failCause(result.cause as Cause<E>));
-    }),
+  return async<A, E>(
+    (resume) =>
+      // Returning the remover means a join that gives up stops listening.
+      fiber.onComplete((result) => {
+        if (result.ok) resume(succeed(result.value));
+        // A Fiber<A, E> fails with E; FiberResult just doesn't carry it.
+        else resume(failCause(result.cause as Cause<E>));
+      }),
+    "join",
   );
 }
 
@@ -166,14 +169,16 @@ export function interrupt<A, E>(fiber: Fiber<A, E>): Eff<void, never> {
 
 // Wait for a fiber and get its Exit, never failing.
 export function awaitFiber<A, E>(fiber: Fiber<A, E>): Eff<Exit<E, A>, never> {
-  return async<Exit<E, A>>((resume) =>
-    fiber.onComplete((result) => {
-      resume(
-        succeed(
-          result.ok ? ExitNS.succeed(result.value) : ExitNS.failure(result.cause as Cause<E>),
-        ),
-      );
-    }),
+  return async<Exit<E, A>>(
+    (resume) =>
+      fiber.onComplete((result) => {
+        resume(
+          succeed(
+            result.ok ? ExitNS.succeed(result.value) : ExitNS.failure(result.cause as Cause<E>),
+          ),
+        );
+      }),
+    "awaitFiber",
   );
 }
 
@@ -309,30 +314,7 @@ export function raceEither(...args: unknown[]): Eff<unknown, unknown> {
   ]);
 }
 
-/**
- * Run all effects at the same time and collect how each one ended (its
- * Exit), in input order. Never fails, and one failure doesn't stop the
- * others — like `Promise.allSettled`.
- */
-export function allSettled<A, S>(
-  effects: Eff<A, S>[],
-): Eff<Exit<unknown, A>[], Exclude<S, Throws<unknown>>> {
-  const wrapped = effects.map(
-    (e) =>
-      new Suspend(
-        Op.CatchAll,
-        new Suspend(Op.FlatMap, e, (a: A) => succeed(ExitNS.succeed(a))),
-        (cause: Cause) => succeed(ExitNS.failure(cause)),
-      ),
-  );
-  return new Suspend(Op.All, wrapped, null) as Eff<Exit<unknown, A>[], Exclude<S, Throws<unknown>>>;
-}
-
-/**
- * @deprecated The name was misleading: nothing races, every effect runs to
- * the end. Use {@link allSettled}, which is the same function.
- */
-export const raceAll: typeof allSettled = allSettled;
+export { allSettled, raceAll } from "./combinators.js";
 
 export function timeoutOption<A, S>(eff: Eff<A, S>, ms: number): Eff<A | undefined, S> {
   return race([

@@ -96,10 +96,6 @@ describe("combinators", () => {
     expect(result).toBe(42);
     expect(sideEffect).toBe(42);
   });
-
-  test("as", () => {
-    expect(runSync(succeed(1).as("hello"))).toBe("hello");
-  });
 });
 
 describe("error handling", () => {

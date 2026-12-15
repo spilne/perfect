@@ -247,7 +247,7 @@ await provide(check, Random, new TestRandom(42)).orDie().run();
 
 Try removing `Math.max(0, ...)` from `total`. The first oversized coupon
 stops the run. To inspect the counterexample, replace the final line with
-the following handler. It receives the original cart and the one-based
+the following handler. It receives the reduced cart and the one-based
 attempt number.
 
 ```ts
@@ -277,8 +277,47 @@ const value = provide(sample.generate, Random, new TestRandom(42)).runSync();
 `Gen.int(min, max)` excludes the upper bound. String and array lengths
 include both bounds. Counts and lengths must be non-negative safe integers.
 
-No shrinking yet — counterexamples are reported as generated. For richer
-property testing, integrate with fast-check and bridge through `Random`.
+### Shrink a counterexample
+
+The first failing draw can be much larger than the input that exposes the
+bug. Here the generator picks 91. The smallest failing integer is 7.
+
+<!-- @embed packages/core/examples/19-debugging-and-stm.ts#smaller-case -->
+
+```ts
+import { provide, Gen, forAll, TestRandom, Random } from "@spilne/perfect-core";
+
+const random = new TestRandom();
+random.setNextValues([0.91]);
+const property = forAll(Gen.int(0, 100), 10, (n) => n < 7);
+const outcome = await provide(property.either(), Random, random).run();
+
+console.log(outcome._tag); // → "Left"
+if (outcome._tag === "Left") {
+  console.log(outcome.left.originalValue); // → 91
+  console.log(outcome.left.value); // → 7
+}
+```
+
+<!-- @end -->
+
+`forAll` tries smaller valid candidates and restarts from each candidate
+that still fails. It reports the best failure found in `value`, with
+`originalValue` and `shrinkAttempts` when it tried candidates. `attempt`
+always counts the original draws. The search is bounded and can stop at a
+local minimum.
+
+Boolean predicates get up to 100 extra checks. Pass `{ maxShrinks: 0 }` as
+the fourth argument for a stateful check that must run only once per draw.
+Predicates returning effects require an explicit positive budget to replay.
+Use replay only when repeating the predicate is safe and deterministic.
+
+Integers shrink toward the nearest allowed value to zero. Booleans shrink
+toward false. Strings and arrays respect length limits, and tuples and
+records shrink one field at a time. For a mapped or custom generator,
+supply candidates in preferred order, for example
+`Gen.withShrink(Gen.constant(10), n => n > 0 ? [0, n - 1] : [])`.
+Keep candidates inside the domain of the property.
 
 ## Pitfalls
 

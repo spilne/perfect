@@ -42,7 +42,7 @@ export class RealClock implements Clock {
         const id = setTimeout(() => resume(new Suspend(Op.Succeed, undefined, null)), ms);
         return () => clearTimeout(id);
       },
-      null,
+      "sleep",
     ) as Eff<void, never>;
   }
 
@@ -104,7 +104,7 @@ export class TestClock implements Clock {
           entry.cancelled = true;
         };
       },
-      null,
+      "sleep",
     ) as Eff<void, never>;
   }
 

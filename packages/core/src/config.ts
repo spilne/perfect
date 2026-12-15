@@ -13,6 +13,7 @@
 // Where the raw values come from is the ConfigProvider service: environment
 // variables unless you provide another one (TestConfigProvider in tests).
 
+import { setField } from "./internal/record.js";
 import { type Eff, type Throws, Suspend, Op } from "./eff.js";
 import { fail, succeed, suspend } from "./constructors.js";
 import { service, type ServiceTag } from "./service.js";
@@ -237,24 +238,25 @@ export const Config = {
    * the first problem: the ConfigError lists every missing or invalid
    * setting, so a misconfigured deploy is fixed in one go.
    */
-  all<const R extends Record<string, ConfigReader<unknown>>>(
+  all<const R extends Record<keyof R, ConfigReader<unknown>>>(
     readers: R,
   ): ConfigReader<{ [K in keyof R]: R[K] extends ConfigReader<infer A> ? A : never }> {
-    const entries = Object.entries(readers);
+    const keys = Reflect.ownKeys(readers) as (keyof R)[];
+    const entries = keys.map((key) => [key, readers[key]] as const);
     const collect = (
       index: number,
-      values: Record<string, unknown>,
+      values: Record<PropertyKey, unknown>,
       problems: ConfigProblem[],
-    ): ConfigReader<Record<string, unknown>> => {
+    ): ConfigReader<Record<PropertyKey, unknown>> => {
       if (index === entries.length) {
         return problems.length > 0 ? fail(configError(problems)) : succeed(values);
       }
       const [key, read] = entries[index]!;
       return read.either().flatMap((result) => {
-        if (result._tag === "Right") values[key] = result.right;
+        if (result._tag === "Right") setField(values, key, result.right);
         else problems.push(...result.left.problems);
         return collect(index + 1, values, problems);
-      }) as ConfigReader<Record<string, unknown>>;
+      }) as ConfigReader<Record<PropertyKey, unknown>>;
     };
     // suspend: every run starts with fresh results.
     return suspend(() => collect(0, {}, [])) as ConfigReader<{

@@ -133,6 +133,59 @@ console.log(finalCount); // → [100, 0]
 | `ref.modify(f)` | `f` returns `[result, newValue]`: change the value and get a result in one step |
 | `ref.getAndSet(a)` / `ref.getAndUpdate(f)` / `ref.updateAndGet(f)` | change it and get the old or new value |
 
+## Atomic updates across references
+
+Use `Ref.modify` for one value. When two pieces of in-memory state must
+change together, use `TRef` and software transactional memory (STM).
+Here a transfer decreases warehouse inventory and increases store
+inventory in a single commit.
+
+<!-- @embed packages/core/examples/19-debugging-and-stm.ts#stock-transfer -->
+
+```ts
+import { STM, TRef } from "@spilne/perfect-core";
+
+const warehouse = await TRef.make(3).run();
+const store = await TRef.make(0).run();
+
+const transfer = (quantity: number) =>
+  STM.gen(function* () {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0)
+      return yield* STM.fail("InvalidQuantity" as const);
+    const available = yield* warehouse.get;
+    yield* STM.check(available >= quantity);
+    yield* warehouse.set(available - quantity);
+    yield* store.update((n) => n + quantity);
+    return yield* store.get;
+  });
+
+const inStore = await transfer(2).commit().orDie().run();
+console.log(inStore); // → 2
+console.log(await warehouse.get.commit().run()); // → 1
+```
+
+<!-- @end -->
+
+`TRef.make` is an effect. Its `get`, `set`, `update` and `modify` operations
+build transactions. Combine them with `STM.gen`, `.map` or `.flatMap`
+before calling `.commit()` or `STM.atomically(transaction)` once.
+
+- **Invalid order.** `STM.fail(error)` discards the writes. The resulting
+  effect has a typed failure you can handle with `.catch`. A thrown defect
+  also discards the writes.
+- **Temporary shortage.** `STM.check(false)` or `yield* STM.retry` discards
+  pending writes, waits for a reference read by this attempt to change,
+  and replays the transaction. Read a reference first. Use a timeout on
+  the committed effect if the caller cannot wait indefinitely.
+- **Successful order.** Reads see earlier writes in the same transaction.
+  All changes become visible together before waiting fibers resume.
+
+Keep transaction bodies synchronous and pure. Replace immutable values
+instead of mutating objects in place. Perform logging and network calls
+after commit because the body may run repeatedly. Transactions run within
+one JavaScript process and should be short. For durable writes, use
+[PostgreSQL transactions](./17-distributed-backends.md#postgresql-transactions).
+
 ## Deferred
 
 A `Deferred` is a value that is set once, later. Fibers that `await` it wait

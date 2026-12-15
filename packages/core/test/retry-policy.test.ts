@@ -11,6 +11,7 @@ import {
   runExit,
   Clock,
   TestClock,
+  TestRuntime,
   Cause,
   Schedule,
   retryWith,
@@ -34,9 +35,13 @@ describe("RetryPolicy — fluent builder", () => {
   test("exponential + withMaxRetries + withMaxDelay composes via Schedule algebra", async () => {
     let attempts = 0;
     const eff = sync(() => ++attempts).flatMap(() => fail("nope"));
-    // small delays so we don't wait real seconds
-    const policy = RetryPolicy.exponential(1).withMaxRetries(3).withMaxDelay(5);
-    await expect(runUnchecked(retry(eff, policy))).rejects.toBe("nope");
+    const runtime = TestRuntime.make();
+    const policy = RetryPolicy.exponential(10).withMaxRetries(3).withMaxDelay(25);
+    expect(await runtime.runAdvancing(retry(eff, policy).either())).toEqual({
+      _tag: "Left",
+      left: "nope",
+    });
+    expect(runtime.clock.now()).toBe(55);
     expect(attempts).toBe(4); // 1 initial + 3 retries
   });
 
@@ -57,6 +62,7 @@ describe("RetryPolicy — fluent builder", () => {
     const schedule = RetryPolicy.spaced(100).withEqualJitter().impl.schedule;
     for (let i = 0; i < 30; i++) {
       const decision = schedule.step(undefined, schedule.initial);
+      expect(decision._tag).toBe("Continue");
       if (decision._tag === "Continue") {
         expect(decision.delay).toBeGreaterThanOrEqual(50);
         expect(decision.delay).toBeLessThanOrEqual(100);
@@ -81,6 +87,7 @@ describe("RetryPolicy — fluent builder", () => {
     const s = Schedule.fullJitter(Schedule.spaced(100));
     for (let i = 0; i < 30; i++) {
       const d = s.step(undefined, 0);
+      expect(d._tag).toBe("Continue");
       if (d._tag === "Continue") {
         expect(d.delay).toBeGreaterThanOrEqual(0);
         expect(d.delay).toBeLessThanOrEqual(100);
@@ -104,12 +111,14 @@ describe("RetryPolicy — fluent builder", () => {
   test("withTimeBudget caps total retry duration", async () => {
     let attempts = 0;
     const eff = sync(() => ++attempts).flatMap(() => fail("always"));
-    // 10ms delay × 3 attempts = 30ms; budget 35ms just barely allows 3
+    const runtime = TestRuntime.make();
     const policy = RetryPolicy.spaced(10).withTimeBudget(35);
-    await expect(runUnchecked(retry(eff, policy))).rejects.toBe("always");
-    // 1 initial + some retries; stops when cumulative >= budget
-    expect(attempts).toBeGreaterThanOrEqual(2);
-    expect(attempts).toBeLessThanOrEqual(5);
+    expect(await runtime.runAdvancing(retry(eff, policy).either())).toEqual({
+      _tag: "Left",
+      left: "always",
+    });
+    expect(attempts).toBe(4);
+    expect(runtime.clock.now()).toBe(30);
   });
 
   test("whenError stops retrying on non-matching error", async () => {

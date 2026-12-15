@@ -1,6 +1,8 @@
+import { setField } from "./internal/record.js";
 import type { Eff, Needs, Throws } from "./eff.js";
 import { currentRandom, Random } from "./random.js";
-import { fail, succeed, suspend } from "./constructors.js";
+import { toward, removals, type Shrink } from "./internal/shrink.js";
+import { fail, succeed, suspend, ensuring, sync } from "./constructors.js";
 import { provide } from "./service.js";
 import "./syntax/monad.js";
 import "./syntax/functor.js";
@@ -16,22 +18,45 @@ type Values<T> = { [K in keyof T]: Generated<T[K]> };
 
 const ALPHANUM = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-function mk<A>(generate: Sample<A>): Gen<A> {
-  return { generate };
+// Keep Gen covariant: a shrinker only consumes values sampled by its own generator.
+const shrinkers = new WeakMap<object, Shrink<unknown>>();
+
+function mk<A>(generate: Sample<A>, shrink?: Shrink<A>): Gen<A> {
+  const gen = { generate };
+  if (shrink) shrinkers.set(gen, shrink as Shrink<unknown>);
+  return gen;
+}
+
+function shrinker<A>(gen: Gen<A>): Shrink<A> | undefined {
+  return shrinkers.get(gen) as Shrink<A> | undefined;
+}
+
+function withShrink<A>(gen: Gen<A>, shrink: Shrink<NoInfer<A>>): Gen<A> {
+  return mk(gen.generate, shrink);
 }
 
 function intGen(min: number, max: number): Gen<number> {
   if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || max <= min) {
     throw new RangeError(`Gen.int: expected safe integers with min < max (got ${min}, ${max})`);
   }
-  return mk(Random.get.flatMap((r) => r.nextRange(min, max)));
+  const target = Math.max(min, Math.min(0, max - 1));
+  return mk(
+    Random.get.flatMap((r) => r.nextRange(min, max)),
+    (value) => toward(value, target),
+  );
 }
 
-const boolGen = mk(Random.get.flatMap((r) => r.nextBool()));
+const boolGen = mk(
+  Random.get.flatMap((r) => r.nextBool()),
+  (value) => (value ? [false] : []),
+);
 
 function charGen(alphabet = ALPHANUM): Gen<string> {
   if (!alphabet.length) throw new Error("Gen.char: alphabet must be non-empty");
-  return mk(Random.get.flatMap((r) => r.nextInt(alphabet.length).map((i) => alphabet[i]!)));
+  return mk(
+    Random.get.flatMap((r) => r.nextInt(alphabet.length).map((i) => alphabet[i]!)),
+    (value) => (value === alphabet[0] ? [] : [alphabet[0]!]),
+  );
 }
 
 interface LengthOptions {
@@ -63,6 +88,7 @@ function stringGen(opts: LengthOptions & { alphabet?: string } = {}): Gen<string
   const { alphabet = ALPHANUM } = opts;
   if (!alphabet.length) throw new Error("Gen.string: alphabet must be non-empty");
   const length = sampleLength(opts, 32);
+  const minimum = opts.length ?? opts.minLength ?? 0;
   return mk(
     Random.get.flatMap((r) =>
       length(r).flatMap((n) => {
@@ -76,6 +102,14 @@ function stringGen(opts: LengthOptions & { alphabet?: string } = {}): Gen<string
         return draw;
       }),
     ),
+    function* (value) {
+      for (const [start, end] of removals(value.length, minimum)) {
+        yield value.slice(0, start) + value.slice(end);
+      }
+      for (let i = 0; i < value.length; i++) {
+        if (value[i] !== alphabet[0]) yield value.slice(0, i) + alphabet[0]! + value.slice(i + 1);
+      }
+    },
   );
 }
 
@@ -86,6 +120,7 @@ function choiceGen<A>(...items: A[]): Gen<A> {
 
 function arrayGen<A>(item: Gen<A>, opts: LengthOptions = {}): Gen<A[]> {
   const length = sampleLength(opts, 16);
+  const minimum = opts.length ?? opts.minLength ?? 0;
   return mk(
     Random.get.flatMap(length).flatMap((n) => {
       const result: A[] = [];
@@ -94,6 +129,20 @@ function arrayGen<A>(item: Gen<A>, opts: LengthOptions = {}): Gen<A[]> {
       );
       return n === 0 ? succeed(result) : draw;
     }),
+    function* (value) {
+      for (const [start, end] of removals(value.length, minimum)) {
+        yield value.slice(0, start).concat(value.slice(end));
+      }
+      const smaller = shrinker(item);
+      if (!smaller) return;
+      for (let i = 0; i < value.length; i++) {
+        for (const candidate of smaller(value[i]!)) {
+          const copy = value.slice();
+          copy[i] = candidate;
+          yield copy;
+        }
+      }
+    },
   );
 }
 
@@ -106,21 +155,19 @@ function objectGen<T extends Record<keyof T, Gen<unknown>>>(shape: T): Gen<Value
         if (i === keys.length) return succeed(result as Values<T>);
         const key = keys[i]!;
         return shape[key]!.generate.flatMap((value) => {
-          if (key === "__proto__") {
-            Object.defineProperty(result, key, {
-              value,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
-          } else {
-            result[key] = value;
-          }
+          setField(result, key, value);
           return collect(i + 1);
         });
       };
       return collect(0);
     }),
+    function* (value) {
+      for (const key of keys) {
+        const smaller = shrinker(shape[key]!);
+        if (!smaller) continue;
+        for (const candidate of smaller(value[key])) yield { ...value, [key]: candidate };
+      }
+    },
   );
 }
 
@@ -156,10 +203,22 @@ function tupleGen<T extends readonly Gen<unknown>[]>(...gens: T): Gen<Values<T>>
       };
       return collect();
     }),
+    function* (value) {
+      for (let i = 0; i < gens.length; i++) {
+        const smaller = shrinker(gens[i]!);
+        if (!smaller) continue;
+        for (const candidate of smaller(value[i])) {
+          const copy = value.slice();
+          copy[i] = candidate;
+          yield copy as Values<T>;
+        }
+      }
+    },
   );
 }
 
 export const Gen = {
+  withShrink,
   int: intGen,
   bool: boolGen,
   char: charGen,
@@ -178,6 +237,59 @@ export interface PropertyFailure<A> {
   readonly value: A;
   readonly attempt: number;
   readonly reason: string;
+  readonly originalValue?: A;
+  readonly shrinkAttempts?: number;
+}
+
+export interface PropertyOptions {
+  /** Defaults to 100 for boolean checks and 0 for effectful checks. */
+  readonly maxShrinks?: number;
+}
+
+function counterexample<A>(
+  value: A,
+  attempt: number,
+  predicate: (value: A) => boolean | Sample<boolean>,
+  smaller: Shrink<A> | undefined,
+  maxShrinks: number | undefined,
+  effectful: boolean,
+): Eff<never, Needs<Random, "Random"> | Throws<PropertyFailure<A>>> {
+  let best = value;
+  let tried = 0;
+  const finish = () =>
+    fail({
+      value: best,
+      attempt,
+      reason: `property failed for ${attemptStringify(best)}`,
+      ...(tried ? { originalValue: value, shrinkAttempts: tried } : {}),
+    });
+  const limit = maxShrinks ?? (effectful ? 0 : 100);
+  if (!smaller || !limit) return finish();
+  let candidates = smaller(best)[Symbol.iterator]();
+  const step = (): Eff<never, Needs<Random, "Random"> | Throws<PropertyFailure<A>>> => {
+    if (tried >= limit) return finish();
+    const next = candidates.next();
+    if (next.done) return finish();
+    tried++;
+    const result = predicate(next.value);
+    if (typeof result !== "boolean" && maxShrinks === undefined) return finish();
+    const check = (ok: boolean) => {
+      if (!ok && !Object.is(best, next.value)) {
+        best = next.value;
+        if (tried === limit) return finish();
+        candidates.return?.();
+        candidates = smaller(best)[Symbol.iterator]();
+      }
+      return suspend(step);
+    };
+    return typeof result === "boolean" ? check(result) : result.flatMap(check);
+  };
+  return ensuring(
+    suspend(step),
+    sync(() => {
+      candidates.return?.();
+    }),
+  );
 }
 
 /** Check samples in order using the ambient Random, stopping at the first counterexample. */
@@ -185,8 +297,11 @@ export function forAll<A>(
   gen: Gen<A>,
   count: number,
   predicate: (value: A) => boolean | Sample<boolean>,
+  options: PropertyOptions = {},
 ): Eff<void, Throws<PropertyFailure<A>>> {
   checkCount(count, "forAll count");
+  const { maxShrinks } = options;
+  if (maxShrinks !== undefined) checkCount(maxShrinks, "maxShrinks");
   const done = succeed(undefined);
   if (!count) return done;
 
@@ -199,7 +314,14 @@ export function forAll<A>(
         const result = predicate(value);
         const check = (ok: boolean) => {
           if (ok) return attempt === count ? done : draw;
-          return fail({ value, attempt, reason: `property failed for ${attemptStringify(value)}` });
+          return counterexample(
+            value,
+            attempt,
+            predicate,
+            shrinker(gen),
+            maxShrinks,
+            typeof result !== "boolean",
+          );
         };
         return typeof result === "boolean" ? check(result) : result.flatMap(check);
       });

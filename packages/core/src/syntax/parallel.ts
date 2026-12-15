@@ -26,9 +26,7 @@ declare module "../eff.js" {
 
 // parZip: run both in parallel, collect results
 Suspend.prototype.parZip = function (this: Suspend, that: Suspend) {
-  return (new Suspend(Op.All, [this, that], null) as Eff<[unknown, unknown], unknown>).map(
-    ([a, b]) => [a, b],
-  );
+  return new Suspend(Op.All, [this, that], null) as Eff<[unknown, unknown], unknown>;
 } as Suspend["parZip"];
 
 // parZipWith: run both in parallel, combine results

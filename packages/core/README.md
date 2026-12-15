@@ -94,9 +94,9 @@ Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.run
 - **Services + Layers** — `service`, `provide`, `Layer` for memoized,
   dependency-ordered wiring
 - **Concurrency** — `fork` / `forkDaemon`, `join`, `race` / `raceSuccess` /
-  `allSettled`,
-  `all`, bounded `forEachPar`, `timeout`, structured interruption with
-  `uninterruptible` / `uninterruptibleMask`, `Fiber` supervision
+  `all`, per-task outcomes with `allSettled`, bounded `forEachPar` and
+  `forEachParDiscard`, `timeout`, structured interruption with
+  `uninterruptible` / `uninterruptibleMask`, `Fiber` supervision and live wait trees with `FiberDiagnostics`
 - **Resources** — `acquireRelease`, `scoped`, `ensuring`, `onExit`,
   `createGracefulShutdown`
 - **Retry + schedule** — `retry`, `RetryPolicy`, `Schedule`, `repeat`,
@@ -107,10 +107,11 @@ Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.run
   `parEvalMap`, `switchMap`, `exhaustMap`, bounded/unbounded `parJoin`,
   `combineLatest`, `withLatest`, single-pass `broadcastThrough`, reliable
   `observe`/`takeUntil`, typed stream recovery, source-reacquiring `retryFrom`,
-  Clock-driven time operators, and CSV/base64/binary pipes
+  per-stage pull timings with `.debug()`, Clock-driven time operators, and CSV/base64/binary pipes
 - **Transactions** — `Transactor`, `Tx<K>`, `Commits<K>`: one resource per
   transaction, mixing refused at compile time; in-memory backend
   (`Transactor.memory()`), Postgres in `@spilne/perfect-postgres`
+- **In-memory transactions** — compose `TRef` updates with `STM.gen`, wait for a condition with `STM.check`, and commit atomically
 - **Coordination** — `Ref`, `Deferred`, `Queue`, `Semaphore`, `Latch`,
   `Barrier`, `PubSub`, `SubscriptionRef`, `Pool`, `WorkerPool`
 - **Resilience** — `CircuitBreaker`, `RateLimiter`, `Throttle`,
@@ -118,7 +119,7 @@ Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.run
 - **Observability** — `Logger`, `Tracer` / `withSpan`, `Metrics` (`Counter`,
   `Gauge`, `Histogram`) — bridge to OpenTelemetry via `@spilne/perfect-otel`
 - **Testing** — `TestClock`, `TestRandom`, `TestConsole`, `TestLogger`,
-  `TestTracer`, property testing with `Gen` / `forAll`
+  `TestTracer`, property testing and counterexample shrinking with `Gen` / `forAll`
 - **Utilities** — `Duration`, typeclasses (`Eq`, `Ord`, `Show`, `Monoid`)
 
 ## Subpath exports

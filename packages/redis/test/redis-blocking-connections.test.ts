@@ -1,3 +1,4 @@
+import { closeIdleConnections } from "../src/internal";
 import { describe, expect, test } from "bun:test";
 import { run } from "@spilne/perfect-core";
 import { RedisQueue } from "../src/redis-queue";
@@ -14,7 +15,6 @@ function fakeRedis(emptyPolls: number) {
     ({
       brpop: async () => {
         polls++;
-        await new Promise((r) => setTimeout(r, 1));
         if (polls % (emptyPolls + 1) !== 0) return null;
         return ["{jobs}:data", String(next++)];
       },
@@ -38,13 +38,20 @@ describe("blocking Redis commands reuse their connection", () => {
     const queue = RedisQueue.make<number>({ redis: fake.redis, key: "jobs", pollIntervalMs: 1 });
     expect(await run(queue.take().orDie())).toBe(0);
     expect(fake.opened()).toBe(1);
+    closeIdleConnections(fake.redis);
   });
 
   test("takes one after another share the connection", async () => {
     const fake = fakeRedis(0);
     const queue = RedisQueue.make<number>({ redis: fake.redis, key: "jobs", pollIntervalMs: 1 });
-    for (let i = 0; i < 10; i++) await run(queue.take().orDie());
+    for (let i = 0; i < 10; i++) expect(await run(queue.take().orDie())).toBe(i);
     expect(fake.opened()).toBe(1);
+    closeIdleConnections(fake.redis);
+    closeIdleConnections(fake.redis);
+    expect(fake.closed()).toBe(1);
+    expect(await run(queue.take().orDie())).toBe(10);
+    expect(fake.opened()).toBe(2);
+    closeIdleConnections(fake.redis);
   });
 
   test("an idle connection is closed after a short while", async () => {

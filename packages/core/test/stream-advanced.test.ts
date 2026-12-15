@@ -79,17 +79,6 @@ describe("Stream.parEvalMapUnordered", () => {
 });
 
 describe("Stream.groupWithin", () => {
-  test("groups by size", async () => {
-    // use grouped() for pure size-based batching
-    const result = await run(
-      Stream.of(1, 2, 3, 4, 5)
-        .grouped(2)
-        .map((c) => c.toArray())
-        .toArray(),
-    );
-    expect(result).toEqual([[1, 2], [3, 4], [5]]);
-  });
-
   test("groupWithin flushes on size", async () => {
     // Use iterate (one-element chunks) so each evalMap emits separately and
     // groupWithin sees a real timeline rather than a single batch.

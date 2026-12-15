@@ -1,3 +1,4 @@
+import { recordWait } from "./fiber-diagnostics.js";
 import { Cause } from "./cause.js";
 import { type Eff, type EffectCheck, type ErrorsOf, Suspend, Cont, Op } from "./eff.js";
 import { type Context, emptyContext, mergeContexts } from "./service.js";
@@ -19,7 +20,7 @@ import { Logger, defaultLogger, LOG_ANNOTATIONS_KEY } from "./logger.js";
 import { FIBER_LOCALS_KEY } from "./fiber-local.js";
 import { Tracer, noopTracer, CURRENT_SPAN_KEY, NO_SPAN } from "./tracing.js";
 import { Metrics, defaultMetricsRegistry } from "./metrics.js";
-import type { Exit } from "./exit.js";
+import { Exit } from "./exit.js";
 
 // Seed the default context once — real Clock/Random/Console are always
 // available so sleep() / Random.next / Console.log etc. work without an
@@ -383,6 +384,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         fiber.stack = k;
         fiber.context = context;
         fiber.state = FiberState.Suspended;
+        recordWait(fiber, typeof cur.b === "string" ? cur.b : "async");
         const token = ++fiber.asyncToken;
 
         let resumed = false;
@@ -456,7 +458,9 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         continue loop;
       }
 
+      case Op.AllSettled:
       case Op.All: {
+        const settled = cur.op === Op.AllSettled;
         const effects = cur.a as Suspend[];
         const len = effects.length;
         if (len === 0) {
@@ -464,38 +468,35 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
           continue loop;
         }
 
-        // Fast path: only safe when every child is a literal Op.Succeed.
-        //
-        // Earlier we ran evalSync on each child and bailed on the first async
-        // one — but evalSync executes side effects (Op.Sync callbacks, mutation
-        // inside Op.FlatMap continuations) that we can't roll back when the
-        // bail forces a slow-path restart. That doubled mutations and broke
-        // primitives like Queue, Singleflight, etc.
-        //
-        // Now we only fast-path the trivially safe case (literal pre-computed
-        // values — no callbacks, no mutation). Anything more complex goes to
-        // the slow path where each child runs in its own fiber.
-        let allSucceed = true;
+        // Inspect literal nodes only. Running callbacks speculatively would
+        // repeat side effects if a later child forced the fiber path.
+        let literal = true;
         for (let i = 0; i < len; i++) {
-          const child = effects[i] as Suspend;
-          if (child.op !== Op.Succeed) {
-            allSucceed = false;
+          const child = effects[i]!;
+          if (child.op !== Op.Succeed && !(settled && child.op === Op.Fail)) {
+            literal = false;
             break;
           }
         }
-        if (allSucceed) {
+        if (literal) {
           const fastResults = new Array(len);
           for (let i = 0; i < len; i++) {
-            fastResults[i] = (effects[i] as Suspend).a;
+            const child = effects[i]!;
+            if (!settled) fastResults[i] = child.a;
+            else if (child.op === Op.Succeed) fastResults[i] = Exit.succeed(child.a);
+            else fastResults[i] = Exit.failure(child.a as Cause);
           }
           cur = fastResults;
           continue loop;
         }
 
+        recordWait(fiber, settled ? "allSettled" : "all");
         // Slow path: full fiber-per-element parallel.
         const results = new Array(len);
         const group: ChildGroup = new ChildGroup(fiber, k, context, (result, index) => {
-          if (result.ok) results[index] = result.value;
+          if (settled && !group.interrupted) {
+            results[index] = result.ok ? Exit.succeed(result.value) : Exit.failure(result.cause);
+          } else if (result.ok) results[index] = result.value;
           else group.addFailure(result.cause);
           if (!group.idle()) return;
           if (group.failure === null) group.resume(results);
@@ -506,6 +507,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
       }
 
       case Op.ForEachPar: {
+        recordWait(fiber, "forEachPar");
         const outcome = startForEachPar(fiber, cur, k, context);
         if (outcome === PARKED) return;
         cur = outcome;
@@ -528,6 +530,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         // The first child to settle wins, and the rest are interrupted.
         let won = false;
         let value: unknown;
+        recordWait(fiber, "race");
         const group: ChildGroup = new ChildGroup(fiber, k, context, (result) => {
           if (!result.ok) group.addFailure(result.cause);
           else if (!group.stopped) {
@@ -653,10 +656,14 @@ function startForEachPar(
   context: Context,
 ): unknown {
   const source = node.a as Iterable<unknown>;
-  const { f, limit } = node.b as { f: (item: unknown, index: number) => Suspend; limit: number };
+  const { f, limit, discard } = node.b as {
+    f: (item: unknown, index: number) => Suspend;
+    limit: number;
+    discard: boolean;
+  };
   const array = Array.isArray(source) ? (source as readonly unknown[]) : null;
   const length = array === null ? 0 : array.length;
-  if (array !== null && length === 0) return [];
+  if (array !== null && length === 0) return discard ? undefined : [];
   let iterator: Iterator<unknown> | null = null;
   if (array === null) {
     try {
@@ -666,7 +673,7 @@ function startForEachPar(
     }
   }
 
-  const results: unknown[] = array === null ? [] : new Array(length);
+  const results: unknown[] | undefined = discard ? undefined : new Array(length);
   let next = 0;
   let sourceDone = false;
   let busy = false;
@@ -682,7 +689,7 @@ function startForEachPar(
     context,
     (result, index) => {
       if (!result.ok) group.addFailure(result.cause);
-      else if (!group.stopped) results[index] = result.value;
+      else if (results && !group.stopped) results[index] = result.value;
       advance();
     },
     true,
@@ -750,7 +757,7 @@ function startForEachPar(
       // Each item costs a step, so a long run of calls to f yields too.
       budget--;
       if (eff instanceof Suspend && eff.op === Op.Succeed) {
-        results[index] = eff.a;
+        if (results) results[index] = eff.a;
       } else if (eff instanceof Suspend && eff.op === Op.Fail) {
         group.addFailure(eff.a as Cause);
       } else {
