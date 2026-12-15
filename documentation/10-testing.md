@@ -234,6 +234,22 @@ await provide(property, Random, new TestRandom(42)).orDie().run();
 // passes for all 100 generated values, or rejects with the counterexample
 ```
 
+`forAll` shares the same random source between the generator and the
+predicate. The predicate can return a boolean or an effect that reads
+`Random`. Omit `provide` for the default source. To reproduce a failure,
+run the property again with a fresh `TestRandom` and the same seed.
+
+When sampling directly, supply `Random` to `.generate`:
+
+```ts
+const sample = Gen.oneOf(Gen.bool, Gen.int(0, 10));
+const value = provide(sample.generate, Random, new TestRandom(42)).runSync();
+// value has type boolean | number
+```
+
+`Gen.int(min, max)` excludes the upper bound. String and array lengths
+include both bounds. Counts and lengths must be non-negative safe integers.
+
 No shrinking yet — counterexamples are reported as generated. For richer
 property testing, integrate with fast-check and bridge through `Random`.
 

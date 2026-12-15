@@ -22,7 +22,7 @@
 // Nesting the same transactor joins the outer transaction (no savepoints).
 
 import type { Commits, Eff, InferEffects, Needs } from "./eff.js";
-import { die, failCause, succeed, sync, uninterruptibleMask } from "./constructors.js";
+import { die, failCause, sync, uninterruptibleMask } from "./constructors.js";
 import { FiberLocal } from "./fiber-local.js";
 import { eff as fromGenerator } from "./syntax/generator.js";
 import { provide, service } from "./service.js";
@@ -82,7 +82,9 @@ export interface Transactor<K extends string, H, SE = never> {
 }
 
 /** What `transact` takes: an effect, or a generator function like `eff` takes. */
-export type TxBody = Eff<unknown, unknown> | (() => Generator<Eff<unknown, unknown>, unknown, unknown>);
+export type TxBody =
+  | Eff<unknown, unknown>
+  | (() => Generator<Eff<unknown, unknown>, unknown, unknown>);
 
 type BodyEffects<T> =
   T extends Eff<unknown, infer S>
@@ -92,7 +94,11 @@ type BodyEffects<T> =
       : never;
 
 type BodyValue<T> =
-  T extends Eff<infer A, unknown> ? A : T extends () => Generator<unknown, infer A, unknown> ? A : never;
+  T extends Eff<infer A, unknown>
+    ? A
+    : T extends () => Generator<unknown, infer A, unknown>
+      ? A
+      : never;
 
 /** Opening another transactor's transaction inside an open one. */
 export class MixedTransactionDefect extends Error {
@@ -186,9 +192,7 @@ function make<const K extends string, H, SE = never>(params: {
             .catchAllCause((cause) =>
               close.flatMap(() => driver.rollback(handle)).flatMap(() => failCause(cause)),
             )
-            .flatMap((value) =>
-              close.flatMap(() => driver.commit(handle)).map(() => value),
-            );
+            .flatMap((value) => close.flatMap(() => driver.commit(handle)).map(() => value));
         }),
       );
     });

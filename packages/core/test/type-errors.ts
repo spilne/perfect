@@ -4,6 +4,9 @@
 
 import {
   Transactor,
+  Gen,
+  Random,
+  forAll,
   type Commits,
   eff,
   type Eff,
@@ -810,7 +813,11 @@ const _err8 = run(
   const rows = table<number>("rows");
   const b = Transactor.make({
     kind: "b",
-    driver: { begin: succeed({}), commit: () => succeed(undefined), rollback: () => succeed(undefined) },
+    driver: {
+      begin: succeed({}),
+      commit: () => succeed(undefined),
+      rollback: () => succeed(undefined),
+    },
   });
   const inMemory = m.transact(rows.set("x", 1));
   const inB = b.transact(b.withHandle(() => succeed(1)));
@@ -844,3 +851,16 @@ const _err8 = run(
   // @ts-expect-error through catchTag
   m.transact(useRows.flatMap(() => inBCaught));
 }
+
+const generated = Gen.oneOf(Gen.bool, Gen.int(0, 10));
+const _mixedDraw: Eff<boolean | number, Needs<Random, "Random">> = generated.generate;
+// @ts-expect-error either branch can be sampled
+const _onlyBoolean: Eff<boolean, Needs<Random, "Random">> = generated.generate;
+// @ts-expect-error sampling directly requires Random
+runSync(Gen.bool.generate);
+runSync(forAll(generated, 10, () => Random.get.flatMap((r) => r.nextBool())).orDie());
+const unrelated = service<Random>()("OtherRandom");
+// @ts-expect-error forAll supplies only the named Random service
+forAll(Gen.bool, 1, () => unrelated.get.map(() => true));
+// @ts-expect-error symbol fields must be generators too
+Gen.object({ [Symbol.iterator]: 123 });

@@ -12,12 +12,23 @@ import {
   type Needs,
   type PropertyFailure,
 } from "../src";
-import { runUnchecked } from "./run-unchecked";
 
 const withSeed = <A>(seed: number, eff: Eff<A, Needs<Random, "Random">>): A =>
   runSync(provide(eff, Random, new TestRandom(seed)));
 
 describe("Gen — primitive generators", () => {
+  test("rejects invalid lengths and empty alphabets", () => {
+    expect(() => Gen.string({ alphabet: "" })).toThrow();
+    expect(() => Gen.string({ length: Infinity })).toThrow(RangeError);
+    expect(() => Gen.array(Gen.bool, { minLength: 4, maxLength: 3 })).toThrow(RangeError);
+    expect(() => Gen.array(Gen.bool, { length: -1 })).toThrow(RangeError);
+  });
+
+  test("int rejects non-integer and unbounded endpoints", () => {
+    expect(() => Gen.int(0.5, 1)).toThrow(RangeError);
+    expect(() => Gen.int(1, Infinity)).toThrow(RangeError);
+  });
+
   test("int respects bounds", () => {
     const g = Gen.int(10, 20);
     for (let s = 1; s < 50; s++) {
@@ -79,6 +90,22 @@ describe("Gen — primitive generators", () => {
     expect(typeof v.ok).toBe("boolean");
   });
 
+  test("object keeps symbol and __proto__ fields as own data", () => {
+    const id = Symbol("id");
+    const g = Gen.object({ [id]: Gen.constant(42), ["__proto__"]: Gen.constant("field") });
+    const sample = withSeed(1, g.generate);
+    expect(sample[id]).toBe(42);
+    expect(sample["__proto__"]).toBe("field");
+    expect(Object.getPrototypeOf(sample)).toBe(Object.prototype);
+  });
+
+  test("array and string accept zero lengths and repeat independently", () => {
+    const g = Gen.tuple(Gen.array(Gen.bool, { length: 0 }), Gen.string({ length: 0 }));
+    const first = withSeed(1, g.generate);
+    expect(first).toEqual([[], ""]);
+    expect(withSeed(1, g.generate)[0]).not.toBe(first[0]);
+  });
+
   test("tuple generates fixed-arity tuples", () => {
     const g = Gen.tuple(Gen.int(0, 10), Gen.bool, Gen.constant("x"));
     const v = withSeed<[number, boolean, string]>(2, g.generate);
@@ -118,7 +145,7 @@ describe("forAll", () => {
       Random,
       r,
     );
-    await runUnchecked(program);
+    await run(program.orDie());
   });
 
   test("fails with the counterexample when the property breaks", async () => {
@@ -141,18 +168,47 @@ describe("forAll", () => {
     expect(failure!.reason).toContain("property failed");
   });
 
-  test("predicate may return Eff<boolean>", async () => {
-    const r = new TestRandom(3);
-    const program = provide(
-      forAll(Gen.int(-100, 100), 50, (n) => {
-        // Eff-returning predicate. It runs where Random is provided, but
-        // forAll's type only takes predicates that need nothing.
-        return Random.get.map((_rnd: Random) => Math.abs(n) <= 100) as Eff<boolean, never>;
-      }),
-      Random,
-      r,
+  test("generator and predicate share the provided Random in draw order", () => {
+    const random = new TestRandom();
+    random.setNextValues([0.1, 0.2, 0.3, 0.4]);
+    const check = forAll(Gen.int(0, 10), 2, (n) =>
+      Random.get.flatMap((r) => r.nextInt(10)).map((m) => m === n + 1),
     );
-    await runUnchecked(program);
+    runSync(provide(check.orDie(), Random, random));
+    expect(random.queuedCount).toBe(0);
+  });
+
+  test("uses the default Random and restarts the count on each run", () => {
+    let calls = 0;
+    const check = forAll(Gen.bool, 3, () => {
+      calls++;
+      return Random.get.map(() => true);
+    }).orDie();
+    runSync(check);
+    runSync(check);
+    expect(calls).toBe(6);
+  });
+
+  test("rejects invalid counts before sampling", () => {
+    for (const n of [-1, 0.5, Infinity, NaN]) {
+      expect(() => forAll(Gen.bool, n, () => true)).toThrow(RangeError);
+    }
+    runSync(forAll(Gen.bool, 0, () => false).orDie());
+  });
+
+  test("stops at the first failed effectful check", () => {
+    const random = new TestRandom();
+    random.setNextValues([0.1, 0.9, 0.1]);
+    const check = forAll(Gen.constant("x"), 3, () => Random.get.flatMap((r) => r.nextBool()));
+    const failure = runSync(
+      provide(
+        check.catch((error) => succeed(error)),
+        Random,
+        random,
+      ),
+    );
+    expect(failure).toEqual({ value: "x", attempt: 2, reason: 'property failed for "x"' });
+    expect(random.queuedCount).toBe(1);
   });
 
   test("forAll is deterministic under TestRandom", async () => {
