@@ -31,6 +31,8 @@ for (const protocol of ["consumer", "classic"] as const) {
         .orDie(),
     );
   const seen = new Set<number>();
+  const delivered = new Set<number>();
+  let repeatedByFirstWorker = 0;
   const participants = new Set<number>();
   const workers: AppHandle<void>[] = [];
   const stats = new SoakStats();
@@ -48,6 +50,10 @@ for (const protocol of ["consumer", "classic"] as const) {
       .drainWithin("15s")
       .handle((value) =>
         sleep(value % 1000 === 0 ? 250 : 5).map(() => {
+          if (workerId === 0 && value < 5040) {
+            if (delivered.has(value)) repeatedByFirstWorker++;
+            delivered.add(value);
+          }
           participants.add(workerId);
           stats.record(seen, value);
         }),
@@ -81,6 +87,8 @@ for (const protocol of ["consumer", "classic"] as const) {
       [...seen].sort((a, b) => a - b),
       Array.from({ length: 5040 }, (_, n) => n + 40),
     );
+    if (protocol === "classic")
+      assert.equal(repeatedByFirstWorker, 0, "First worker repeated its own backlog");
     const rounds = soakRounds();
 
     let current = workers[0]!;

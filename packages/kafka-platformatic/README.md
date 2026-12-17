@@ -47,6 +47,13 @@ Running a `subscribeAck` stream again creates a fresh consumer. A
 `subscribeAckWithHandle` subscription owns one consumer for its lifetime.
 Close that handle in `finally` and acquire a new handle for the next run.
 
+With the classic protocol, a rejoin can fetch from the broker's committed
+offset while earlier records remain in the native read buffer. In committed
+mode the adapter tracks the last offset delivered for each continuously owned
+partition. If those batches overlap, only the first copy reaches the handler.
+This uses one cursor per partition. It has no effect on the broker commit
+position or explicit seeks.
+
 On a handoff, the old worker discards pending offsets for lost partitions.
 The new owner may replay uncommitted writes. Make writes idempotent and
 monitor worker exits as well as group lag. If an older client skipped a

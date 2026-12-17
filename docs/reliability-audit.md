@@ -187,7 +187,7 @@ Increase rounds for longer runs. Each round adds 1,000 messages per Platformatic
 protocol and 500 for KafkaJS. Reports include replay, lag, commits, rebalances
 and heap samples. The test retains IDs for gap detection, so heap growth alone
 does not demonstrate a leak. The deadline checks detect stalled recovery.
-One three-round run reached all 8,040 expected IDs per protocol, with 2,463
+Before the fix, one three-round run reached all 8,040 expected IDs per protocol, with 2,463
 replays on classic and zero on consumer. Counts depend on handoff timing.
 
 A second run reproduced classic replay (2,514 repeated deliveries). Both
@@ -197,6 +197,22 @@ and 40 more records after handoff. Consumers processed
 8,040 distinct post-priming IDs. These observations do not establish the cause
 of production rebalances. Capture assignment changes, partition offsets and
 handler timing together before changing a production group's configuration.
+
+### Classic group rejoin regression
+
+In an instrumented run with Platformatic 2.14.0, the first reader kept
+partition 0 across generations 3 and 4. At rejoin it had yielded offset 2,073
+and the broker position was 85. The native stream drained its buffered records
+through 2,538, then resumed at 85. The adapter now skips overlapping offsets in
+the same continuously owned subscription. This check does not acknowledge
+anything. Loss of ownership discards that partition's cursor. A new owner can
+replay the uncommitted suffix, and messages tagged with an older generation
+cannot advance the new owner's cursor. Explicit seeks bypass the check.
+
+The live regression checks repeated IDs on the original worker, coverage
+of every input ID across workers, and the committed offset of each partition
+against its broker high watermark. This checks a consequence of rebalancing.
+Investigate frequent group changes separately.
 
 ## Consumer compatibility
 

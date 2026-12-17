@@ -1,3 +1,4 @@
+import { PartitionDeliveries } from "./partition-deliveries.js";
 import { Admin, Consumer, Producer } from "@platformatic/kafka";
 import type {
   AdminOptions,
@@ -121,11 +122,13 @@ export function createPlatformaticClient(
       // assignment. The follow-up heartbeat sees the installed partitions.
       let snapshot: typeof consumer.assignments;
       let owned = new Set<number>();
+      let deliveries: PartitionDeliveries | undefined;
       const refreshOwnership = () => {
         if (stopped || snapshot === consumer.assignments) return;
         snapshot = consumer.assignments;
         const partitions = snapshot?.find((a) => a.topic === subscribedTopic)?.partitions ?? [];
         owned = new Set(partitions);
+        deliveries?.assign(partitions, consumer.generationId);
         tracker.reconcile(
           subscribedTopic,
           partitions,
@@ -164,6 +167,10 @@ export function createPlatformaticClient(
           fallbackMode = params.fromBeginning ? "earliest" : "latest";
         },
         async *stream(): AsyncIterable<KafkaMessage> {
+          if (!usesConsumerGroupProtocol && mode === "committed" && offsets.size === 0) {
+            deliveries = new PartitionDeliveries();
+            deliveries.assign([...owned], consumer.generationId);
+          }
           const stream = await consumer.consume(
             offsets.size > 0
               ? {
@@ -200,9 +207,21 @@ export function createPlatformaticClient(
                 refreshOwnership();
                 if (!owned.has(message.partition)) continue;
               }
+              if (deliveries) {
+                const source = message.metadata.consumer;
+                const generation =
+                  source &&
+                  typeof source === "object" &&
+                  "generationId" in source &&
+                  typeof source.generationId === "number"
+                    ? source.generationId
+                    : undefined;
+                if (!deliveries.accept(message.partition, message.offset, generation)) continue;
+              }
               yield toKafkaMessage(message);
             }
           } finally {
+            deliveries = undefined;
             await close();
             if (closeStream === close) closeStream = undefined;
           }
