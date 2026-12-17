@@ -446,13 +446,13 @@ console.log(finalized); // → 1
   error and service requirement is handled. Use `.orDie()` to let typed errors
   surface in the loop. A failure rejects `next()` with `Cause.squash(cause)`
   after finalizers have run.
-- **Reuse sequentially, not concurrently.** Every `[Symbol.asyncIterator]()`
-  call runs the stream again. Start another iterator only after the previous
-  one has finished: operators such as `Stream.bracket`, `Stream.suspend`, and
-  `catch` keep per-run state on the stream value, so overlapping iterators can
-  leak resources. A single-pass source, such as `fromAsyncIterable` over a
-  generator, yields only what is left the second time, often nothing, without
-  an error.
+- **Each iterator owns its cleanup.** Two consumers can run the same
+  `Stream.bracket` concurrently. Each acquires its own resource and
+  releases it on completion, failure or early return. The underlying
+  source still determines what each reader sees. A queue distributes
+  deliveries among readers. A generator instance is single-use.
+  Wrap generator creation in `Stream.suspend(() => Stream.fromAsyncIterable(makeGenerator(), String))`
+  when each consumer needs its own input.
 
 `Stream` does not implement `Symbol.asyncIterator` itself. TypeScript ignores a
 method's `this` constraint in `for await` and `AsyncIterable` assignments, so

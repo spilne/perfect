@@ -1,3 +1,4 @@
+import { withStreamRun } from "./run-scope.js";
 import type { Eff } from "../eff.js";
 import { async, ensuring, succeed, suspend } from "../constructors.js";
 import { Cause } from "../cause.js";
@@ -122,7 +123,7 @@ class StreamAsyncIterator<A> implements AsyncIterableIterator<A> {
       return this.stopRequested ? succeed(undefined) : loop(stream);
     });
     const finalizer = stream._finalizer;
-    return finalizer === null ? body : ensuring(body, finalizer);
+    return finalizer === null ? body : withStreamRun(ensuring(body, finalizer));
   }
 
   private offer(chunk: Chunk<A>): Eff<boolean, never> {

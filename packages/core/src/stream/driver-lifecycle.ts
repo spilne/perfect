@@ -1,3 +1,4 @@
+import { perRun } from "./run-scope.js";
 import { type Eff, Suspend, Op } from "../eff.js";
 import {
   suspend,
@@ -293,48 +294,51 @@ export function driverStream<A>(params: {
   finalizer: Eff<void, unknown> | null;
 }): Stream<A, unknown> {
   const { start, finalizer } = params;
-  const runs = new Set<Run<A>>();
+  return perRun(() => {
+    const runs = new Set<Run<A>>();
 
-  // Runs stay registered until their fibers have stopped, so an interrupted
-  // stop leaves them to the next attempt or the stream finalizer.
-  const stopRuns = (stopped: readonly Run<A>[]): Eff<void, unknown> =>
-    stopped
-      .reduce<Eff<Cause | null, never>>(
-        (acc, run) => acc.flatMap((failure) => run.stop.map((cause) => sequential(failure, cause))),
-        NO_CAUSE,
-      )
-      .flatMap((failure) => {
-        for (const run of stopped) runs.delete(run);
-        return failure === null ? UNIT : failCause(failure);
-      });
+    // Runs stay registered until their fibers have stopped, so an interrupted
+    // stop leaves them to the next attempt or the stream finalizer.
+    const stopRuns = (stopped: readonly Run<A>[]): Eff<void, unknown> =>
+      stopped
+        .reduce<Eff<Cause | null, never>>(
+          (acc, run) =>
+            acc.flatMap((failure) => run.stop.map((cause) => sequential(failure, cause))),
+          NO_CAUSE,
+        )
+        .flatMap((failure) => {
+          for (const run of stopped) runs.delete(run);
+          return failure === null ? UNIT : failCause(failure);
+        });
 
-  const begin = (): Eff<Step<A>, unknown> => {
-    const run = new Run<A>();
-    runs.add(run);
-    return run.pull(() =>
-      uninterruptible(
-        suspend(() => start(run)).map((pull) => {
-          run.first = pull;
-        }),
-      ).flatMap(() => run.first!()),
-    );
-  };
+    const begin = (): Eff<Step<A>, unknown> => {
+      const run = new Run<A>();
+      runs.add(run);
+      return run.pull(() =>
+        uninterruptible(
+          suspend(() => start(run)).map((pull) => {
+            run.first = pull;
+          }),
+        ).flatMap(() => run.first!()),
+      );
+    };
 
-  const firstPull: Eff<Step<A>, unknown> = new Suspend(
-    Op.FlatMap,
-    currentAttempts,
-    (attempts: PullAttempts) => {
-      for (const run of runs) {
-        if (!run.retriedBy(attempts)) continue;
-        if (run.failure !== null) return failCause(run.failure);
-        if (run.resumable) return run.pull(run.first!);
-      }
-      const stale = Array.from(runs).filter((run) => run.stale);
-      return stale.length === 0 ? begin() : stopRuns(stale).flatMap(begin);
-    },
-  ) as Eff<Step<A>, unknown>;
+    const firstPull: Eff<Step<A>, unknown> = new Suspend(
+      Op.FlatMap,
+      currentAttempts,
+      (attempts: PullAttempts) => {
+        for (const run of runs) {
+          if (!run.retriedBy(attempts)) continue;
+          if (run.failure !== null) return failCause(run.failure);
+          if (run.resumable) return run.pull(run.first!);
+        }
+        const stale = Array.from(runs).filter((run) => run.stale);
+        return stale.length === 0 ? begin() : stopRuns(stale).flatMap(begin);
+      },
+    ) as Eff<Step<A>, unknown>;
 
-  const stop: Eff<void, unknown> = suspend(() => stopRuns(Array.from(runs)));
+    const stop: Eff<void, unknown> = suspend(() => stopRuns(Array.from(runs)));
 
-  return new Stream(firstPull, combineFinalizers(stop, finalizer));
+    return new Stream(firstPull, combineFinalizers(stop, finalizer));
+  });
 }

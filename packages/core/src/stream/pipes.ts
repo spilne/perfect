@@ -407,20 +407,20 @@ export function parseAsLenient<T>(schema: SchemaParser<T>): Pipe<unknown, T> {
 
 /**
  * UTF-8 decode a Uint8Array stream, preserving multi-byte char boundaries
- * across chunk splits (a single TextDecoder is shared with
- * `{ stream: true }`).
+ * across chunk splits within a single subscription.
  */
-export const utf8Decode: Pipe<Uint8Array, string> = (input) => {
-  const decoder = new TextDecoder("utf-8");
-  return input
-    .map((buf) => decoder.decode(buf, { stream: true }))
-    .concat(
-      Stream.suspend(() => {
-        const tail = decoder.decode();
-        return tail.length > 0 ? Stream.succeed(tail) : Stream.empty();
-      }),
-    );
-};
+export const utf8Decode: Pipe<Uint8Array, string> = (input) =>
+  Stream.suspend(() => {
+    const decoder = new TextDecoder("utf-8");
+    return input
+      .map((buf) => decoder.decode(buf, { stream: true }))
+      .concat(
+        Stream.suspend(() => {
+          const tail = decoder.decode();
+          return tail.length > 0 ? Stream.succeed(tail) : Stream.empty();
+        }),
+      );
+  });
 
 // One encoder for everyone: it has no state, and creating one per value
 // was a noticeable cost on streams of many small strings.

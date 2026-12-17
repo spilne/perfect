@@ -1,3 +1,4 @@
+import { withStreamRun } from "./run-scope.js";
 import type { Eff } from "../eff.js";
 import {
   awaitFiber,
@@ -121,8 +122,8 @@ export function parJoinStreams<A>(params: {
         const runInner = (inner: AnyStream<A>, handle: InnerHandle): Eff<unknown, unknown> =>
           onExit(
             uninterruptibleMask((restore) =>
-              restore(ensuring(publish(inner), releaseInner(handle))).catchAllCause((cause) =>
-                run.stopping ? failCause(cause) : sync(() => noteInnerCause(cause)),
+              withStreamRun(ensuring(restore(publish(inner)), releaseInner(handle))).catchAllCause(
+                (cause) => (run.stopping ? failCause(cause) : sync(() => noteInnerCause(cause))),
               ),
             ),
             () => innerDone(handle),
