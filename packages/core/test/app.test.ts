@@ -144,3 +144,30 @@ test("invalid limits and deadlines fail before starting a worker", () => {
   expect(() => worker.drainWithin("bad")).toThrow();
   expect(() => Retry.exponential("1s").limit(NaN)).toThrow(RangeError);
 });
+
+test("worker snapshots are per run, stable after completion and isolated from observers", async () => {
+  const jobs = new TestQueue([1]).failOnce("ack", 0);
+  const app = jobs
+    .worker()
+    .drainWithin("1s")
+    .handle((n) => succeed(n));
+  const events: string[] = [];
+  const handle = app.start({
+    onState: (event) => {
+      events.push(event.state);
+      throw new Error("observer failed");
+    },
+  });
+  expect((await handle.exit)._tag).toBe("Failure");
+  expect(events).toEqual(["running", "failed"]);
+  const snapshot = handle.diagnostics();
+  expect(snapshot).toMatchObject({
+    state: "failed",
+    status: "failed",
+    metrics: { kind: "worker", closed: true, handled: 1, ackFailures: 1 },
+  });
+  const next = app.start();
+  await next.exit;
+  expect(next.metrics()).toMatchObject({ handled: 1, ackFailures: 0 });
+  expect(handle.diagnostics()).toEqual(snapshot);
+});

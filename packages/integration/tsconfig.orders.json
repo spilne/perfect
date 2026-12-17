@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  // Match the Postgres package for Drizzle's optional driver declarations.
+  "compilerOptions": { "skipLibCheck": true },
+  "include": ["src/orders/**/*.ts", "test/orders.test.ts"],
+  "exclude": []
+}

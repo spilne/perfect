@@ -9,6 +9,33 @@ Perfect exposes logging, tracing, and metrics as core services. The default
 runtime includes a console logger, a no-op tracer, and an in-memory metrics
 registry; application code can replace any of them with `provide` or `Layer`.
 
+## Check a running application
+
+A supervisor can read local counters from the same handle it uses for
+shutdown. For a topology, the runner owns branch lifetimes and checkpoints.
+
+```ts
+const app = TopologyRunner.app(topology, { group: ConsumerGroup("analytics") });
+const handle = app.start({ signal: stop.signal });
+const timer = setInterval(() => console.info(handle.diagnostics()), 10000);
+try {
+  const result = await handle.exit;
+  if (result._tag === "Failure") throw new Error("Analytics failed", { cause: result.cause });
+} finally {
+  clearInterval(timer);
+}
+```
+
+Use `handle.health()` for lifecycle status and `handle.metrics()` for
+processing counters. Metrics can be null before startup or for plain effects.
+A draining worker exposes handler counts. Configure its monitor to include
+sampled broker lag and stalls. A running state alone cannot prove that a
+dependency is available. The final snapshot remains readable after shutdown.
+
+Use `appTelemetry({ name, meter, tracer })` from `@spilne/perfect-otel` as
+the `onState` option to emit short transition spans, counters and a lifetime
+histogram. Choose a stable name like `order-ingest` to bound label cardinality.
+
 ## Structured logging
 
 `Log` creates effects, so timestamps come from `Clock` and annotations follow

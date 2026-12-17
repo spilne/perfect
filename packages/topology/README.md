@@ -146,3 +146,40 @@ the fallback.
 - Stateful topology guide: [`documentation/18-topologies.md`](../../documentation/18-topologies.md)
 - Messaging contracts: [`documentation/16-messaging.md`](../../documentation/16-messaging.md)
 - Redis/PostgreSQL state backends: [`documentation/17-distributed-backends.md`](../../documentation/17-distributed-backends.md)
+
+## Test a window or branch without a broker
+
+Pass the original source and one sink to bind their types. All sink writes
+are intercepted. Only the selected sink contributes to output assertions.
+Transformation functions still execute, so inject fakes for their dependencies.
+
+```ts
+const graph = StreamTopology.source(orders)
+  .keyBy((order) => order.customer)
+  .tumbling("1m", { name: "orders" })
+  .count()
+  .map((row) => row.count)
+  .to(counts);
+
+await graph
+  .test(orders, counts)
+  .publish({ customer: "Ana" })
+  .publish({ customer: "Ana" })
+  .advanceBy("1m")
+  .publish({ customer: "Ana" })
+  .expectOutput(2, 1)
+  .expectCommitted(3)
+  .expectNoPending()
+  .run();
+```
+
+Time starts at zero. Advancing changes subsequent source timestamps. The
+runner flushes remaining windows at end of input. An explicit eventTime
+extractor takes precedence. This harness uses a single source partition and
+immediate acknowledgements. It excludes joins, broker commits and distributed
+execution. Use `.failSink("offline").expectFailure("offline")` to test replay
+boundaries and inspect the returned `pending` records.
+
+Use `TopologyRunner.app(graph, config).start()` for lifecycle management.
+`handle.metrics()` reads the live counters and retains the final snapshot.
+`handle.exit` includes branch failures. Use `await handle.stop()` for cleanup.

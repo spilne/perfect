@@ -570,9 +570,12 @@ export class KafkaTopic<T>
           throw cause;
         }
       };
+    const onCrash = (cause: unknown) =>
+      params.failStream(toKafkaError("topic.subscribe", this.topic, cause));
     const run = (beforeDelivery?: () => Promise<boolean>): Promise<void> => {
       if (onBatch) {
         return consumer.run!({
+          onCrash,
           autoCommit,
           eachBatch: guard(
             beforeDelivery
@@ -585,6 +588,7 @@ export class KafkaTopic<T>
       }
       if (!onMessage) return Promise.resolve();
       return consumer.run!({
+        onCrash,
         autoCommit,
         eachMessage: guard(
           beforeDelivery

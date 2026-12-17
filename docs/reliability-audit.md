@@ -161,3 +161,48 @@ eight to three, 26 of 192 calls exceeded the latency target with adaptation,
 compared with 120 at a fixed eight slots. The initial unconstrained batch took
 210 virtual milliseconds with adaptation and 120 with fixed concurrency.
 These are simulation results only.
+
+## Delivery boundaries and replay
+
+A successful handler and its acknowledgement are separate operations. If the
+process dies between them, the next consumer can repeat the write. Persist a
+stable event ID with the business change and outbox insert in one transaction.
+
+| Source | What protects progress | Failure or transfer |
+| --- | --- | --- |
+| Kafka | Sequential processing per partition and contiguous completed offsets | Rebalances can replay records. Failed final commits fail the app. |
+| PgQueue | Each claim has a fresh lock token | A stale worker fails with queue.ack. Manual stale acknowledgements remain harmless no-ops. |
+| PGMQ | Visibility timeout, optional renewal and checked delete/archive | Renewal failure interrupts the handler. Message IDs do not fence another reader after expiry. |
+| Redis Streams | Atomic owner check and XACK on envelope and dead-letter acknowledgement | Stale ownership fails the delivery. Use distinct consumer names. Reusing a name does not fence earlier deliveries. |
+
+Redis envelope acknowledgement requires EVAL, XPENDING and XACK. Manual
+acknowledge(id) and the auto-ack subscription have different semantics. Use
+workers for durable writes. A dead-letter copy may be repeated after a crash.
+Test shutdown during writes, before acknowledgement and after a lost lease
+with the worker-policy, Kafka worker and Redis/PostgreSQL integration suites.
+
+Run the live handoff and broker restart tests with Docker using
+`PERFECT_INTEGRATION=1 KAFKA_CHAOS=1 KAFKA_SOAK_ROUNDS=3 bun test packages/integration/test/kafka-chaos.test.ts`.
+Increase rounds for longer runs. Each round adds 1,000 messages per Platformatic
+protocol and 500 for KafkaJS. Reports include replay, lag, commits, rebalances
+and heap samples. The test retains IDs for gap detection, so heap growth alone
+does not demonstrate a leak. The deadline checks detect stalled recovery.
+One three-round run reached all 8,040 expected IDs per protocol, with 2,463
+replays on classic and zero on consumer. Counts depend on handoff timing.
+
+A second run reproduced classic replay (2,514 repeated deliveries). Both
+protocols committed offsets 4,067 and 4,013, matching the high watermark of
+each partition independently. The 8,080-record input includes 40 priming records
+and 40 more records after handoff. Consumers processed
+8,040 distinct post-priming IDs. These observations do not establish the cause
+of production rebalances. Capture assignment changes, partition offsets and
+handler timing together before changing a production group's configuration.
+
+## Consumer compatibility
+
+Run `bun run build:packages` followed by `bun run smoke:packages`. The API
+check verifies the v0.8.0 export list and compiles the consumer in
+`scripts/compat-v0.8.0.mts` against emitted declarations. Its inferred effect,
+error, stream, publishing and topology types were checked against the v0.8.0
+source tag. Test new APIs separately from the frozen consumer. This covers
+representative callers, not every possible downstream TypeScript program.

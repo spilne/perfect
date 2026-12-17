@@ -24,6 +24,12 @@ try {
       );
   }
   const file = dir + "/public.mts";
+  const consumer = await Bun.file("scripts/compat-v0.8.0.mts").text();
+  checks.push(
+    consumer.replace(/"@spilne\/perfect-([a-z-]+)(?:\/([a-z-]+))?"/g, (_, pkg, sub) =>
+      JSON.stringify("../packages/" + pkg + "/dist/types/" + (sub ? sub + "/" : "") + "index.js"),
+    ),
+  );
   await writeFile(file, checks.join("\n"));
   process.exitCode = await Bun.spawn(
     [

@@ -1088,3 +1088,19 @@ describe("TopologyRunner — metrics and backpressure", () => {
     expect(sink.items).toEqual(repeated);
   });
 });
+
+test("topology application preserves branch failure and final counters", async () => {
+  const graph = StreamTopology.source(createTestSource([1, 2])).to({
+    codec: createTestSink<number>().codec,
+    publish: (n) => (n === 2 ? fail("sink offline") : succeed(undefined)),
+  });
+  const handle = TopologyRunner.app(graph, {
+    group: ConsumerGroup("observed"),
+    ackBatchSize: 1,
+  }).start();
+  expect(await handle.exit).toMatchObject({ _tag: "Failure", cause: { error: "sink offline" } });
+  expect(handle.diagnostics()).toMatchObject({
+    state: "failed",
+    metrics: { kind: "topology", itemsProcessed: 1 },
+  });
+});

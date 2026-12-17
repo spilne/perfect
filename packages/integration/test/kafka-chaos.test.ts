@@ -1,13 +1,14 @@
+import { SoakStats, soakRounds } from "../src/soak";
 import { test, expect } from "bun:test";
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
-import { run, sync, runExit } from "@spilne/perfect-core";
+import { run, sleep, runExit } from "@spilne/perfect-core";
 import { TopicName, GroupId, kafkaConfig } from "@spilne/perfect-kafka";
 import { createKafkajsTopic, createKafkajsClient } from "@spilne/perfect-kafka-kafkajs";
 import { withApacheKafka, withKafka, uniqueName, eventually } from "../src/infra";
 
 if (process.env.KAFKA_CHAOS === "1") {
-  const extraMs = Number(process.env.KAFKA_SOAK_ROUNDS ?? 0) * 120000;
+  const extraMs = soakRounds() * 120000;
   withApacheKafka("Platformatic chaos", (ctx) => {
     test(
       "another group member joins while slow handlers process a backlog",
@@ -45,52 +46,77 @@ if (process.env.KAFKA_CHAOS === "1") {
     );
   });
   withKafka("KafkaJS chaos", (ctx) => {
-    test("worker resumes after a broker restart", async () => {
-      const topic = TopicName(uniqueName("restart"));
-      const group = GroupId(uniqueName("g"));
-      await createKafkajsTopic(ctx.broker, topic, 1);
-      const orders = kafkaConfig<number>()
-        .client(createKafkajsClient(ctx.broker))
-        .topic(topic)
-        .group(group)
-        .build();
-      const stop = new AbortController();
-      const seen = new Set<number>();
-      await run(orders.publish(0).orDie());
-      await run(
-        orders
-          .subscribeAck({ fromBeginning: true })
-          .take(1)
-          .evalMap((e) => e.ack())
-          .drain()
-          .orDie(),
-      );
-      const exit = runExit(
-        orders
-          .worker({ concurrency: 1, commitIntervalMs: 200 })
-          .recover()
-          .drainOn(stop.signal, 15000)
-          .handle((n) =>
-            sync(() => {
-              seen.add(n);
-            }),
-          ),
-      );
-      try {
-        await run(orders.publish(1).orDie());
-        await eventually(async () => expect(await orders.getCommittedOffset({ group })).toBe("2"));
-        await ctx.restart();
-        await run(orders.publish(2).orDie());
-        await eventually(async () => expect(await orders.getCommittedOffset({ group })).toBe("3"), {
-          timeoutMs: 60000,
-        });
-        expect([...seen]).toEqual([1, 2]);
-      } finally {
-        stop.abort();
-        const result = await exit;
-        await orders.disconnect();
-        expect(result._tag).toBe("Success");
-      }
-    }, 300_000);
+    test(
+      "worker resumes after a broker restart",
+      async () => {
+        const topic = TopicName(uniqueName("restart"));
+        const group = GroupId(uniqueName("g"));
+        await createKafkajsTopic(ctx.broker, topic, 1);
+        const orders = kafkaConfig<number>()
+          .client(createKafkajsClient(ctx.broker))
+          .topic(topic)
+          .group(group)
+          .build();
+        const stop = new AbortController();
+        const seen = new Set<number>();
+        await run(orders.publish(0).orDie());
+        await run(
+          orders
+            .subscribeAck({ fromBeginning: true })
+            .take(1)
+            .evalMap((e) => e.ack())
+            .drain()
+            .orDie(),
+        );
+        const stats = new SoakStats();
+        const exit = runExit(
+          orders
+            .worker({ concurrency: 1, commitIntervalMs: 200 })
+            .recover()
+            .monitor({ intervalMs: 500, onSample: (sample) => stats.observe(0, sample) })
+            .drainOn(stop.signal, 15000)
+            .handle((n) =>
+              sleep(n % 100 === 0 ? 250 : 2).map(() => {
+                stats.record(seen, n);
+              }),
+            ),
+        );
+        try {
+          await run(orders.publish(1).orDie());
+          await eventually(async () =>
+            expect(await orders.getCommittedOffset({ group })).toBe("2"),
+          );
+          await ctx.restart();
+          await run(orders.publish(2).orDie());
+          await eventually(
+            async () => expect(await orders.getCommittedOffset({ group })).toBe("3"),
+            {
+              timeoutMs: 60000,
+            },
+          );
+          expect([...seen]).toEqual([1, 2]);
+          for (let round = 0; round < soakRounds(); round++) {
+            const start = 3 + round * 500;
+            const batch = Array.from({ length: 500 }, (_, i) => ({ key: "one", value: start + i }));
+            await orders.publishBatch(batch).orDie().run();
+            await eventually(async () => expect(seen.has(start)).toBe(true));
+            await ctx.restart();
+            await eventually(
+              async () =>
+                expect(await orders.getCommittedOffset({ group })).toBe(String(start + 500)),
+              { timeoutMs: 60000 },
+            );
+            for (const { value } of batch) expect(seen.has(value)).toBe(true);
+            console.log("KafkaJS restart", round, stats.report());
+          }
+        } finally {
+          stop.abort();
+          const result = await exit;
+          await orders.disconnect();
+          expect(result._tag).toBe("Success");
+        }
+      },
+      300_000 + extraMs,
+    );
   });
 }

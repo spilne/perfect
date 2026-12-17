@@ -97,6 +97,42 @@ interrupts the scoped effect and waits for runner cleanup.
 Inspect the returned branch exits for processing failures. Startup and shutdown
 failures use `TopologyLifecycleError` with the corresponding `operation`.
 
+## Test a pipeline before starting a consumer
+
+A monitoring dashboard counts temperature readings per sensor per minute. Bind the original
+source and sink so TypeScript can check both the records you publish and
+the values you expect. The test intercepts every sink and runs the real
+transformations, so replace any external calls inside those functions.
+
+```ts
+const graph = StreamTopology.source(readings)
+  .keyBy(reading => reading.sensorId)
+  .tumbling("1m", { name: "readings" })
+  .count()
+  .map(row => row.count)
+  .to(counts);
+
+await graph.test(readings, counts)
+  .publish({ sensorId: "west", temperature: 9 })
+  .publish({ sensorId: "west", temperature: 12 })
+  .advanceBy("1m")
+  .publish({ sensorId: "west", temperature: 13 })
+  .expectOutput(2, 1)
+  .expectCommitted(3)
+  .expectNoPending()
+  .run();
+```
+
+The first two inputs share a window. The third closes that window, and
+end of input flushes the last one. Advancing time sets the timestamp of
+subsequent inputs and the process TTL clock. An explicit event-time extractor
+overrides the source timestamp. For branching, select the sink you want to
+assert and run the scenario once per sink. Use `.failSink("offline")` with
+`.expectFailure("offline")` to inspect the returned pending inputs.
+
+This test uses one source partition with immediate acknowledgement. Test
+joins, external checkpoint storage and broker handoffs separately.
+
 ## Operators
 
 | Stage | Operators |

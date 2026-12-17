@@ -305,9 +305,19 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     });
     await pending.publish({ n: 3 });
     const [envelope] = await run(pending.subscribeAck().take(1).toArray().orDie());
-    const claimed = await pending.claimPending({ minIdleMs: 0, count: 10 });
+    const newOwner = RedisStream.make<{ n: number }>({
+      redis,
+      stream: "stream-pending",
+      group: "pending-group",
+      consumer: "replacement",
+    });
+    const claimed = await newOwner.claimPending({ minIdleMs: 0, count: 10 });
     expect(claimed).toEqual([{ id: String(envelope!.metadata.id), value: { n: 3 } }]);
-    expect(await pending.acknowledge(String(envelope!.metadata.id))).toBe(true);
+    expect(await envelope!.ack().runExit()).toMatchObject({
+      _tag: "Failure",
+      cause: { error: { operation: "stream.ack" } },
+    });
+    expect(await newOwner.acknowledge(String(envelope!.metadata.id))).toBe(true);
   });
 
   test("state backend atomically checkpoints and restores keyed state", async () => {

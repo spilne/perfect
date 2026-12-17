@@ -188,3 +188,15 @@ test("retrying one delivery keeps the consumer and commits once after success", 
   await app.orDie().run();
   expect(events).toEqual(["open", "save 42", "save 42", "commit 6", "close"]);
 });
+
+test("the lifecycle handle retains final broker and delivery counters", async () => {
+  const { worker } = setup(0);
+  const handle = worker
+    .monitor({ onSample: () => {} })
+    .drainWithin("1s")
+    .handle(({ id }) => sync(() => id))
+    .start();
+  await handle.exit;
+  expect(handle.health()).toEqual({ state: "succeeded", status: "stopped" });
+  expect(handle.metrics()).toMatchObject({ kind: "worker", closed: true, commits: 1, handled: 1 });
+});

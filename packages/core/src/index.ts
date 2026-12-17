@@ -55,7 +55,16 @@ export {
 } from "./constructors.js";
 export type { RetryConfig } from "./constructors.js";
 export { RetryAttempt } from "./retry-attempt.js";
-export { App, type AppHandle, type AppState } from "./app.js";
+export {
+  App,
+  type AppHandle,
+  type AppState,
+  type AppOptions,
+  type AppMetrics,
+  type AppHealth,
+  type AppDiagnostics,
+  type RegisterMetrics,
+} from "./app.js";
 export { RetryPolicy, RetryPolicy as Retry, runRetry } from "./retry-policy.js";
 export type { RetryDetails } from "./retry-policy.js";
 export { all, forEachPar, forEachParDiscard } from "./combinators.js";

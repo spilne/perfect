@@ -175,6 +175,20 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     expect((await queue.metrics()).total).toBe(0);
   }, 20_000);
 
+  it("worker reports a lost lock without acknowledging the replacement lease", async () => {
+    const jobs = await PgQueue.create<string>(db, "lost_worker_lock", { pollIntervalMs: 20 });
+    await jobs.publish("reclaim").orDie().run();
+    const outcome = await jobs
+      .worker({ visibilityTimeoutSeconds: 1 })
+      .handle(() => jobs.subscribeAck().take(1).drain())
+      .runExit({ signal: AbortSignal.timeout(5000) });
+    expect(outcome).toMatchObject({
+      _tag: "Failure",
+      cause: { error: { operation: "queue.ack" } },
+    });
+    expect((await jobs.metrics()).processing).toBe(1);
+  }, 10000);
+
   it("pg-queue: a message whose consumer died is delivered again after its timeout", async () => {
     const queue = await PgQueue.create<string>(db, "redelivery", { pollIntervalMs: 20 });
     await queue.publish("retry-me");

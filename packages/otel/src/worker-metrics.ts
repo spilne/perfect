@@ -66,3 +66,25 @@ export function workerMetrics(meter: Meter, worker: string) {
     },
   };
 }
+
+/** Pass to app.start({onState}). Emit short spans so long-running jobs export transitions promptly. */
+export function appTelemetry(options: {
+  name: string;
+  meter: Meter;
+  tracer: import("@opentelemetry/api").Tracer;
+}) {
+  const transitions = options.meter.createCounter("perfect.app.transitions");
+  const elapsed = options.meter.createHistogram("perfect.app.lifetime", { unit: "ms" });
+  return (event: import("@spilne/perfect-core").AppDiagnostics) => {
+    const attributes = { app: options.name, state: event.state };
+    const span = options.tracer.startSpan("perfect.app." + event.state, { attributes });
+    try {
+      transitions.add(1, attributes);
+      if (event.state === "failed") span.setStatus({ code: 2 });
+      if (event.state !== "running" && event.state !== "stopping")
+        elapsed.record(event.elapsedMs, attributes);
+    } finally {
+      span.end();
+    }
+  };
+}

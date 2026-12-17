@@ -70,6 +70,10 @@ attempts. On shutdown the worker stops taking new work and allows up to
 See [worker delivery semantics](./documentation/16-messaging.md#choose-a-worker)
 and the [PGMQ order worker](./documentation/17-distributed-backends.md#pgmq).
 
+For an end-to-end example, run the [order service](./packages/integration/src/orders/README.md)
+with a local broker and PostgreSQL. The walkthrough covers duplicate delivery,
+transaction rollback, publishing from an outbox and graceful shutdown.
+
 ## Install
 
 ```bash

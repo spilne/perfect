@@ -63,10 +63,15 @@
       "name": "@spilne/perfect-integration",
       "version": "0.0.1",
       "dependencies": {
+        "@opentelemetry/api": "^1.10.0",
         "@spilne/perfect-core": "workspace:*",
         "@spilne/perfect-kafka": "workspace:*",
         "@spilne/perfect-kafka-kafkajs": "workspace:*",
         "@spilne/perfect-kafka-platformatic": "workspace:*",
+        "@spilne/perfect-otel": "workspace:*",
+        "@spilne/perfect-postgres": "workspace:*",
+        "drizzle-orm": "0.45.4",
+        "postgres": "^3.4.5",
       },
       "devDependencies": {
         "@platformatic/kafka": "^2.14.0",

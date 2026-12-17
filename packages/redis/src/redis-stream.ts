@@ -369,12 +369,30 @@ export class RedisStream<T>
     });
   }
 
+  // Check and acknowledge in one Redis operation. XACK alone ignores the owner.
+  private async ackOwned(group: string, id: string) {
+    const result = await this.redis.eval(
+      `
+      local pending = redis.call("XPENDING", KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
+      if #pending == 0 or pending[1][2] ~= ARGV[3] then return 0 end
+      return redis.call("XACK", KEYS[1], ARGV[1], ARGV[2])
+    `,
+      1,
+      this.stream,
+      group,
+      id,
+      this.consumer,
+    );
+    if (result !== 1)
+      throw new Error("Redis delivery is no longer pending for this consumer: " + id);
+  }
+
   private toEnvelope(entry: RedisStreamEntry, group: string): RedisStreamEnvelope<T> {
     return {
       value: this.decodeEntry(entry),
       ack: () =>
         redisEff("stream.ack", async () => {
-          await this.redis.xack(this.stream, group, entry.id);
+          await this.ackOwned(group, entry.id);
         }),
       nack: () => succeed(undefined),
       metadata: {
@@ -523,7 +541,7 @@ export class RedisStream<T>
       "deliveries",
       deliveries,
     );
-    await this.redis.xack(this.stream, group, entry.id);
+    await this.ackOwned(group, entry.id);
     if (config.deleteAfterDeadLetter && this.redis.xdel) {
       await this.redis.xdel(this.stream, entry.id);
     }

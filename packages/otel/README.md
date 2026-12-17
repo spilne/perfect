@@ -104,3 +104,25 @@ Use a separate label per worker role. The observer reads the topology
 immediately and then on the configured interval. Call its stop function
 before releasing the topology. Pass `onRetry` to `withWorkerPolicy` to
 record handler retries as well as Kafka recovery attempts.
+
+## Observe application transitions
+
+```ts
+import { appTelemetry, workerMetrics } from "@spilne/perfect-otel";
+
+const name = "order-import";
+const metrics = workerMetrics(meter, name);
+const app = orders
+  .worker()
+  .monitor({ onSample: metrics.onSample })
+  .drainWithin("15s")
+  .handle(saveOrder);
+const handle = app.start({ onState: appTelemetry({ name, meter, tracer }) });
+```
+
+Use stable names. Each transition emits a short span and a counter increment.
+Terminal transitions record the lifetime. No payload or error text becomes
+a label. `handle.health()` reports lifecycle and sampled degradation,
+`handle.metrics()` reads local counters and `handle.diagnostics()` combines
+them with elapsed time. These reads issue no network requests. Broker lag,
+stalls and backlog require a configured monitor. Plain effects have null metrics.

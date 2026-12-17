@@ -1,5 +1,7 @@
 import {
   TaggedError,
+  App,
+  failCause,
   type Eff,
   type ExitT,
   type Fiber,
@@ -67,6 +69,23 @@ export class TopologyLifecycleError extends TaggedError("TopologyLifecycleError"
 }>() {}
 
 export class TopologyRunner {
+  /** Run the scoped topology until completion or cancellation. Propagate branch failures. */
+  static app(topology: BuiltTopology, config: TopologyConfig) {
+    return App.instrumented((_signal, register) =>
+      TopologyRunner.scoped(topology, config).use((handle) => {
+        register?.(() => ({ kind: "topology", ...handle.metrics() }));
+        return fromPromise(
+          () => handle.awaitExit(),
+          (cause) => cause,
+        ).flatMap((exits) => {
+          const failed =
+            exits.find((exit) => exit._tag === "Failure" && !Cause.isInterruptedOnly(exit.cause)) ??
+            exits.find((exit) => exit._tag === "Failure");
+          return failed?._tag === "Failure" ? failCause(failed.cause) : succeed(undefined);
+        });
+      }),
+    );
+  }
   static scoped(
     topology: BuiltTopology,
     config: TopologyConfig,
@@ -608,7 +627,7 @@ class TopologyRunnerInstance {
       };
       let expiry: ProcessExpiry | undefined;
       if (ttlMs !== undefined) {
-        const now = clock();
+        const now = clock(record.completion.envelope?.metadata);
         if (!Number.isSafeInteger(now))
           throw new RangeError("stateClock must return integer milliseconds");
         const cached = context.operatorCaches.get(operatorId);

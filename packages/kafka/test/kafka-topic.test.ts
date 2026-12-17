@@ -710,3 +710,27 @@ it("closing during connect prevents a late group join", async () => {
   await read;
   expect(subscriptions).toHaveLength(0);
 });
+
+it("a terminal driver crash after startup fails message and batch consumers", async () => {
+  for (const batchEmit of [false, true]) {
+    const topic = TopicName("crashed");
+    const { client, consumer } = makeFakeKafka({ topic, batches: [] });
+    const cause = new Error("unsupported compression");
+    consumer.run = async (params) => {
+      setTimeout(() => params.onCrash?.(cause), 1);
+    };
+    const source = new KafkaTopic<number>({
+      kafka: client,
+      topic,
+      groupId: GroupId("reader"),
+      batchEmit,
+    });
+    for (const stream of [source.subscribe(), source.subscribeAck()]) {
+      const exit = await stream.drain().runExit({ signal: AbortSignal.timeout(1000) });
+      expect(exit).toMatchObject({
+        _tag: "Failure",
+        cause: { error: { _tag: "KafkaError", cause } },
+      });
+    }
+  }
+});

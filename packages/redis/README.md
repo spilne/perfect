@@ -127,3 +127,9 @@ active writes and acknowledgements on shutdown. Run it with `app.runExit({ signa
 Wrap the handler with `withWorkerPolicy` from `@spilne/perfect-core/connect`
 for retry, per-attempt timeout and dead-letter handling. Budget the full
 retry window when sizing the minimum idle time for reclaiming pending entries.
+
+Give each concurrent reader a unique consumer name. The default is a UUID.
+Envelope and dead-letter acknowledgements use EVAL to check XPENDING and
+XACK atomically. Grant those commands to the reader. An old consumer cannot
+acknowledge a message claimed by a different consumer. Reusing the same name
+defeats that check. Manual `acknowledge(id)` remains group-wide.

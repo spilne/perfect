@@ -56,6 +56,10 @@ function fakeStreamClient(batches: Array<Array<{ id: string; data: unknown; key?
         ],
       ];
     },
+    async eval(_script, _keys, _stream, _group, id) {
+      state.acknowledgements.push([String(id)]);
+      return 1;
+    },
     async xack(_stream, _group, ...ids) {
       state.acknowledgements.push(ids);
       return ids.length;

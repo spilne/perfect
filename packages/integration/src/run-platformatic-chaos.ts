@@ -1,6 +1,8 @@
+import { Kafka, logLevel } from "kafkajs";
+import { SoakStats, soakRounds } from "./soak";
 import assert from "node:assert/strict";
 import { run, sleep, type AppHandle } from "@spilne/perfect-core";
-import { GroupId, TopicName, kafkaConfig, type KafkaHealth } from "@spilne/perfect-kafka";
+import { GroupId, TopicName, kafkaConfig } from "@spilne/perfect-kafka";
 import { createKafkajsTopic } from "@spilne/perfect-kafka-kafkajs";
 import { createPlatformaticClient } from "@spilne/perfect-kafka-platformatic";
 import { eventually, uniqueName } from "./adapter-suite";
@@ -31,7 +33,7 @@ for (const protocol of ["consumer", "classic"] as const) {
   const seen = new Set<number>();
   const participants = new Set<number>();
   const workers: AppHandle<void>[] = [];
-  const samples: KafkaHealth[] = [];
+  const stats = new SoakStats();
   const start = () => {
     const workerId = workers.length;
     const job = orders
@@ -40,14 +42,14 @@ for (const protocol of ["consumer", "classic"] as const) {
       .monitor({
         intervalMs: 1000,
         onSample: (sample) => {
-          samples.push(sample);
+          stats.observe(workerId, sample);
         },
       })
       .drainWithin("15s")
       .handle((value) =>
-        sleep(5).map(() => {
+        sleep(value % 1000 === 0 ? 250 : 5).map(() => {
           participants.add(workerId);
-          seen.add(value);
+          stats.record(seen, value);
         }),
       );
     workers.push(job.start());
@@ -68,9 +70,9 @@ for (const protocol of ["consumer", "classic"] as const) {
     await eventually(() => assert.ok(seen.size >= 10));
     start();
     await eventually(() => assert.equal(seen.size, 5000), { timeoutMs: 60000 });
-    assert.ok(samples.some((s) => s.rebalances > 0));
-    assert.ok(samples.some((s) => s.partitions.some((p) => p.lag !== null && BigInt(p.lag) > 0n)));
-    assert.ok(samples.some((s) => s.commits > 0));
+    assert.ok(stats.report().rebalances > 0);
+    assert.ok(BigInt(stats.report().maxLag) > 0n);
+    assert.ok(stats.report().commits > 0);
     assert.equal(participants.size, 2);
     await workers[1]!.stop();
     await publish(5040, 40);
@@ -79,8 +81,8 @@ for (const protocol of ["consumer", "classic"] as const) {
       [...seen].sort((a, b) => a - b),
       Array.from({ length: 5040 }, (_, n) => n + 40),
     );
-    const rounds = Number(process.env.KAFKA_SOAK_ROUNDS ?? 0);
-    assert.ok(Number.isSafeInteger(rounds) && rounds >= 0);
+    const rounds = soakRounds();
+
     let current = workers[0]!;
     for (let round = 0; round < rounds; round++) {
       const before = seen.size;
@@ -90,17 +92,29 @@ for (const protocol of ["consumer", "classic"] as const) {
       assert.equal((await current.stop())._tag, "Success");
       current = workers.at(-1)!;
       await eventually(() => assert.equal(seen.size, before + 1000), { timeoutMs: 45000 });
-      console.log(protocol, "roll", round, seen.size);
+      for (let n = 40 + before; n < 1040 + before; n++)
+        assert.ok(seen.has(n), "Missing record " + n);
+      console.log(protocol, "roll", round, seen.size, stats.report());
     }
     await current.stop();
     for (const worker of workers) {
       const exit = await worker.exit;
       assert.ok(exit._tag === "Success", JSON.stringify(exit));
     }
-    assert.ok(samples.some((s) => s.recentEvents.some((e) => e.kind === "assigned")));
+    assert.ok(stats.report().assigned);
     const offsets = await orders.getCommittedOffsets({ group });
     assert.equal(Number(offsets[0]) + Number(offsets[1]), 5080 + rounds * 1000);
-    console.log(protocol, "handoff", seen.size, offsets);
+    const admin = new Kafka({ brokers: [broker], logLevel: logLevel.NOTHING }).admin();
+    await admin.connect();
+    try {
+      const ends = await admin.fetchTopicOffsets(topic);
+      assert.equal(ends.length, 2);
+      for (const { partition, high } of ends)
+        assert.equal(offsets[partition], high, "Commit mismatch on partition " + partition);
+    } finally {
+      await admin.disconnect();
+    }
+    console.log(protocol, "handoff", seen.size, offsets, stats.report());
   } finally {
     await Promise.all(workers.map((worker) => worker.stop()));
     await orders.disconnect();

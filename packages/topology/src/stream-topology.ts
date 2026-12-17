@@ -1,3 +1,4 @@
+import { TopologyTest, type TestSource } from "./topology-test.js";
 import { resolveMs, type DurationInput } from "@spilne/perfect-core";
 // ---------------------------------------------------------------------------
 // StreamTopology — stateful stream processing with windows, joins, and checkpointing
@@ -338,4 +339,8 @@ export class WindowedTopology<K extends string, T> {
 
 export class BuiltTopology {
   constructor(readonly compiled: CompiledTopology) {}
+  /** Run one source and its routes against isolated, in-memory endpoints. */
+  test<T, U>(source: TestSource<T>, sink: Sinkable<U, unknown>) {
+    return new TopologyTest(this, source, sink);
+  }
 }

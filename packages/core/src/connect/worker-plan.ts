@@ -1,4 +1,4 @@
-import { App } from "../app.js";
+import { App, type RegisterMetrics } from "../app.js";
 import { resolveMs, type DurationInput } from "../duration.js";
 import type { Eff, Throws } from "../eff.js";
 import type { RetryPolicy } from "../retry-policy.js";
@@ -13,7 +13,11 @@ import {
 type Handler<T, C, H> = (value: T, context: C) => Eff<unknown, H>;
 interface Target<T, S, C> {
   handle<H>(handler: Handler<T, C, H>): Eff<void, S | H>;
-  drainOn(signal: AbortSignal, timeout: DurationInput): DrainingWorker<T, S, C>;
+  drainOn(
+    signal: AbortSignal,
+    timeout: DurationInput,
+    register?: RegisterMetrics,
+  ): DrainingWorker<T, S, C>;
 }
 
 export interface WorkerAppBuilder<T, S, C> {
@@ -55,12 +59,17 @@ export class WorkerPlan<T, S, C> implements Target<T, S, C> {
   drainWithin(input: DurationInput): WorkerAppBuilder<T, S, C> {
     const ms = workerInterval("drainWithin", resolveMs(input));
     return {
-      handle: (handler) => App.draining((signal) => this.drainOn(signal, ms).handle(handler)),
+      handle: (handler) =>
+        App.draining((signal, register) => this.drainOn(signal, ms, register).handle(handler)),
     };
   }
 
-  drainOn(signal: AbortSignal, input: DurationInput): DrainingWorker<T, S, C> {
-    const worker = this.target.drainOn(signal, input);
+  drainOn(
+    signal: AbortSignal,
+    input: DurationInput,
+    register?: RegisterMetrics,
+  ): DrainingWorker<T, S, C> {
+    const worker = this.target.drainOn(signal, input, register);
     return { handle: (handler) => worker.handle(this.applyPolicy(handler, this.policy)) };
   }
 

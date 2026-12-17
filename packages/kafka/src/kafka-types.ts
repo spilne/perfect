@@ -117,6 +117,8 @@ export interface KafkaConsumer {
    * the topic configuration.
    */
   run?(params: {
+    /** Report a terminal driver crash after startup, excluding internal restarts. */
+    onCrash?: (cause: unknown) => void;
     autoCommit?: boolean;
     eachMessage?: (payload: KafkaMessage) => Promise<void>;
     /**

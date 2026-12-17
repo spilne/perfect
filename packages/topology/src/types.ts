@@ -99,7 +99,7 @@ export interface DeadLetter {
 
 export interface TopologyConfig {
   /** Epoch milliseconds for process TTL. Defaults to Date.now. */
-  stateClock?: () => number;
+  stateClock?: (metadata?: Readonly<Record<string, unknown>>) => number;
   group: ConsumerGroup;
   /** Requires source, sink, and partition state to share one transaction domain. */
   deliveryGuarantee?: "at-least-once" | "exactly-once";

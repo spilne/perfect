@@ -275,7 +275,7 @@ export class PgQueue<T>
         };
       },
       concurrency,
-      source: (slots) => this.deliveries(vt, slots),
+      source: (slots) => this.deliveries(vt, slots, true),
       context: (delivery) => delivery.metadata,
     });
   }
@@ -287,14 +287,14 @@ export class PgQueue<T>
     return this.deliveries(params?.vtSeconds ?? this.defaultVtSeconds, this.defaultBatchSize);
   }
 
-  private deliveries(vt: number, limit: number) {
+  private deliveries(vt: number, limit: number, requireOwner = false) {
     return pollStream(() => this.dequeue(limit, vt), this.pollIntervalMs, "queue.dequeue").evalMap(
       (row) =>
         this.decode(row.payload).map((value): PgQueueEnvelope<T> => ({
           value,
           ack: () =>
             fromPromise(
-              () => this.ack(row.id, row.lockToken),
+              () => this.ack(row.id, row.lockToken, requireOwner),
               (cause) => toPostgresError("queue.ack", cause),
             ),
           nack: () =>
@@ -404,18 +404,18 @@ export class PgQueue<T>
    * Acknowledge — delete or mark completed. Only if this delivery still
    * holds the message (see the note at the top of the file).
    */
-  private async ack(msgId: number, lockToken: string): Promise<void> {
-    if (this.ackMode === "delete") {
-      await this.db.execute(
-        sql`DELETE FROM ${this.table} WHERE id = ${msgId} AND locked_by = ${lockToken}`,
-      );
-    } else {
-      await this.db.execute(sql`
-        UPDATE ${this.table}
-        SET status = 'completed', completed_at = NOW(), locked_by = NULL
-        WHERE id = ${msgId} AND locked_by = ${lockToken}
-      `);
+  private async ack(msgId: number, lockToken: string, requireOwner: boolean): Promise<void> {
+    const statement =
+      this.ackMode === "delete"
+        ? sql`DELETE FROM ${this.table} WHERE id = ${msgId} AND locked_by = ${lockToken}`
+        : sql`UPDATE ${this.table} SET status = 'completed', completed_at = NOW(), locked_by = NULL
+        WHERE id = ${msgId} AND locked_by = ${lockToken}`;
+    if (!requireOwner) {
+      await this.db.execute(statement);
+      return;
     }
+    const rows = await execRaw(this.db, sql`${statement} RETURNING id`);
+    if (rows.length !== 1) throw new Error("Queue worker lost ownership of delivery " + msgId);
   }
 
   /**

@@ -10,7 +10,7 @@ import {
   MetricsRegistry,
 } from "@spilne/perfect-core";
 import type { Meter, Tracer as OtelApiTracer } from "@opentelemetry/api";
-import { workerMetrics, OtelTracer, OtelMetricsExporter } from "../src";
+import { appTelemetry, workerMetrics, OtelTracer, OtelMetricsExporter } from "../src";
 
 // ── Fakes over the otel API surface we touch ───────────────────────
 
@@ -260,4 +260,19 @@ test("worker instruments report retries, safe partition lag and topology snapsho
   });
   stop();
   expect(gauges.get("perfect.topology.watermark_lag")?.[0]?.value).toBe(25);
+});
+
+test("lifecycle telemetry ends spans and records one terminal duration", async () => {
+  const { meter, counters, histograms } = makeFakeMeter();
+  const { tracer, spans } = makeFakeOtelTracer();
+  const onState = appTelemetry({ name: "orders", meter, tracer });
+  await fail("private").app().runExit({ onState });
+  expect(spans.map((span) => [span.name, span.ended])).toEqual([
+    ["perfect.app.running", true],
+    ["perfect.app.failed", true],
+  ]);
+  expect(spans.at(-1)?.status?.code).toBe(2);
+  expect(counters.get("perfect.app.transitions")).toHaveLength(2);
+  expect(histograms.get("perfect.app.lifetime")).toHaveLength(1);
+  expect(JSON.stringify(spans)).not.toContain("private");
 });

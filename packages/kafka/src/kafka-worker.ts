@@ -2,6 +2,7 @@ import {
   Cause,
   resolveMs,
   type DurationInput,
+  type RegisterMetrics,
   RetryPolicy,
   retry,
   suspend,
@@ -109,11 +110,12 @@ export class KafkaWorkerBuilder<T> {
   drainOn(
     signal: AbortSignal,
     input: DurationInput,
+    register?: RegisterMetrics,
   ): DrainingWorker<T, Throws<KafkaError>, KafkaRecordMetadata> {
     const timeoutMs = resolveMs(input);
     return {
       handle: (handler) =>
-        WorkerDrain.run(signal, timeoutMs, (gate) => this.runWorker(handler, gate)),
+        WorkerDrain.run(signal, timeoutMs, (gate) => this.runWorker(handler, gate, register)),
     };
   }
 
@@ -126,33 +128,48 @@ export class KafkaWorkerBuilder<T> {
   private runWorker<B, S>(
     handler: (value: T, metadata: KafkaRecordMetadata) => Eff<B, S>,
     gate?: WorkerDrain,
+    register?: RegisterMetrics,
   ): Eff<void, S | Throws<KafkaError>> {
     const monitor = this.monitoring;
     const recovery = this.recovery;
-    if (!monitor) return this.execute(handler, recovery, gate);
+    if (!monitor && !register) return this.execute(handler, recovery, gate);
     return suspend(() => {
       const stats = new WorkerStats();
-      return this.execute(
-        (value, metadata) => stats.track(() => handler(value, metadata)),
-        recovery,
-        gate,
-        {
-          ...monitor,
-          onSample: (sample) => {
-            const partitions = sample.partitions;
-            const lag =
-              partitions.length && partitions.every((p) => p.lag !== null)
-                ? partitions.reduce((sum, p) => sum + Number(p.lag), 0)
-                : null;
-            return monitor.onSample({
-              ...sample,
-              ...stats.snapshot(sample.closed),
-              ackFailures: sample.commitFailures,
-              backlog: Number.isSafeInteger(lag) ? lag : null,
-            });
-          },
+      let latest: KafkaWorkerHealth | undefined;
+      let closed = false;
+      register?.(() => ({
+        ...stats.snapshot(closed),
+        kind: "worker",
+        ackFailures: latest?.commitFailures ?? 0,
+        commits: latest?.commits,
+        rebalances: latest?.rebalances,
+        stalled: latest?.partitions.some((p) => p.stalled),
+        backlog: latest?.backlog ?? null,
+        sampleError: latest?.sampleError,
+      }));
+      const tracked = (value: T, metadata: KafkaRecordMetadata) =>
+        stats.track(() => handler(value, metadata));
+      const finish = sync(() => {
+        closed = true;
+      });
+      if (!monitor) return this.execute(tracked, recovery, gate).ensuring(finish);
+      return this.execute(tracked, recovery, gate, {
+        ...monitor,
+        onSample: (sample) => {
+          const partitions = sample.partitions;
+          const lag =
+            partitions.length && partitions.every((p) => p.lag !== null)
+              ? partitions.reduce((sum, p) => sum + Number(p.lag), 0)
+              : null;
+          latest = {
+            ...sample,
+            ...stats.snapshot(sample.closed),
+            ackFailures: sample.commitFailures,
+            backlog: Number.isSafeInteger(lag) ? lag : null,
+          };
+          return monitor.onSample(latest);
         },
-      );
+      }).ensuring(finish);
     });
   }
 

@@ -1,3 +1,4 @@
+import type { RegisterMetrics } from "../app.js";
 import { WorkerPlan } from "./worker-plan.js";
 import { resolveMs, type DurationInput } from "../duration.js";
 import { workerInteger, workerInterval } from "./worker-settings.js";
@@ -20,7 +21,11 @@ export interface QueueWorker<T, S, Context> extends Pick<
 > {
   /** Bound concurrent deliveries and the number leased per read. */
   parallel(slots: number): QueueWorker<T, S, Context>;
-  drainOn(signal: AbortSignal, timeoutMs: DurationInput): DrainingWorker<T, S, Context>;
+  drainOn(
+    signal: AbortSignal,
+    timeoutMs: DurationInput,
+    register?: RegisterMetrics,
+  ): DrainingWorker<T, S, Context>;
   monitor(options: WorkerMonitorOptions): QueueWorker<T, S, Context>;
   handle<B, H>(handler: (value: T, context: Context) => Eff<B, H>): Eff<void, S | H>;
 }
@@ -39,6 +44,7 @@ export function queueWorker<S, D extends Envelope<unknown, S>, M>(options: {
     monitor?: WorkerMonitorOptions,
     gate?: WorkerDrain,
     concurrency = options.concurrency,
+    register?: RegisterMetrics,
   ): QueueWorker<D["value"], S, M> => ({
     parallel(slots) {
       return build(monitor, gate, workerInteger("concurrency", slots));
@@ -52,12 +58,12 @@ export function queueWorker<S, D extends Envelope<unknown, S>, M>(options: {
     drainWithin(input) {
       return WorkerPlan.from<D["value"], S, M>(this).drainWithin(input);
     },
-    drainOn(signal, input) {
+    drainOn(signal, input, observe) {
       const timeoutMs = resolveMs(input);
       return {
         handle: (handler) =>
           WorkerDrain.run(signal, timeoutMs, (drain) =>
-            build(monitor, drain, concurrency).handle(handler),
+            build(monitor, drain, concurrency, observe).handle(handler),
           ),
       };
     },
@@ -98,10 +104,35 @@ export function queueWorker<S, D extends Envelope<unknown, S>, M>(options: {
             : forEachParDiscard(batch, process, { concurrency }),
         );
       };
-      if (!monitor) return execute();
+      if (!monitor && !register) return execute();
       return suspend(() => {
         const stats = new WorkerStats();
-        const close = observeQueue(stats, monitor, options.depth);
+        let latest: import("./worker-health.js").WorkerHealth | undefined;
+        let closed = false;
+        register?.(() => ({
+          ...stats.snapshot(closed),
+          kind: "worker",
+          backlog: latest?.backlog ?? null,
+          oldestAgeMs: latest?.oldestAgeMs ?? null,
+          sampleError: latest?.sampleError,
+        }));
+        const stop = monitor
+          ? observeQueue(
+              stats,
+              {
+                ...monitor,
+                onSample: (sample) => {
+                  latest = sample;
+                  return monitor.onSample(sample);
+                },
+              },
+              options.depth,
+            )
+          : undefined;
+        const close = () => {
+          closed = true;
+          stop?.();
+        };
         return execute(stats).ensuring(sync(close));
       });
     },

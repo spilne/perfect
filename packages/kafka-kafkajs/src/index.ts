@@ -32,6 +32,10 @@ export function createKafkajsClient(
         rebalanceTimeout: config.rebalanceTimeout ?? config.maxPollInterval,
       });
       const tracker = new AssignmentTracker();
+      let reportCrash: ((cause: unknown) => void) | undefined;
+      consumer.on(consumer.events.CRASH, ({ payload }) => {
+        if (!payload.restart) reportCrash?.(payload.error);
+      });
 
       consumer.on(consumer.events.GROUP_JOIN, ({ payload }) => {
         tracker.assignAll(Object.entries(payload.memberAssignment));
@@ -41,6 +45,7 @@ export function createKafkajsClient(
       return {
         connect: () => consumer.connect(),
         disconnect: async () => {
+          reportCrash = undefined;
           tracker.revokeAll();
           let failure: unknown;
           try {
@@ -56,8 +61,9 @@ export function createKafkajsClient(
           if (failure !== undefined) throw failure;
         },
         subscribe: (params) => consumer.subscribe(params),
-        run: (params) =>
-          consumer.run({
+        run: (params) => {
+          reportCrash = params.onCrash;
+          return consumer.run({
             autoCommit: params.autoCommit,
             eachMessage: params.eachMessage
               ? async (payload) => {
@@ -95,7 +101,8 @@ export function createKafkajsClient(
                   });
                 }
               : undefined,
-          }),
+          });
+        },
         commitOffsets: (offsets) => consumer.commitOffsets(offsets),
         seek: (params) => consumer.seek(params),
         onSignal(listener) {

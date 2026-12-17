@@ -60,3 +60,4 @@ export type {
   CompiledTopology,
   ShuffleNode,
 } from "./types.js";
+export { TopologyTest, type TestSource } from "./topology-test.js";
