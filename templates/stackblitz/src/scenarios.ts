@@ -31,6 +31,23 @@ export const scenarios: readonly PlaygroundScenario[] = [
   .either();`,
   },
   {
+    id: "recover-record",
+    title: "Recover one record",
+    description:
+      "Change the minimum quantity. Rejected orders become values so later orders still run.",
+    source: `const minimum = 1;
+
+return Stream.of(4, 0, 2).evalMap((quantity) => {
+  const order = quantity >= minimum
+    ? succeed({ status: "accepted", quantity })
+    : fail({ _tag: "TooSmall", quantity });
+
+  return order.catchTag("TooSmall", (error) =>
+    succeed({ status: "rejected", quantity: error.quantity }),
+  );
+});`,
+  },
+  {
     id: "retry",
     title: "Source retry",
     description: "Finalize and reacquire a flaky source until its third attempt succeeds.",

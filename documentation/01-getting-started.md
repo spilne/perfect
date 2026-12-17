@@ -10,6 +10,38 @@ enough for this example.
 bun add @spilne/perfect-core
 ```
 
+## Start from a checkout
+
+To try the current source, run these commands in the cloned repository.
+Choose a new directory under an existing parent. The generator leaves
+existing directories untouched.
+
+```bash
+bun install
+bun run create:app ../orders --template worker
+cd ../orders
+bun install
+bun run typecheck
+bun test
+bun start
+```
+
+Run `bun main.ts --fail-ack` to inject one acknowledgement failure. The
+command exits with code 1. Look for an order in both `processed` and
+`pending`, then open `main.test.ts` to see that order replayed in the same
+process. Each CLI invocation starts with a fresh queue. The in-memory set
+shows how to deduplicate by order ID. A real worker needs durable idempotency
+across restarts.
+
+For the smaller shipping example, run `bun run create:app ../quote` from
+the repository, install dependencies in that directory and try
+`bun main.ts NZ`. Both starters depend on the included `core.tgz`. Keep it
+with the project until you switch to a compatible registry release.
+
+To experiment in the browser, select **Recover one record** in the
+[playground](./playground.md). Raise the minimum quantity to 3 and see
+which orders still succeed.
+
 ## Your first program
 
 Save this as `quote.ts` and run `bun quote.ts`. Prices are in cents.

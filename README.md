@@ -135,6 +135,15 @@ make ci          # fmt-check, lint, typecheck, tests, build, smoke, docs, perf g
 bun test --recursive packages/
 ```
 
+### Start a local app
+
+From this checkout, run `bun run create:app ../quote` for a typed shipping
+quote or `bun run create:app ../orders --template worker` to try queue replay.
+Each starter includes a snapshot of the local core build and a test. In the
+new directory run `bun install`, `bun test` and `bun start`. See the
+[starter guide](documentation/01-getting-started.md#start-from-a-checkout)
+for the acknowledgement failure exercise.
+
 ### Node runtime test lane
 
 Use this to validate Bun/TypeScript behavior on Node's `node:test` runner:

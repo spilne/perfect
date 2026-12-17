@@ -62,6 +62,7 @@ export {
   type AppOptions,
   type AppMetrics,
   type AppHealth,
+  type AppIssue,
   type AppDiagnostics,
   type RegisterMetrics,
 } from "./app.js";

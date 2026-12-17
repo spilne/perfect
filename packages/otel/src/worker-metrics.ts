@@ -79,6 +79,11 @@ export function appTelemetry(options: {
     const attributes = { app: options.name, state: event.state };
     const span = options.tracer.startSpan("perfect.app." + event.state, { attributes });
     try {
+      if (event.issues?.length)
+        span.setAttribute(
+          "perfect.app.issues",
+          event.issues.map(({ code }) => code),
+        );
       transitions.add(1, attributes);
       if (event.state === "failed") span.setStatus({ code: 2 });
       if (event.state !== "running" && event.state !== "stopping")

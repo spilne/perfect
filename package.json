@@ -9,6 +9,7 @@
     "templates/*"
   ],
   "scripts": {
+    "create:app": "bun scripts/create-app.ts",
     "test": "bun test --recursive packages/",
     "test:core": "cd packages/core && bun test",
     "test:transform": "cd packages/transform && bun test",
@@ -23,7 +24,7 @@
     "typecheck:packages": "nx run-many -t typecheck --exclude=@spilne/perfect-core,@spilne/perfect-integration --skip-nx-cache --outputStyle=stream",
     "typecheck:templates": "tsc -p templates/stackblitz/tsconfig.repo.json --noEmit",
     "build:packages": "nx run-many -t build --exclude=perfect-stackblitz-playground --skip-nx-cache --outputStyle=stream",
-    "smoke:packages": "bun scripts/smoke-package-exports.ts && tsc --ignoreConfig --strict --skipLibCheck --module nodenext --noEmit scripts/smoke-kafka-types.mts && bun scripts/check-api.ts",
+    "smoke:packages": "bun scripts/smoke-package-exports.ts && tsc --ignoreConfig --strict --skipLibCheck --module nodenext --noEmit scripts/smoke-kafka-types.mts && bun scripts/check-api.ts && bun scripts/smoke-starters.ts",
     "smoke:stackblitz": "vite build templates/stackblitz && bun test templates/stackblitz/test/",
     "lint": "oxlint -c .oxlintrc.json packages/ templates/ scripts/",
     "fmt": "oxfmt packages/ templates/ scripts/ '!**/dist/**'",

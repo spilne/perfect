@@ -272,6 +272,7 @@ test("lifecycle telemetry ends spans and records one terminal duration", async (
     ["perfect.app.failed", true],
   ]);
   expect(spans.at(-1)?.status?.code).toBe(2);
+  expect(spans.at(-1)?.attributes["perfect.app.issues"]).toEqual(["typed-failure"]);
   expect(counters.get("perfect.app.transitions")).toHaveLength(2);
   expect(histograms.get("perfect.app.lifetime")).toHaveLength(1);
   expect(JSON.stringify(spans)).not.toContain("private");

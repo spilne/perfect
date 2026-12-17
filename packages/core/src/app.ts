@@ -23,7 +23,25 @@ export interface AppHealth {
   state: AppState;
   status: "running" | "degraded" | "stopping" | "stopped" | "failed";
 }
+const hints = {
+  stalled: "Check partition progress, in-flight work and downstream deadlines.",
+  "ack-failed": "Check acknowledgement or commit errors. Replayed work must be idempotent.",
+  "sample-failed": "Check the worker monitor and its access to queue or broker statistics.",
+  "metrics-unavailable": "Check the registered metrics reader for exceptions.",
+  "typed-failure": "Inspect the exit cause and handle expected errors with catchTag or catch.",
+  defect: "Inspect the exit cause for unexpected exceptions, including finalizer failures.",
+} as const;
+
+export interface AppIssue {
+  readonly code: keyof typeof hints;
+  readonly hint: string;
+}
+
+const issue = (code: AppIssue["code"]): AppIssue => ({ code, hint: hints[code] });
+const noIssues: readonly AppIssue[] = Object.freeze([]);
+
 export interface AppDiagnostics extends AppHealth {
+  readonly issues: readonly AppIssue[];
   elapsedMs: number;
   metrics: AppMetrics | null;
 }
@@ -124,33 +142,43 @@ export class App<A, S> {
     let finished: number | undefined;
     let read: (() => AppMetrics) | undefined;
     let last: AppMetrics | null = null;
+    let readerFailed = false;
+    let typedFailure = false;
+    let defect = false;
     const metrics = (): AppMetrics | null => {
       if (read)
         try {
           last = read();
+          readerFailed = false;
         } catch {
-          return null;
+          readerFailed = true;
+          last = null;
         }
       return last ? { ...last } : null;
     };
-    const health = (sample = metrics()): AppHealth => {
-      const degraded =
-        sample?.kind === "worker" &&
-        (sample.stalled || sample.sampleError !== undefined || sample.ackFailures > 0);
-      const status =
-        state === "running"
-          ? degraded
-            ? "degraded"
-            : "running"
-          : state === "failed" || state === "stopping"
-            ? state
-            : "stopped";
-      return { state, status };
+    const issues = (sample: AppMetrics | null): readonly AppIssue[] => {
+      let problems: AppIssue[] | undefined;
+      if (readerFailed) problems = [issue("metrics-unavailable")];
+      if (sample?.kind === "worker") {
+        if (sample.stalled) (problems ??= []).push(issue("stalled"));
+        if (sample.ackFailures > 0) (problems ??= []).push(issue("ack-failed"));
+        if (sample.sampleError !== undefined) (problems ??= []).push(issue("sample-failed"));
+      }
+      if (typedFailure) (problems ??= []).push(issue("typed-failure"));
+      if (defect) (problems ??= []).push(issue("defect"));
+      return problems ?? noIssues;
+    };
+    const health = (problems = issues(metrics())): AppHealth => {
+      if (state === "running") return { state, status: problems.length ? "degraded" : "running" };
+      if (state === "failed" || state === "stopping") return { state, status: state };
+      return { state, status: "stopped" };
     };
     const diagnostics = (): AppDiagnostics => {
       const sample = metrics();
+      const problems = issues(sample);
       return {
-        ...health(sample),
+        ...health(problems),
+        issues: problems,
         elapsedMs: (finished ?? performance.now()) - started,
         metrics: sample,
       };
@@ -188,6 +216,10 @@ export class App<A, S> {
           : Exit.isInterrupted(result)
             ? "interrupted"
             : "failed";
+      if (state === "failed" && result._tag === "Failure" && (observe || onState)) {
+        typedFailure = Cause.hasFail(result.cause);
+        defect = Cause.hasDie(result.cause);
+      }
       finished = performance.now();
       metrics();
       read = undefined;

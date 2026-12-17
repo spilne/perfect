@@ -15,3 +15,12 @@ describe("StackBlitz playground scenarios", () => {
     expect(evaluateSource("return Stream.missing();")).rejects.toBeInstanceOf(Error);
   });
 });
+
+test("record recovery keeps processing after a rejected order", async () => {
+  const scenario = scenarios.find(({ id }) => id === "recover-record")!;
+  expect(await evaluateSource(scenario.source)).toEqual([
+    { status: "accepted", quantity: 4 },
+    { status: "rejected", quantity: 0 },
+    { status: "accepted", quantity: 2 },
+  ]);
+});

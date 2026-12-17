@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import {
+  App,
+  Cause,
+  failCause,
   Duration,
   Exit,
   fail,
@@ -168,6 +171,71 @@ test("worker snapshots are per run, stable after completion and isolated from ob
   });
   const next = app.start();
   await next.exit;
+  expect(snapshot.issues.map(({ code }) => code)).toEqual(["ack-failed", "typed-failure"]);
+  expect(next.diagnostics().issues).toEqual([]);
   expect(next.metrics()).toMatchObject({ handled: 1, ackFailures: 0 });
   expect(handle.diagnostics()).toEqual(snapshot);
+});
+
+test("diagnostics sample once, recover after reader errors and keep secrets out of hints", async () => {
+  const ready = Promise.withResolvers<void>();
+  let reads = 0;
+  const handle = App.instrumented((_, register) => {
+    register?.(() => {
+      if (++reads === 1) throw new Error("secret");
+      return {
+        kind: "worker",
+        closed: false,
+        inFlight: 1,
+        handled: 0,
+        handlerFailures: 0,
+        ackFailures: 0,
+        lastHandlerMs: null,
+        handledPerSecond: 0,
+        backlog: null,
+        oldestAgeMs: null,
+        stalled: reads === 2,
+        sampleError: reads === 2 ? "secret" : undefined,
+      };
+    });
+    ready.resolve();
+    return sleep("1m");
+  }).start();
+  await ready.promise;
+  try {
+    expect(handle.diagnostics()).toMatchObject({
+      status: "degraded",
+      metrics: null,
+      issues: [{ code: "metrics-unavailable" }],
+    });
+    const snapshot = handle.diagnostics();
+    expect(reads).toBe(2);
+    expect(snapshot.issues.map(({ code }) => code)).toEqual(["stalled", "sample-failed"]);
+    expect(JSON.stringify(snapshot.issues)).not.toContain("secret");
+    expect(handle.health().status).toBe("running");
+  } finally {
+    await handle.stop();
+  }
+  expect(handle.diagnostics().issues).toEqual([]);
+});
+
+test("terminal observer reports defects without exposing the exception", async () => {
+  const events: string[] = [];
+  const handle = sync(() => {
+    throw new Error("secret");
+  })
+    .app()
+    .start({
+      onState: ({ issues }) => events.push(...issues.map(({ code }) => code)),
+    });
+  await handle.exit;
+  expect(events).toEqual(["defect"]);
+  expect(JSON.stringify(handle.diagnostics())).not.toContain("secret");
+});
+
+test("a finalizer defect does not hide the original typed failure", async () => {
+  const failure = Cause.then(Cause.fail("offline"), Cause.die(new Error("cleanup")));
+  const handle = failCause(failure).app().start();
+  await handle.exit;
+  expect(handle.diagnostics().issues.map(({ code }) => code)).toEqual(["typed-failure", "defect"]);
 });

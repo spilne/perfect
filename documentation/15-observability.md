@@ -17,7 +17,10 @@ shutdown. For a topology, the runner owns branch lifetimes and checkpoints.
 ```ts
 const app = TopologyRunner.app(topology, { group: ConsumerGroup("analytics") });
 const handle = app.start({ signal: stop.signal });
-const timer = setInterval(() => console.info(handle.diagnostics()), 10000);
+const timer = setInterval(() => {
+  const { status, issues } = handle.diagnostics();
+  for (const { code, hint } of issues) console.warn({ status, code, hint });
+}, 10000);
 try {
   const result = await handle.exit;
   if (result._tag === "Failure") throw new Error("Analytics failed", { cause: result.cause });
@@ -32,9 +35,23 @@ A draining worker exposes handler counts. Configure its monitor to include
 sampled broker lag and stalls. A running state alone cannot prove that a
 dependency is available. The final snapshot remains readable after shutdown.
 
+Read `handle.diagnostics().issues` after exit as well, since a short-lived
+failure may fall between polls. Each entry has a stable code and a hint.
+Use these fields for logs. Raw metrics can include a private `sampleError`.
+
+| Code | What to check |
+| --- | --- |
+| `stalled` | Compare partition progress with in-flight work and downstream timeouts. |
+| `ack-failed` | Inspect commits and verify replay is safe before restarting. |
+| `sample-failed` | Check the monitor's access to broker or queue statistics. |
+| `metrics-unavailable` | A metrics reader threw. Health stays degraded while it keeps failing. |
+| `typed-failure` | Inspect the exit cause for an unhandled domain error. |
+| `defect` | Check unexpected exceptions, including finalizer failures. |
+
 Use `appTelemetry({ name, meter, tracer })` from `@spilne/perfect-otel` as
 the `onState` option to emit short transition spans, counters and a lifetime
-histogram. Choose a stable name like `order-ingest` to bound label cardinality.
+histogram. Transition spans include issue codes in `perfect.app.issues` when present.
+Choose a stable name like `order-ingest` to bound label cardinality.
 
 ## Structured logging
 
