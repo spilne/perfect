@@ -1,3 +1,19 @@
+## 0.9.0 (2026-12-17)
+
+### 🚀 Features
+
+- unify queue workers and harden Kafka, topology and runtime lifecycles ([216b89e](https://github.com/spilne/perfect/commit/216b89e))
+- add typed app lifecycles and fluent workers, harden delivery and topology recovery ([2e44a51](https://github.com/spilne/perfect/commit/2e44a51))
+- harden delivery, add application telemetry and topology tests, and ship an order service example ([fd1c5b6](https://github.com/spilne/perfect/commit/fd1c5b6))
+
+### 🩹 Fixes
+
+- **connect:** preserve transport errors and remove recovered timeouts from worker types ([c6fe214](https://github.com/spilne/perfect/commit/c6fe214))
+- **kafka:** suppress overlapping classic refetches on continuously owned Platformatic partitions ([dd1b86b](https://github.com/spilne/perfect/commit/dd1b86b))
+- **kafka:** verify KafkaJS commits, fence lost assignments and coordinate worker recovery ([c040474](https://github.com/spilne/perfect/commit/c040474))
+- **kafka:** propagate Platformatic rejoin errors without crashing the process ([24525fc](https://github.com/spilne/perfect/commit/24525fc))
+- **stream:** isolate resource ownership across concurrent consumers and nested branches ([19f343a](https://github.com/spilne/perfect/commit/19f343a))
+
 ## 0.8.0 (2026-12-15)
 
 ### 🚀 Features
