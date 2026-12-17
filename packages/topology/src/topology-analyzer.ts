@@ -25,16 +25,18 @@ const advice =
  * Currently detects:
  * - **missing-shuffle**: A stateful operator (aggregate, process, dedupe,
  *   join) follows a keyBy without a shuffle. In distributed mode, this means
- *   events for the same key could arrive at different instances. A join
- *   needs a shuffle on both of its inputs.
+ *   events for the same key could arrive at different instances. A distributed
+ *   join routes both inputs through one channel.
  */
 export function analyze(compiled: CompiledTopology): TopologyWarning[] {
   const warnings: TopologyWarning[] = [];
   const visited = new Set<TopologyNode>();
 
+  let distributed = false;
   function walk(node: TopologyNode) {
     if (visited.has(node)) return;
     visited.add(node);
+    if (node.type === "shuffle") distributed = true;
 
     if (node.type === "join") {
       // Each side reaches the join through its own chain of steps.
@@ -67,7 +69,7 @@ export function analyze(compiled: CompiledTopology): TopologyWarning[] {
 
   for (const sink of compiled.sinks) walk(sink);
   for (const node of compiled.nodes) walk(node);
-  return warnings;
+  return distributed ? warnings.filter((warning) => warning.node.type !== "join") : warnings;
 }
 
 /**

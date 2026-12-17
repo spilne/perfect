@@ -734,3 +734,31 @@ it("a terminal driver crash after startup fails message and batch consumers", as
     }
   }
 });
+
+it("reads early shuffle publications without seeking past a saved group position", async () => {
+  const { client, subscriptions, sought } = makeFakeKafka({
+    topic: TopicName("shuffle"),
+    batches: [[{ value: 42, offset: "9" }]],
+  });
+  const shuffle = new KafkaShuffleTransport({ kafka: client });
+  const { source } = await shuffle.getOrCreateRepartitionChannel({
+    name: ChannelName("shuffle"),
+    group: GroupId("orders"),
+    codec: JsonCodec,
+  });
+  try {
+    expect(
+      await source
+        .subscribeAck()
+        .take(1)
+        .map((item) => item.value)
+        .toArray()
+        .orDie()
+        .run(),
+    ).toEqual([42]);
+    expect(subscriptions[0]?.fromBeginning).toBe(true);
+    expect(sought).toEqual([]);
+  } finally {
+    await shuffle.disconnect();
+  }
+});

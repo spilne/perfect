@@ -28,10 +28,12 @@ import {
   forkDaemon,
   succeed,
   suspend,
+  uninterruptible,
   sync,
 } from "./constructors.js";
 import { Cause } from "./cause.js";
 import { Deferred } from "./deferred.js";
+import { InProcessSemaphore } from "./semaphore.js";
 import { Queue } from "./queue.js";
 import { TaggedError } from "./tagged-error.js";
 import { currentClock } from "./clock.js";
@@ -198,6 +200,10 @@ export interface Entities<Key extends string, Message, E = never> {
   readonly count: Eff<number, never>;
 }
 
+export interface ManagedEntities<Key extends string, Message, E> extends Entities<Key, Message, E> {
+  retireWhere(predicate: (key: Key) => boolean): Eff<void, never>;
+}
+
 interface Running<Message, E> {
   readonly ref: ActorRef<Message, E>;
   readonly fiber: Fiber<void, unknown>;
@@ -211,10 +217,10 @@ interface Running<Message, E> {
  */
 function entities<Key extends string, State, Message, E = never>(
   options: EntitiesOptions<Key, State, Message, E>,
-): Eff<Entities<Key, Message, E>, never> {
-  const running = new Map<Key, Running<Message, E>>();
-
+): Eff<ManagedEntities<Key, Message, E>, never> {
   return currentClock.flatMap((clock) => {
+    const running = new Map<Key, Running<Message, E>>();
+    const starts = new InProcessSemaphore(1);
     // Each entity lives on a fiber of its own, holding its actor's scope
     // open until it is stopped.
     const start = (key: Key): Eff<Running<Message, E>, never> =>
@@ -248,7 +254,15 @@ function entities<Key extends string, State, Message, E = never>(
           found.lastUsed = clock.now();
           return succeed(found.ref);
         }
-        return start(key).map((started) => started.ref);
+        // Concurrent first messages can both reach the asynchronous actor startup.
+        return starts.withPermit(
+          suspend(() => {
+            const existing = running.get(key);
+            return existing
+              ? succeed(existing.ref)
+              : uninterruptible(start(key)).map((started) => started.ref);
+          }),
+        );
       });
 
     const sweep: Eff<void, never> = suspend(() => {
@@ -271,7 +285,19 @@ function entities<Key extends string, State, Message, E = never>(
             .flatMap(() => sweep)
             .flatMap(() => sweeper);
 
-    const result: Entities<Key, Message, E> = {
+    const result: ManagedEntities<Key, Message, E> = {
+      retireWhere: (predicate) =>
+        starts.withPermit(
+          suspend(() => {
+            let stop: Eff<void, never> = succeed(undefined);
+            for (const [key, entity] of running) {
+              if (!predicate(key)) continue;
+              running.delete(key);
+              stop = stop.flatMap(() => entity.ref.stop);
+            }
+            return uninterruptible(stop);
+          }),
+        ),
       tell: (key, message) => entity(key).flatMap((ref) => ref.tell(message)),
       ask: (key, message) => entity(key).flatMap((ref) => ref.ask(message)),
       count: sync(() => running.size),

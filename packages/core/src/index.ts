@@ -186,6 +186,7 @@ export {
   type ActorOptions,
   type ActorRef,
   type Behavior,
+  type ManagedEntities,
   type EntitiesOptions,
   type Reply,
 } from "./actor.js";

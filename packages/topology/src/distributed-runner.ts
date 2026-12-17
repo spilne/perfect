@@ -96,15 +96,6 @@ export class DistributedRunner {
       return TopologyRunner.run(topology, config);
     }
 
-    // Stages are planned along one chain of steps, and a join has two
-    // inputs, so a join can't be split into stages yet.
-    if (hasJoin(topology.compiled)) {
-      throw new TypeError(
-        "DistributedRunner can't run a join in a topology with shuffle() yet; " +
-          "run it with TopologyRunner instead",
-      );
-    }
-
     // Create repartition channels
     const channels = new Map<
       ChannelName,
@@ -126,17 +117,21 @@ export class DistributedRunner {
     // Only the value goes through a repartition channel, not the event time
     // an eventTime() step set. Windows after the shuffle would quietly fall
     // back to reading the time from the value, so ask for the step there.
-    let eventTimeUpstream = false;
+    const timed = new Set<ChannelName>();
     for (const stage of plan.stages) {
+      const eventTimeUpstream =
+        stage.source !== "original" && timed.has(stage.source.repartitionTopic);
       const setsTime = stage.nodes.some((node) => node.type === "eventTime");
-      const usesTime = stage.nodes.some((node) => node.type === "window");
+      const usesTime =
+        stage.joinSide !== undefined || stage.nodes.some((node) => node.type === "window");
       if (eventTimeUpstream && usesTime && !setsTime) {
         throw new TypeError(
           "eventTime() doesn't carry across shuffle(); call it again after shuffle(), " +
-            "before the window",
+            "before the window or join",
         );
       }
-      eventTimeUpstream ||= setsTime;
+      if (stage.sink !== "terminal" && !stage.joinSide && (eventTimeUpstream || setsTime))
+        timed.add(stage.sink.repartitionTopic);
     }
 
     // The key each repartition channel is written with. The stage reading
@@ -144,7 +139,7 @@ export class DistributedRunner {
     // dedupe) group by the key that was set before the shuffle.
     const channelKeys = new Map<ChannelName, (value: unknown) => string>();
     for (const stage of plan.stages) {
-      if (stage.sink !== "terminal" && stage.keyFn) {
+      if (stage.sink !== "terminal" && !stage.joinSide && stage.keyFn) {
         channelKeys.set(stage.sink.repartitionTopic, stage.keyFn);
       }
     }
@@ -256,7 +251,11 @@ function buildStageTopology(params: {
   }
 
   for (const node of stage.nodes) {
-    if (node.type === "source" || node.type === "shuffle" || node.type === "join") continue;
+    if (node.type === "join") {
+      last = { ...node, routed: last };
+      continue;
+    }
+    if (node.type === "source" || node.type === "shuffle") continue;
     if (node.type === "sink") continue;
     last = { ...node, parent: last };
   }
@@ -266,7 +265,18 @@ function buildStageTopology(params: {
     for (const sink of stage.sinkNodes) sinks.push({ ...sink, parent: last });
   } else {
     const channelSink = channels.get(stage.sink.repartitionTopic)!.sink;
-    const keyFn = stage.keyFn;
+    let keyFn = stage.keyFn;
+    if (stage.joinSide) {
+      const side = stage.joinSide;
+      const key = stage.keyFn!;
+      last = {
+        type: "map",
+        parent: last,
+        timed: true,
+        fn: (value, timestamp) => ({ side, timestamp, key: key(value), value }),
+      };
+      keyFn = (item) => (item as { key: string }).key;
+    }
     sinks.push({
       type: "sink",
       parent: last,
@@ -278,15 +288,4 @@ function buildStageTopology(params: {
     });
   }
   return new BuiltTopology({ nodes: [last], sinks });
-}
-
-function hasJoin(compiled: BuiltTopology["compiled"]): boolean {
-  const seen = new Set<TopologyNode>();
-  const visit = (node: TopologyNode): boolean => {
-    if (seen.has(node)) return false;
-    seen.add(node);
-    if (node.type === "join") return true;
-    return "parent" in node && visit(node.parent);
-  };
-  return [...compiled.sinks, ...compiled.nodes].some(visit);
 }

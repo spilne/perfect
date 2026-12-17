@@ -417,3 +417,51 @@ describe("Transactor review fixes", () => {
     expect(value).toBe("next");
   });
 });
+
+test("callback transactions roll back before reporting failure and isolate concurrent handles", async () => {
+  const log: string[] = [];
+  let id = 0;
+  const tx = Transactor.fromCallback({
+    kind: "orders",
+    transaction: async (work: (handle: number) => Promise<void>) => {
+      const handle = ++id;
+      try {
+        await work(handle);
+        log.push("commit:" + handle);
+      } catch (error) {
+        log.push("rollback:" + handle);
+        throw error;
+      }
+    },
+    onError: (phase) => phase,
+  });
+  const read = tx.withHandle((handle) => succeed(handle));
+  const exit = await tx.transact(read.flatMap(() => fail("failed"))).runExit();
+  expect(exit._tag).toBe("Failure");
+  expect(log).toEqual(["rollback:1"]);
+  expect(
+    await Promise.all([tx.transact(read).orDie().run(), tx.transact(read).orDie().run()]),
+  ).toEqual([2, 3]);
+  expect(log.slice(1).sort()).toEqual(["commit:2", "commit:3"]);
+});
+
+test("callback driver reports the failed phase and refuses a second invocation", async () => {
+  for (const scenario of ["missing", "begin", "commit", "retry"] as const) {
+    let operations = 0;
+    const tx = Transactor.fromCallback({
+      kind: "orders",
+      transaction: async (work: (handle: number) => Promise<void>) => {
+        if (scenario === "missing") return;
+        if (scenario === "begin") throw new Error("connection unavailable");
+        await work(1);
+        if (scenario === "retry") await work(2);
+        else throw new Error("commit failed");
+      },
+      onError: (phase) => phase,
+    });
+    const result = await tx.transact(tx.withHandle(() => sync(() => ++operations))).runExit();
+    const began = scenario === "commit" || scenario === "retry";
+    expect(result).toMatchObject({ _tag: "Failure", cause: { error: began ? "commit" : "begin" } });
+    expect(operations).toBe(Number(began));
+  }
+});

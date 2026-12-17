@@ -21,8 +21,8 @@
 //
 // Nesting the same transactor joins the outer transaction (no savepoints).
 
-import type { Commits, Eff, InferEffects, Needs } from "./eff.js";
-import { die, failCause, sync, uninterruptibleMask } from "./constructors.js";
+import type { Throws, Commits, Eff, InferEffects, Needs } from "./eff.js";
+import { fromPromise, succeed, die, failCause, sync, uninterruptibleMask } from "./constructors.js";
 import { FiberLocal } from "./fiber-local.js";
 import { eff as fromGenerator } from "./syntax/generator.js";
 import { provide, service } from "./service.js";
@@ -172,6 +172,13 @@ function make<const K extends string, H, SE = never>(params: {
   kind: K;
   driver: TxDriver<H, SE>;
 }): Transactor<K, H, SE> {
+  return makeProjected(params, (handle) => handle);
+}
+
+function makeProjected<K extends string, H, Store, SE>(
+  params: { kind: K; driver: TxDriver<H, SE> },
+  project: (handle: H) => Store,
+): Transactor<K, Store, SE> {
   const { kind, driver } = params;
   const openTag = service<OpenTransaction<H>>()(`spilne/tx/${kind}` as TxName<K>);
   const owner = {};
@@ -197,23 +204,23 @@ function make<const K extends string, H, SE = never>(params: {
       );
     });
 
-  const withHandle = <A, S>(f: (handle: H) => Eff<A, S>): Eff<A, S | Tx<K, H>> =>
+  const withHandle = <A, S>(f: (handle: Store) => Eff<A, S>): Eff<A, S | Tx<K, Store>> =>
     openTag.get.flatMap((state) =>
       usingHandle.get.flatMap((using): Eff<A, S> => {
         if (state.owner !== owner) {
           return die(new MixedTransactionDefect({ open: state.kind, requested: kind }));
         }
         if (state.closed) return die(new TransactionClosedDefect(kind));
-        if (using === state) return f(state.handle);
+        if (using === state) return f(project(state.handle));
         if (state.busy) return die(new TransactionBusyDefect(kind));
         state.busy = true;
-        return usingHandle.locally(state, f(state.handle)).ensuring(
+        return usingHandle.locally(state, f(project(state.handle))).ensuring(
           sync(() => {
             state.busy = false;
           }),
         );
       }),
-    ) as Eff<A, S | Tx<K, H>>;
+    ) as Eff<A, S | Tx<K, Store>>;
 
   const transact = (body: TxBody) =>
     transactEff(typeof body === "function" ? fromGenerator(body) : body);
@@ -221,7 +228,7 @@ function make<const K extends string, H, SE = never>(params: {
   return {
     kind,
     withHandle,
-    transact: transact as Transactor<K, H, SE>["transact"],
+    transact: transact as Transactor<K, Store, SE>["transact"],
   };
 }
 
@@ -305,4 +312,62 @@ function memory<const K extends string = "memory">(
   return { transactor, table };
 }
 
-export const Transactor = { make, memory };
+/** Adapt a callback transaction that commits on resolution and rolls back on rejection.
+ * The driver must invoke work once, without automatic retries.
+ */
+function fromCallback<const K extends string, H, E>(options: {
+  kind: K;
+  transaction: (work: (handle: H) => Promise<void>) => Promise<unknown>;
+  onError: (phase: "begin" | "commit", cause: unknown) => E;
+}): Transactor<K, H, Throws<E>> {
+  interface Control {
+    handle: H;
+    finish: PromiseWithResolvers<void>;
+    done: Promise<unknown>;
+  }
+  return makeProjected<K, Control, H, Throws<E>>(
+    {
+      kind: options.kind,
+      driver: {
+        begin: fromPromise(
+          async () => {
+            const ready = Promise.withResolvers<{ handle: H }>();
+            const finish = Promise.withResolvers<void>();
+            let opened = false;
+            const done = options.transaction((handle) => {
+              if (opened) throw new Error("Transaction callback cannot be retried");
+              opened = true;
+              ready.resolve({ handle });
+              return finish.promise;
+            });
+            void done.then(() => {
+              if (!opened) ready.reject(new Error("Transaction ended before begin"));
+            }, ready.reject);
+            const { handle } = await ready.promise;
+            return { handle, finish, done };
+          },
+          (cause) => options.onError("begin", cause),
+        ),
+        commit: ({ finish, done }) =>
+          fromPromise(
+            async () => {
+              finish.resolve();
+              await done;
+            },
+            (cause) => options.onError("commit", cause),
+          ),
+        rollback: ({ finish, done }) =>
+          fromPromise(
+            async () => {
+              finish.reject(new Error("Transaction rolled back"));
+              await done.catch(() => undefined);
+            },
+            (cause) => cause,
+          ).orElse(() => succeed(undefined)),
+      },
+    },
+    (control) => control.handle,
+  );
+}
+
+export const Transactor = { make, memory, fromCallback };

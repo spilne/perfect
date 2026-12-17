@@ -62,6 +62,8 @@ export interface KafkaTopicConfig<T> {
    * per-message. Default: false.
    */
   batchEmit?: boolean;
+  /** Initial position only when the group has no saved offset. */
+  onMissingOffset?: "earliest" | "latest";
   /** Group timing options passed through to the driver. Set handler deadlines separately. */
   consumerOptions?: Omit<KafkaConsumerOptions, "groupId">;
 }
@@ -122,6 +124,7 @@ export class KafkaTopic<T>
   private readonly kafka: KafkaClient;
   private readonly topic: TopicName;
   private readonly groupId: GroupId;
+  private readonly onMissingOffset?: "earliest" | "latest";
   private readonly batchEmit: boolean;
   private readonly consumerOptions?: Omit<KafkaConsumerOptions, "groupId">;
 
@@ -135,6 +138,7 @@ export class KafkaTopic<T>
     this.topic = config.topic;
     this.groupId = config.groupId;
     this.codec = config.codec ?? (JsonCodec as Codec<T>);
+    this.onMissingOffset = config.onMissingOffset;
     this.batchEmit = config.batchEmit ?? false;
     this.consumerOptions = config.consumerOptions;
   }
@@ -336,7 +340,8 @@ export class KafkaTopic<T>
         if (lifecycle.stopped) return;
         await consumer.subscribe({
           topic,
-          fromBeginning: (offset?.type ?? params?.onMissingOffset) === "earliest",
+          fromBeginning:
+            (offset?.type ?? params?.onMissingOffset ?? this.onMissingOffset) === "earliest",
         });
         if (lifecycle.stopped) return;
 
@@ -669,7 +674,7 @@ export class KafkaTopic<T>
         if (stopped) return;
         await consumer.subscribe({
           topic,
-          fromBeginning: offset?.type === "earliest",
+          fromBeginning: (offset?.type ?? this.onMissingOffset) === "earliest",
         });
         if (stopped) return;
 

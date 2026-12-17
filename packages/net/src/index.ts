@@ -50,3 +50,10 @@ export {
   type Transcript,
 } from "./recorder.js";
 export { WebSocketClient, type WebSocketOptions } from "./websocket.js";
+export {
+  ShardedEntities,
+  ShardError,
+  type ShardOptions,
+  type ShardFrame,
+  type ShardMessage,
+} from "./sharded-entities.js";

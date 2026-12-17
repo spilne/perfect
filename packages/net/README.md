@@ -49,6 +49,9 @@ const program = scoped(
   this node from selection before shutdown. Underneath, `Gossip.join` keeps
   SWIM membership, `HashRing` gives keyed affinity, and `Discovery` (DNS, SRV,
   or mDNS from `@spilne/perfect-net/mdns`) finds seed members.
+- **Sharding** — [ShardedEntities](../../documentation/20-networking.md#route-commands-to-keyed-actors)
+  routes commands to keyed actors over multiplexed channels. A change in
+  ownership retires local actors. Persist any state you need across moves.
 - **Recording:** `Recorder.wrap` writes down a conversation and `Replay.of`
   plays it back for tests, with no server.
 - **Testing:** depend on the `Transport` service and provide

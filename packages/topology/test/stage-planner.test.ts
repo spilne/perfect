@@ -101,3 +101,20 @@ describe("planStages", () => {
     expect(plan.repartitionTopics).toEqual([ChannelName("my-custom-topic")]);
   });
 });
+
+test("distinct named repartitions feed the same join subscription", () => {
+  const input = (topic: string) =>
+    StreamTopology.source(mockSource<{ id: string }>())
+      .keyBy((row) => row.id)
+      .shuffle({ topicName: ChannelName(topic) });
+  const topology = input("clicks").join(input("users"), { windowMs: 1000 }).to(mockSink());
+  const plan = planStages({ compiled: topology.compiled, group: ConsumerGroup("visits") });
+  expect(new Set(plan.repartitionTopics)).toEqual(
+    new Set(["clicks", "users", "visits-join-0"].map(ChannelName)),
+  );
+  const publishers = plan.stages.filter((stage) => stage.joinSide);
+  expect(publishers.map((stage) => stage.joinSide)).toEqual(["left", "right"]);
+  const shared = { repartitionTopic: ChannelName("visits-join-0") };
+  expect(publishers.map((stage) => stage.sink)).toEqual([shared, shared]);
+  expect(plan.stages.at(-1)!.source).toEqual(shared);
+});

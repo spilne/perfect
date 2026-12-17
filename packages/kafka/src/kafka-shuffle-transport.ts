@@ -72,6 +72,8 @@ export class KafkaShuffleTransport implements ShuffleTransport<unknown, Throws<K
       kafka: this.kafka,
       topic: topicName,
       groupId: params.group,
+      // Publishers can run before the downstream consumer has joined.
+      onMissingOffset: "earliest",
       codec: params.codec,
     });
     this.topics.set(params.name, kt as KafkaTopic<unknown>);

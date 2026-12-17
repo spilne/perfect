@@ -1,4 +1,6 @@
 import {
+  Transactor,
+  uninterruptible,
   TaggedError,
   App,
   failCause,
@@ -212,6 +214,7 @@ class TopologyRunnerInstance {
   private readonly stageId: StageId;
   private readonly instanceId: TopologyInstanceId;
   private readonly leaseMs: number;
+  private readonly tx?: Transactor<"topology", unknown, Throws<unknown>>;
   private readonly stateBackend: PartitionedStateBackend<unknown>;
   private readonly legacyStateBackend?: StateBackend<string, unknown>;
   private readonly partitionLifecycle: PartitionLifecycle;
@@ -260,11 +263,18 @@ class TopologyRunnerInstance {
       (config.stateBackend
         ? new LegacyPartitionedStateBackend(config.stateBackend, config.processedRetentionMs)
         : new InMemoryPartitionedState({ processedRetentionMs: config.processedRetentionMs }));
-    if (
-      config.deliveryGuarantee === "exactly-once" &&
-      !isTransactionalPartitionedStateBackend(this.stateBackend)
-    ) {
-      throw new TypeError("exactly-once delivery requires a transactional partitionedStateBackend");
+    if (config.deliveryGuarantee === "exactly-once") {
+      const backend = this.stateBackend;
+      if (!isTransactionalPartitionedStateBackend(backend)) {
+        throw new TypeError(
+          "exactly-once delivery requires a transactional partitionedStateBackend",
+        );
+      }
+      this.tx = Transactor.fromCallback({
+        kind: "topology",
+        transaction: (work) => backend.transaction(work),
+        onError: (_, cause) => cause,
+      });
     }
     this.partitionLifecycle = new PartitionLifecycle({
       topologyId: this.topologyId,
@@ -363,7 +373,12 @@ class TopologyRunnerInstance {
         return this.compile(node.parent).map((record) =>
           record.skip
             ? record
-            : this.guard(record, () => this.withValue(record, node.fn(record.value))),
+            : this.guard(record, () =>
+                this.withValue(
+                  record,
+                  node.timed ? node.fn(record.value, this.timeOf(record)) : node.fn(record.value),
+                ),
+              ),
         );
       case "filter":
         return this.compile(node.parent).map((record) =>
@@ -805,8 +820,8 @@ class TopologyRunnerInstance {
     const keyPrefix = `${operatorId}:key:`;
     const keyEntry = (key: string) => `${keyPrefix}${encodeURIComponent(key)}`;
     const migrating = new WeakSet<PartitionContext>();
-    const leftKeyFn = this.findKeyBy(node.left).keyFn;
-    const rightKeyFn = this.findKeyBy(node.right).keyFn;
+    const leftKeyFn = node.routed ? undefined : this.findKeyBy(node.left).keyFn;
+    const rightKeyFn = node.routed ? undefined : this.findKeyBy(node.right).keyFn;
 
     type Tagged = { record: TopologyRecord; side: "left" | "right"; key: string; ts: number };
     // Skipped records (filtered out, duplicates, the end-of-input marker)
@@ -818,7 +833,7 @@ class TopologyRunnerInstance {
         return {
           record,
           side,
-          key: (side === "left" ? leftKeyFn : rightKeyFn)(record.value),
+          key: (side === "left" ? leftKeyFn : rightKeyFn)!(record.value),
           ts: this.timeOf(record),
         };
       } catch (error) {
@@ -826,10 +841,35 @@ class TopologyRunnerInstance {
         return { record: this.failed(record, error), side, key: "", ts: 0 };
       }
     };
-    const left = this.compile(node.left).map((record) => tag(record, "left"));
-    const right = this.compile(node.right).map((record) => tag(record, "right"));
+    const input = node.routed
+      ? this.compile(node.routed).map((record): Tagged => {
+          if (record.skip) return tag(record, "left");
+          const item = record.value as {
+            side: unknown;
+            value: unknown;
+            timestamp: unknown;
+            key: unknown;
+          };
+          if (
+            !item ||
+            (item.side !== "left" && item.side !== "right") ||
+            typeof item.key !== "string" ||
+            typeof item.timestamp !== "number" ||
+            !Number.isFinite(item.timestamp)
+          )
+            throw new TypeError("Invalid distributed join record");
+          return {
+            record: { ...record, value: item.value, eventTime: item.timestamp },
+            side: item.side,
+            key: item.key,
+            ts: item.timestamp,
+          };
+        })
+      : this.compile(node.left)
+          .map((record) => tag(record, "left"))
+          .merge(this.compile(node.right).map((record) => tag(record, "right")));
 
-    return left.merge(right).flatMap((tagged) => {
+    return input.flatMap((tagged) => {
       const record = tagged.record;
       if (record.skip) return Stream.fromArray([record]);
       return Stream.fromArray(
@@ -1054,10 +1094,7 @@ class TopologyRunnerInstance {
     const checkpointId = StateCheckpointId(`${this.instanceId}:${++this.checkpointSequence}`);
 
     const commit = exactlyOnce
-      ? fromPromise(
-          () => this.commitExactlyOnce(completion, checkpointId),
-          (error) => error,
-        )
+      ? suspend(() => this.commitExactlyOnce(completion, checkpointId))
       : fromPromise(
           async () => {
             const result = await this.stateBackend.commit({
@@ -1183,10 +1220,10 @@ class TopologyRunnerInstance {
     }
   }
 
-  private async commitExactlyOnce(
+  private commitExactlyOnce(
     completion: RecordCompletion,
     checkpointId: StateCheckpointId,
-  ): Promise<void> {
+  ): Eff<void, unknown> {
     const backend = this.stateBackend as TransactionalPartitionedStateBackend<unknown, unknown>;
     // An end marker has no source record: its flushed windows are saved and
     // published in one transaction, with nothing to ack.
@@ -1200,14 +1237,27 @@ class TopologyRunnerInstance {
       }
     }
 
-    await backend.transaction(async (transaction) => {
-      const result = await backend.commitInTransaction(transaction, {
-        lease: completion.context.lease,
-        mutations: [...completion.mutations.values()],
-        sourceId: completion.sourceId,
-        sourceOffset: completion.sourceOffset,
-        checkpointId,
-      });
+    const tx = this.tx!;
+    // A callback store cannot cancel a query already sent. Wait for it before rollback.
+    const store = <A>(operation: (handle: unknown) => Promise<A>) =>
+      tx.withHandle((handle) =>
+        uninterruptible(
+          fromPromise(
+            () => operation(handle),
+            (cause) => cause,
+          ),
+        ),
+      );
+    return tx.transact(function* () {
+      const result = yield* store((handle) =>
+        backend.commitInTransaction(handle, {
+          lease: completion.context.lease,
+          mutations: [...completion.mutations.values()],
+          sourceId: completion.sourceId,
+          sourceOffset: completion.sourceOffset,
+          checkpointId,
+        }),
+      );
       if (result === "fenced") throw new Error("partition state lease was fenced");
       if (result === "duplicate" && !completion.knownDuplicate) {
         throw new Error("source record was concurrently committed by another transaction");
@@ -1215,10 +1265,10 @@ class TopologyRunnerInstance {
       if (result === "committed") {
         for (const output of completion.outputs) {
           const sink = output.sink as TransactionalSinkable<unknown, unknown, unknown>;
-          await sink.publishInTransaction(transaction, output.value);
+          yield* store((handle) => sink.publishInTransaction(handle, output.value));
         }
       }
-      if (envelope !== undefined) await envelope.ackInTransaction(transaction);
+      if (envelope !== undefined) yield* store((handle) => envelope.ackInTransaction(handle));
     });
   }
 
@@ -1481,6 +1531,10 @@ class TopologyRunnerInstance {
   private findKeyBy(node: TopologyNode): { keyFn: (value: unknown) => string } {
     let current: TopologyNode | undefined = node;
     while (current) {
+      if (current.type === "join") {
+        const { keyFn } = this.findKeyBy(current.left);
+        return { keyFn: (pair) => keyFn((pair as { left: unknown }).left) };
+      }
       if (current.type === "keyBy") {
         return { keyFn: current.keyFn as (value: unknown) => string };
       }

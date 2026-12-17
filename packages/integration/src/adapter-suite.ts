@@ -583,13 +583,7 @@ export const adapterSuite: readonly SuiteCase[] = [
         ];
         for (const event of events) await run(sink.publish(event, { key: event.user }).orDie());
 
-        const envelopes = await run(
-          (source as KafkaTopic<Ev>)
-            .subscribeAck({ fromBeginning: true })
-            .take(4)
-            .toArray()
-            .orDie(),
-        );
+        const envelopes = await run(source.subscribeAck().take(4).toArray().orDie());
 
         const received = envelopes
           .map((envelope) => envelope.value)

@@ -405,6 +405,47 @@ have to wait for them to time out.
 Metadata is sent as JSON with every message, so keep it small. Clusters of
 up to a few hundred members are fine.
 
+### Route commands to keyed actors
+
+Use `ShardedEntities` for disposable per-key state such as a counter or
+cache. Each live member runs the same behavior. A consistent hash ring
+selects the owner. Local calls enter its mailbox directly. Remote calls open
+one channel on an existing multiplexer, so concurrent replies stay separate.
+
+```ts
+import { succeed, type Eff } from "@spilne/perfect-core";
+import {
+  ShardedEntities, type Gossip, type Member, type Multiplexer,
+  type ShardFrame, type ShardMessage,
+} from "@spilne/perfect-net";
+
+type Frame = ShardFrame<number, number>;
+declare const gossip: Gossip<null>;
+declare function peer(member: Member<null>): Eff<Multiplexer<Frame>, never>;
+
+const counters = ShardedEntities.make({
+  gossip, peer, timeoutMs: 2000, mailboxSize: 128,
+  behavior: () => ({
+    initial: 0,
+    receive: (count: number, { command, reply }: ShardMessage<number, number>) =>
+      reply(count + command).map(() => count + command),
+  }),
+});
+
+const increment = counters.flatMap(shards => shards.ask("customer-42", 1));
+```
+
+Acquire the router once in the application scope. On each accepted
+connection, run `shards.serve(mux)` with the matching frame codec. Use a
+dedicated multiplexer and validate incoming frames at the codec boundary.
+`tell` confirms mailbox admission. `ask` waits for the behavior to reply.
+An expired deadline leaves the outcome unknown, so avoid blind retries.
+
+Use a gossip group containing only participants in this protocol. Membership
+changes retire actors that moved. The new owner starts from `initial`.
+State transfer and fencing during a network partition require a separate
+durable store. Gossip alone cannot guarantee exclusive ownership.
+
 ### Finding members
 
 `seeds` takes a list of addresses or a `Discovery`, an effect that finds

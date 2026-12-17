@@ -116,7 +116,7 @@ the fallback.
   `mapAsync`, `keyBy` → `KeyedTopology`, `.to(sink)` or `.build()`
 - **Windows** — `tumbling`, `sliding`, `session`, with `aggregate` and the
   `count()` / `sum()` shorthands; `WindowManager` underneath
-- **Joins** — windowed key joins between two keyed topologies (`JoinBuffer`)
+- **Joins** — windowed key joins between two keyed topologies (`JoinBuffer`), including [co-partitioned joins across workers](../../documentation/18-topologies.md#join-across-workers)
 - **Dedup** — `.dedupe(keyFn)` per key
 - **Execution** — `TopologyRunner.run(topology, { group })` →
   `TopologyHandle` with `shutdown()`, `awaitExit()`, `isRunning()`, and `metrics()`

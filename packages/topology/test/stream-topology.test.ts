@@ -5,7 +5,6 @@ import type { Streamable, Acknowledgeable, Sinkable, Codec } from "@spilne/perfe
 import {
   InMemoryPartitionedState,
   Partition,
-  type PartitionStateCommit,
   type TransactionalPartitionedStateBackend,
 } from "@spilne/perfect-core/connect";
 import {
@@ -409,69 +408,86 @@ describe("TopologyRunner — compiles and runs a topology", () => {
     await handle.shutdown();
   });
 
-  test("runs both publications, state, and acknowledgement in one transaction domain", async () => {
-    const events: string[] = [];
-    const domain = {};
-    const memory = new InMemoryPartitionedState();
-    const state: TransactionalPartitionedStateBackend<unknown, object> = {
-      transactionDomain: domain,
-      acquire: (params) => memory.acquire(params),
-      renew: (params) => memory.renew(params),
-      load: (lease) => memory.load(lease),
-      isProcessed: (params) => memory.isProcessed(params),
-      commit: (change) => memory.commit(change),
-      release: (lease) => memory.release(lease),
-      transaction: async (work) => {
-        events.push("begin");
-        const value = await work(domain);
-        events.push("commit");
-        return value;
-      },
-      commitInTransaction: async (_transaction, change: PartitionStateCommit<unknown>) => {
-        events.push("state");
-        return memory.commit(change);
-      },
-    };
-    // The non-transactional ack fails, so the source's type has to admit an error.
-    const source: Acknowledgeable<number, Throws<Error>> & Streamable<number, Throws<Error>> =
-      createTestSource([1]);
-    source.subscribeAck = () =>
-      Stream.fromIterable([
-        {
-          value: 1,
+  for (const rejectAudit of [false, true])
+    test(
+      rejectAudit
+        ? "rolls back a failed secondary publication before acknowledgement"
+        : "runs both publications, state, and acknowledgement in one transaction domain",
+      async () => {
+        const events: string[] = [];
+        const domain = {};
+        const memory = new InMemoryPartitionedState();
+        const state: TransactionalPartitionedStateBackend<unknown, object> = {
           transactionDomain: domain,
-          ack: () => fail(new Error("non-transactional ack must not run")),
-          ackInTransaction: async () => void events.push("ack"),
-          nack: () => succeed(undefined),
-          metadata: { topic: "input", partition: 0, offset: "1" },
-        },
-      ]);
-    const sink = {
-      ...createTestSink<number>(),
-      transactionDomain: domain,
-      publish: () => fail(new Error("non-transactional publish must not run")),
-      publishInTransaction: async (_transaction: object, value: number) => {
-        events.push(`publish:${value}`);
-      },
-    };
+          acquire: (params) => memory.acquire(params),
+          renew: (params) => memory.renew(params),
+          load: (lease) => memory.load(lease),
+          isProcessed: (params) => memory.isProcessed(params),
+          commit: (change) => memory.commit(change),
+          release: (lease) => memory.release(lease),
+          transaction: async (work) => {
+            events.push("begin");
+            const value = await work(domain).catch((error) => {
+              events.push("rollback");
+              throw error;
+            });
+            events.push("commit");
+            return value;
+          },
+          commitInTransaction: async () => {
+            events.push("state");
+            return "committed";
+          },
+        };
+        // The non-transactional ack fails, so the source's type has to admit an error.
+        const source: Acknowledgeable<number, Throws<Error>> & Streamable<number, Throws<Error>> =
+          createTestSource([1]);
+        source.subscribeAck = () =>
+          Stream.fromIterable([
+            {
+              value: 1,
+              transactionDomain: domain,
+              ack: () => fail(new Error("non-transactional ack must not run")),
+              ackInTransaction: async () => void events.push("ack"),
+              nack: () => succeed(undefined),
+              metadata: { topic: "input", partition: 0, offset: "1" },
+            },
+          ]);
+        const sink = {
+          ...createTestSink<number>(),
+          transactionDomain: domain,
+          publish: () => fail(new Error("non-transactional publish must not run")),
+          publishInTransaction: async (_transaction: object, value: number) => {
+            events.push(`publish:${value}`);
+          },
+        };
 
-    const audit = {
-      ...sink,
-      publishInTransaction: async (tx: object, value: number) => {
-        expect(tx).toBe(domain);
-        events.push(`audit:${value}`);
-      },
-    };
-    const handle = await TopologyRunner.run(StreamTopology.source(source).to(sink, audit), {
-      group: ConsumerGroup("test-exactly-once"),
-      partitionedStateBackend: state,
-      deliveryGuarantee: "exactly-once",
-    });
-    await handle.awaitExit();
+        const audit = {
+          ...sink,
+          publishInTransaction: async (tx: object, value: number) => {
+            expect(tx).toBe(domain);
+            events.push(`audit:${value}`);
+            if (rejectAudit) throw new Error("unavailable");
+          },
+        };
+        const handle = await TopologyRunner.run(StreamTopology.source(source).to(sink, audit), {
+          group: ConsumerGroup("test-exactly-once"),
+          partitionedStateBackend: state,
+          deliveryGuarantee: "exactly-once",
+        });
+        const exits = await handle.awaitExit();
+        expect(exits[0]?._tag).toBe(rejectAudit ? "Failure" : "Success");
 
-    expect(events).toEqual(["begin", "state", "publish:1", "audit:1", "ack", "commit"]);
-    await handle.shutdown();
-  });
+        expect(events).toEqual([
+          "begin",
+          "state",
+          "publish:1",
+          "audit:1",
+          ...(rejectAudit ? ["rollback"] : ["ack", "commit"]),
+        ]);
+        await handle.shutdown();
+      },
+    );
 
   test("does not republish a known duplicate in exactly-once mode", async () => {
     const events: string[] = [];

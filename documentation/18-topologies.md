@@ -325,14 +325,35 @@ end a stage with `process` (or a window), then `keyBy(...).shuffle()` again.
 `DistributedRunner` takes the same options as `TopologyRunner`, plus
 `shuffleTransport`.
 
-A `join` can't be split into stages yet: `DistributedRunner` refuses a
-topology that has both `shuffle()` and `join`. Run such a topology with
-`TopologyRunner`.
+### Join across workers
 
-`planStages({ compiled: topology.compiled, group })` and
-`analyzeTopology(topology.compiled)` are available for inspection. The
-analyzer reports suspicious DAGs such as keyed state without a preceding
-shuffle, including a `join` with a side that isn't shuffled.
+Match orders to audit events by order ID, even when the input topics
+originally used different keys.
+
+```ts
+const auditedOrders = StreamTopology.source(orders)
+  .keyBy(order => order.id)
+  .shuffle()
+  .join(StreamTopology.source(audit).keyBy(event => event.id), {
+    windowMs: 60_000,
+    name: "order-audit",
+  })
+  .map(({ left }) => left)
+  .to(review);
+```
+
+Pass `auditedOrders` to `DistributedRunner.run` as above. Both publishers
+write a side marker, key, timestamp and value to a shared channel. One
+subscription owns the join buffer for each partition. A shuffle on one
+side is enough. Explicitly distinct shuffle topic names add an extra hop.
+Use dedicated internal topics for these tagged values and a transport that
+routes equal keys to the same partition. A fresh Kafka shuffle group reads
+from the earliest available record. An existing group resumes its commits.
+
+Inspect `planStages({ compiled: topology.compiled, group })` before changing
+a deployed pipeline. New stage IDs or topic names can require state migration
+and replay. `analyzeTopology(topology.compiled)` warns about keyed state
+that lacks a shuffle.
 
 ## Records a step fails on
 
@@ -403,7 +424,13 @@ state backend advertise the same transaction domain. Today the complete
 atomic path is PGMQ source + PGMQ sink + `PgPartitionedStateBackend` sharing
 one Drizzle database object. Backend and sink compatibility is checked during
 startup; source-envelope compatibility is checked when committing a record.
-Unsupported combinations fail rather than silently weakening the guarantee.
+The runner uses one `Tx<"topology">` per record. State, every publication
+and the source acknowledgement run sequentially on that handle. A failed
+publication rolls back the transaction and leaves the input eligible for
+redelivery. The transaction cannot include Kafka shuffle channels or
+external HTTP side effects. Existing callback-based stores are adapted via
+`Transactor.fromCallback`. Their transaction function must invoke the body
+once and roll back on rejection.
 
 ## Choosing Stream vs topology
 

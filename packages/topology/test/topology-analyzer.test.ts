@@ -120,12 +120,11 @@ describe("analyzeTopology with joins", () => {
     expect(warnings.every((w) => w.node.type === "join")).toBe(true);
   });
 
-  test("names the one side that misses a shuffle", () => {
+  test("one shuffle co-partitions both join sides", () => {
     const warnings = analyzeTopology(
       clicks(true).join(users(false), { windowMs: 1_000 }).to(mockSink()).compiled,
     );
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.message).toStartWith("the right side");
+    expect(warnings).toEqual([]);
   });
 
   test("no warning when both sides are shuffled", () => {
@@ -139,6 +138,6 @@ describe("analyzeTopology with joins", () => {
       .dedupe((pair) => JSON.stringify(pair))
       .to(mockSink());
     const warnings = analyzeTopology(topology.compiled);
-    expect(warnings.map((w) => w.node.type)).toEqual(["join"]);
+    expect(warnings).toEqual([]);
   });
 });

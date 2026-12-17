@@ -124,15 +124,15 @@ The standalone runners remain available. `app.run(options)` calls `run(app, opti
 
 ## Subpath exports
 
-| Import                          | Contents                                                                                                                                                                               |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@spilne/perfect-core`          | Everything above                                                                                                                                                                       |
-| `@spilne/perfect-core/stream`   | `Stream`, `Chunk`, `Sink`, `Pipes` (also re-exported from root)                                                                                                                        |
-| `@spilne/perfect-core/retry`    | `RetryPolicy`, `Schedule`, `retryWith`, and scheduled repetition                                                                                                                       |
-| `@spilne/perfect-core/connect`  | Queue-agnostic endpoint contracts (`Streamable`, `Sinkable`, `Envelope`, `Codec`, `OffsetTracker`, …) — implemented by `@spilne/perfect-kafka`, consumed by `@spilne/perfect-topology` |
-| `@spilne/perfect-core/syntax`   | The `eff` comprehension entry point                                                                                                                                                    |
-| `@spilne/perfect-core/worker`   | `WorkerPool`                                                                                                                                                                           |
-| `@spilne/perfect-core/thenable` | Import once to make `await eff` run the effect. Off by default: without it, use `app.run()`                                                                                            |
+| Import                          | Contents                                                                                                                                 |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `@spilne/perfect-core`          | Everything above                                                                                                                         |
+| `@spilne/perfect-core/stream`   | `Stream`, `Chunk`, `Sink`, `Pipes` (also re-exported from root)                                                                          |
+| `@spilne/perfect-core/retry`    | `RetryPolicy`, `Schedule`, `retryWith`, and scheduled repetition                                                                         |
+| `@spilne/perfect-core/connect`  | Queue contracts, workers and [SQS, NATS JetStream and RabbitMQ adapters](../../documentation/16-messaging.md#sqs-jetstream-and-rabbitmq) |
+| `@spilne/perfect-core/syntax`   | The `eff` comprehension entry point                                                                                                      |
+| `@spilne/perfect-core/worker`   | `WorkerPool`                                                                                                                             |
+| `@spilne/perfect-core/thenable` | Import once to make `await eff` run the effect. Off by default: without it, use `app.run()`                                              |
 
 ## Links
 

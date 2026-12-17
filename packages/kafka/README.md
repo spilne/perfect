@@ -200,6 +200,9 @@ Log the instance name alongside each sample to correlate deployments.
 
 ## Choosing a consumer
 
+All three methods return a Perfect `Stream`. Compose them with `evalMap`,
+`take`, `toArray` or `drain`. See the [stream examples](../../documentation/16-messaging.md#choose-a-consumer-stream).
+
 - Use `processPartitioned` for projections, billing, or writes that must stay in Kafka order.
   Put every required write inside the handler. Returning successfully acknowledges the record.
   A handler failure fails the stream and leaves that record available for replay.

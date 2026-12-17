@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Stage Planner — splits a topology at shuffle boundaries into stages
 //
-// A topology with N shuffle nodes becomes N+1 stages:
+// A linear topology with N shuffle nodes becomes N+1 stages:
 //   source → map → keyBy → shuffle → window → agg → sink
 //                           ↓
 //   [Stage 0: source→map→keyBy→publish]  [Stage 1: consume→window→agg→sink]
@@ -29,6 +29,8 @@ export interface TopologyStage {
   id: StageId;
   /** Where this stage reads from. */
   source: "original" | { repartitionTopic: ChannelName };
+  /** Both publishers feed one channel so partition ownership cannot diverge. */
+  joinSide?: "left" | "right";
   /** Where this stage writes to. */
   sink: "terminal" | { repartitionTopic: ChannelName };
   /** The topology nodes in this stage. */
@@ -87,57 +89,58 @@ export function planStages(params: {
     shuffleTopics.set(node, name);
   });
 
-  // For each sink, walk back to find the chain of shuffles and create stages
-  // For simplicity, handle the common case: linear topology with shuffles
   const stages: TopologyStage[] = [];
-  const repartitionTopics: ChannelName[] = [...shuffleTopics.values()];
+  const reserved = new Set<ChannelName>();
+  const reserve = (topic: ChannelName) => {
+    if (reserved.has(topic)) throw new TypeError("Duplicate repartition topic " + topic);
+    reserved.add(topic);
+    return { repartitionTopic: topic };
+  };
+  const add = (stage: Omit<TopologyStage, "id">) =>
+    stages.push({ ...stage, id: StageId(`${group}-stage-${stages.length}`) });
 
-  // Walk from source to sinks, splitting at shuffles
-  // Find the ordered shuffle boundaries by walking the first sink's parent chain
-  const parentChain = buildParentChain(compiled.sinks[0]!);
-  const orderedShuffles = parentChain.filter(
-    (n): n is ShuffleNode<unknown> => n.type === "shuffle",
-  );
-
-  // Stage 0: source → ... → keyBy → publish to repartition[0]
-  if (orderedShuffles.length > 0) {
-    const firstShuffle = orderedShuffles[0]!;
-    const keyFn = findKeyFnBefore(firstShuffle);
-    stages.push({
-      id: StageId(`${group}-stage-0`),
-      source: "original",
-      sink: { repartitionTopic: shuffleTopics.get(firstShuffle)! },
-      nodes: collectNodesBefore(firstShuffle),
-      sinkNodes: [],
-      keyFn,
-    });
+  let joins = 0;
+  function plan(
+    end: TopologyNode,
+    output: Pick<TopologyStage, "sink" | "keyFn" | "joinSide" | "sinkNodes">,
+  ) {
+    const chain = buildParentChain(end);
+    let source: TopologyStage["source"] = "original";
+    let nodes: TopologyNode[] = [];
+    for (const node of chain) {
+      if (node.type === "join") {
+        const direct = [node.left, node.right].filter(
+          (n): n is ShuffleNode<unknown> => n.type === "shuffle",
+        );
+        const names = new Set(direct.flatMap((n) => (n.topicName ? [n.topicName] : [])));
+        // Preserve explicitly distinct topic contracts by adding a fan-in hop.
+        const fuse = names.size <= 1;
+        const topic =
+          fuse && direct.length
+            ? ([...names][0] ?? shuffleTopics.get(direct[0]!)!)
+            : ChannelName(`${group}-join-${joins++}`);
+        const channel = reserve(topic);
+        for (const side of ["left", "right"] as const) {
+          const input = node[side];
+          const parent = fuse && input.type === "shuffle" ? input.parent : input;
+          const keyFn = keyOf(parent);
+          if (!keyFn) throw new TypeError("Distributed join requires keyBy on each input");
+          plan(parent, { sink: channel, joinSide: side, keyFn, sinkNodes: [] });
+        }
+        source = channel;
+      }
+      if (node.type === "shuffle") {
+        const channel = reserve(shuffleTopics.get(node)!);
+        add({ source, nodes, sink: channel, keyFn: keyOf(node.parent), sinkNodes: [] });
+        source = channel;
+        nodes = [];
+      } else nodes.push(node);
+    }
+    add({ source, nodes, ...output });
   }
-
-  // Middle stages: repartition[i] → ... → keyBy → publish to repartition[i+1]
-  for (let i = 0; i < orderedShuffles.length - 1; i++) {
-    const currentShuffle = orderedShuffles[i]!;
-    const nextShuffle = orderedShuffles[i + 1]!;
-    const keyFn = findKeyFnBefore(nextShuffle);
-    stages.push({
-      id: StageId(`${group}-stage-${i + 1}`),
-      source: { repartitionTopic: shuffleTopics.get(currentShuffle)! },
-      sink: { repartitionTopic: shuffleTopics.get(nextShuffle)! },
-      nodes: collectNodesBetween(currentShuffle, nextShuffle),
-      sinkNodes: [],
-      keyFn,
-    });
-  }
-
-  // Final stage: repartition[last] → ... → sink
-  const lastShuffle = orderedShuffles[orderedShuffles.length - 1]!;
-  stages.push({
-    id: StageId(`${group}-stage-${orderedShuffles.length}`),
-    source: { repartitionTopic: shuffleTopics.get(lastShuffle)! },
-    sink: "terminal",
-    nodes: collectNodesAfter(lastShuffle, parentChain),
-    sinkNodes: compiled.sinks,
-  });
-
+  plan(compiled.sinks[0]!, { sink: "terminal", sinkNodes: compiled.sinks });
+  const repartitionTopics = [...shuffleTopics.values()].filter((topic) => reserved.delete(topic));
+  repartitionTopics.push(...reserved);
   return { stages, repartitionTopics };
 }
 
@@ -173,45 +176,11 @@ function buildParentChain(node: TopologyNode): TopologyNode[] {
   return chain;
 }
 
-/** Find the keyBy keyFn immediately before a shuffle node. */
-function findKeyFnBefore(shuffle: ShuffleNode<unknown>): ((value: unknown) => string) | undefined {
-  let current: TopologyNode | undefined = shuffle.parent;
-  while (current) {
-    if (current.type === "keyBy") return current.keyFn as (value: unknown) => string;
-    current = "parent" in current ? current.parent : undefined;
+function keyOf(node: TopologyNode): ((value: unknown) => string) | undefined {
+  if (node.type === "keyBy") return node.keyFn;
+  if (node.type === "join") {
+    const key = keyOf(node.left);
+    return key && ((pair) => key((pair as { left: unknown }).left));
   }
-  return undefined;
-}
-
-/** Collect nodes from source up to (not including) a shuffle node. */
-function collectNodesBefore(shuffle: ShuffleNode<unknown>): TopologyNode[] {
-  const nodes: TopologyNode[] = [];
-  let current: TopologyNode | undefined = shuffle.parent;
-  while (current) {
-    nodes.unshift(current);
-    current = "parent" in current ? current.parent : undefined;
-  }
-  return nodes;
-}
-
-/** Collect nodes between two shuffle nodes (exclusive on both ends). */
-function collectNodesBetween(from: ShuffleNode<unknown>, to: ShuffleNode<unknown>): TopologyNode[] {
-  // Walk from `to` back until we hit `from`
-  const nodes: TopologyNode[] = [];
-  let current: TopologyNode | undefined = to.parent;
-  while (current && current !== from) {
-    nodes.unshift(current);
-    current = "parent" in current ? current.parent : undefined;
-  }
-  return nodes;
-}
-
-/** Collect nodes after the last shuffle (from shuffle's children to sinks). */
-function collectNodesAfter(
-  shuffle: ShuffleNode<unknown>,
-  fullChain: TopologyNode[],
-): TopologyNode[] {
-  const idx = fullChain.indexOf(shuffle);
-  if (idx === -1) return [];
-  return fullChain.slice(idx + 1);
+  return "parent" in node ? keyOf(node.parent) : undefined;
 }

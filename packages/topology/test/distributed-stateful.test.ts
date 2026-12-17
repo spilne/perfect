@@ -180,21 +180,21 @@ describe("DistributedRunner with state after shuffle()", () => {
     expect(out.items).toEqual(["/a:1", "/a:2", "/b:1", "/b:2"]);
   });
 
-  test("a join in a shuffled topology is refused with a clear message", async () => {
-    const users = StreamTopology.source(listSource([{ user: "ann", name: "Ann", ts: 0 }])).keyBy(
-      (u) => u.user,
-    );
-    const topology = StreamTopology.source(listSource(clicks))
-      .keyBy((click) => click.user)
-      .shuffle()
-      .join(users, { windowMs: 1_000 })
-      .to(listSink());
-    await expect(
-      DistributedRunner.run(topology, {
-        group: ConsumerGroup("join"),
-        shuffleTransport: liveTransport(),
-        partitionedStateBackend: new InMemoryPartitionedState(),
-      }),
-    ).rejects.toThrow(/join/);
-  });
+  for (const both of [true, false]) {
+    test(`join co-partitions ${both ? "two shuffled sides" : "one shuffled side"} and preserves event time`, async () => {
+      const users = StreamTopology.source(
+        listSource([{ user: "ann", name: "Ann", ts: 100 }]),
+      ).keyBy((u) => u.user);
+      const out = listSink<string>();
+      const topology = StreamTopology.source(listSource(clicks))
+        .eventTime((c) => c.ts)
+        .keyBy((c) => c.user)
+        .shuffle()
+        .join(both ? users.shuffle() : users, { windowMs: 1000 })
+        .map(({ left, right }) => right.name + left.page)
+        .to(out);
+      await runToEnd(topology, "join", 3);
+      expect(out.items.sort()).toEqual(["Ann/a", "Ann/b"]);
+    });
+  }
 });

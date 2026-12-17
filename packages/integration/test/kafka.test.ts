@@ -30,6 +30,7 @@ import {
   type KafkaClient,
 } from "@spilne/perfect-kafka";
 import type { Throws } from "@spilne/perfect-core";
+import { DistributedRunner, StreamTopology } from "../../topology/src";
 import { withKafka, eventually, uniqueName } from "../src/infra";
 import { createKafkajsClient, createKafkajsTopic } from "@spilne/perfect-kafka-kafkajs";
 
@@ -392,6 +393,58 @@ withKafka("Kafka integration (Redpanda)", (ctx) => {
 
   // -- KafkaShuffleTransport: repartition channel over a real broker --
   describe("KafkaShuffleTransport — repartition channel", () => {
+    it("joins differently partitioned Kafka inputs through one keyed subscription", async () => {
+      const kafka = createKafkajsClient(ctx.broker);
+      const transport = new KafkaShuffleTransport({ kafka, partitions: 3 });
+      const group = ConsumerGroup(uniqueName("joined"));
+      const input = async (partitions: number) => {
+        const topic = TopicName(uniqueName("input"));
+        await createKafkajsTopic(ctx.broker, topic, partitions);
+        return new KafkaTopic<{ id: string; n: number }>({
+          kafka,
+          topic,
+          groupId: group,
+          onMissingOffset: "earliest",
+        });
+      };
+      const left = await input(2);
+      const right = await input(3);
+      const received: string[] = [];
+      try {
+        for (const id of ["a", "b", "c"]) {
+          await left.publish({ id, n: 1 }, { key: "first" }).orDie().run();
+          await right.publish({ id, n: 2 }, { key: "second" }).orDie().run();
+        }
+        const joined = StreamTopology.source(left)
+          .keyBy((v) => v.id)
+          .shuffle()
+          .join(
+            StreamTopology.source(right).keyBy((v) => v.id),
+            { windowMs: 60_000, name: "pair" },
+          )
+          .map((pair) => pair.left.id + pair.right.id + (pair.left.n + pair.right.n))
+          .to({
+            codec: { encode: (v) => v, decode: String },
+            publish: (value) => sync(() => void received.push(value)),
+          });
+        const handle = await DistributedRunner.run(joined, {
+          group,
+          shuffleTransport: transport,
+          ackBatchSize: 1,
+        });
+        try {
+          await eventually(
+            async () => expect([...received].sort()).toEqual(["aa3", "bb3", "cc3"]),
+            { timeoutMs: 30000, intervalMs: 100 },
+          );
+        } finally {
+          await handle.shutdown();
+        }
+      } finally {
+        await Promise.all([left.disconnect(), right.disconnect(), transport.disconnect()]);
+      }
+    });
+
     it("routes keyed values through a repartition channel with sticky partitions", async () => {
       const client = createKafkajsClient(ctx.broker);
       const transport = new KafkaShuffleTransport({ kafka: client, partitions: 3 });
@@ -411,11 +464,7 @@ withKafka("Kafka integration (Redpanda)", (ctx) => {
       ];
       for (const e of events) await sink.publish(e, { key: e.user });
 
-      // Acknowledgeable's contract has no replay knob — downcast to reach
-      // KafkaTopic's fromBeginning option (see README: interface friction).
-      const envelopes = await run(
-        (source as KafkaTopic<Ev>).subscribeAck({ fromBeginning: true }).take(4).toArray().orDie(),
-      );
+      const envelopes = await run(source.subscribeAck().take(4).toArray().orDie());
 
       const received = envelopes
         .map((e) => e.value)

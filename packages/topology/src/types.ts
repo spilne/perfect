@@ -231,7 +231,8 @@ export interface SourceNode<_T> {
 export interface MapNode<T> {
   type: "map";
   parent: TopologyNode;
-  fn: (value: unknown) => T;
+  timed?: boolean;
+  fn: (value: unknown, timestamp?: number) => T;
 }
 
 // Nodes are what a topology compiles to, with the element types erased: a
@@ -300,6 +301,8 @@ export interface DedupeNode<_T> {
 
 export interface JoinNode<_T> {
   type: "join";
+  /** Internal single subscription to both keyed inputs. */
+  routed?: TopologyNode;
   left: TopologyNode;
   right: TopologyNode;
   config: JoinConfig;

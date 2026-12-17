@@ -10,6 +10,77 @@ These contracts live in `@spilne/perfect-core/connect`, so application
 functions can declare the operations they use and preserve each driver's
 failure types.
 
+## Choose a consumer stream
+
+| Goal | Start with | When acknowledgement happens |
+| --- | --- | --- |
+| Inspect Kafka values | `topic.subscribe()` | No application-controlled checkpoint |
+| Process Kafka partitions in order | `topic.processPartitioned({ concurrency: 8 }, saveOrder)` | After the handler succeeds, before the result reaches downstream steps |
+| Control acknowledgement yourself | `source.subscribeAck()` | When your effect calls `delivery.ack()` |
+| Read disposable queue values | `queue.subscribe()` | PGMQ pops the message. Redis consumer groups and the broker queues below auto-acknowledge. |
+
+For Kafka, PGMQ, Redis Streams and the broker queues below, keep the write
+and acknowledgement in one `evalMap`. Apply `take` to the processed results
+so the subscription stays open through the last acknowledgement.
+
+```ts
+const saved = orders.subscribeAck().evalMap(delivery =>
+  saveOrder(delivery.value)
+    .flatMap(() => delivery.ack())
+    .map(() => delivery.value.id),
+);
+
+const firstTen = await saved.take(10).toArray().orDie().run();
+```
+
+Kafka acknowledgement makes an offset eligible for a commit. A restart can
+still replay records before the next broker commit. Use `processPartitioned`
+for parallel Kafka handlers and `.worker().parallel(n)` for independent
+queue deliveries.
+
+## SQS, JetStream and RabbitMQ
+
+Bring an initialized client and a codec. The adapters encode the codec
+output as JSON and decode each receipt before it reaches your handler.
+The application owns the client and closes it after the worker exits.
+
+```ts
+import { sqsQueue, codecFromSchema } from "@spilne/perfect-core/connect";
+
+declare const client: Parameters<typeof sqsQueue>[0]["client"];
+declare const orderSchema: { parse(raw: unknown): Order };
+const queue = sqsQueue({
+  client,
+  queueUrl: "https://sqs.us-east-1.amazonaws.com/123456789012/orders",
+  codec: codecFromSchema(orderSchema),
+});
+
+const app = queue.worker().parallel(4).timeout("5s").drainWithin("15s").handle(saveOrder);
+const result = await app.runExit();
+```
+
+- `sqsQueue({ client, queueUrl, codec })` takes the aggregated
+  [AWS SDK v3 SQS client](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/client/sqs/)
+  for a standard queue. Acknowledgement deletes the receipt. Negative
+  acknowledgement resets visibility. Set the visibility timeout above the
+  entire processing and retry budget. The adapter does not renew leases.
+- `jetStreamQueue({ client, consumer, subject, codec })` takes a JetStream
+  client and an explicit-ack pull consumer from `@nats-io/jetstream`. Use a
+  durable consumer for replay. A worker pulls up to its parallelism per
+  batch and may wait up to `expiresMs` for the batch to fill. Allow for
+  that wait in the acknowledgement deadline.
+- `rabbitQueue({ channel, queue, codec })` takes an
+  [amqplib confirm channel](https://amqp-node.github.io/amqplib/channel_api.html#confirmchannel)
+  and a declared queue. Publishing waits for a broker confirmation.
+  The adapter polls with `get` and sleeps for `idleMs` when empty. Use a
+  dedicated channel so shutdown can release any outstanding deliveries.
+
+These queues bind the destination at construction. They do not support
+log offsets or changing groups per subscription. With `subscribeAck()`,
+settle each delivery exactly once. A worker attempts to release outstanding
+deliveries on failure. Configure broker redelivery limits and dead-letter
+handling for malformed messages, and make writes idempotent.
+
 ## Capability interfaces
 
 | Capability | Contract |
