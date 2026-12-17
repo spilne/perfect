@@ -1,3 +1,5 @@
+import { logLevel } from "kafkajs";
+import { connect, Socket } from "node:net";
 import { SoakStats, soakRounds } from "../src/soak";
 import { test, expect } from "bun:test";
 import { join } from "node:path";
@@ -46,6 +48,71 @@ if (process.env.KAFKA_CHAOS === "1") {
     );
   });
   withKafka("KafkaJS chaos", (ctx) => {
+    test("a consumer isolated from a live broker catches up after reconnection", async () => {
+      const topic = TopicName(uniqueName("isolation"));
+      const group = GroupId(uniqueName("g"));
+      await createKafkajsTopic(ctx.broker, topic, 1);
+      const producer = kafkaConfig<number>()
+        .client(createKafkajsClient(ctx.broker))
+        .topic(topic)
+        .group(group)
+        .build();
+      const sockets = new Set<Socket>();
+      let isolated = false;
+      let refused = 0;
+      const client = createKafkajsClient({
+        brokers: [ctx.broker],
+        logLevel: logLevel.NOTHING,
+        socketFactory({ host, port, onConnect }) {
+          if (isolated) {
+            refused++;
+            const socket = new Socket();
+            queueMicrotask(() =>
+              socket.destroy(Object.assign(new Error("isolated"), { code: "ECONNRESET" })),
+            );
+            return socket;
+          }
+          const socket = connect({ host, port }, onConnect);
+          sockets.add(socket);
+          socket.once("close", () => sockets.delete(socket));
+          return socket;
+        },
+      });
+      const consumer = kafkaConfig<number>().client(client).topic(topic).group(group).build();
+      const seen = new Set<number>();
+      const job = consumer
+        .worker({ onMissingOffset: "earliest", commitIntervalMs: 100 })
+        .recover()
+        .drainWithin("15s")
+        .handle((value) =>
+          sleep(1).map(() => {
+            seen.add(value);
+          }),
+        )
+        .start();
+      const offset = () => producer.getCommittedOffset({ group });
+      try {
+        await producer.publish(0).orDie().run();
+        await eventually(async () => expect(await offset()).toBe("1"), { timeoutMs: 30000 });
+        isolated = true;
+        for (const socket of sockets) socket.destroy();
+        await producer
+          .publishBatch(Array.from({ length: 100 }, (_, i) => ({ value: i + 1, key: "one" })))
+          .orDie()
+          .run();
+        await eventually(() => expect(refused).toBeGreaterThan(0), { timeoutMs: 20000 });
+        expect(await offset()).toBe("1");
+        expect([...seen]).toEqual([0]);
+        isolated = false;
+        await eventually(async () => expect(await offset()).toBe("101"), { timeoutMs: 60000 });
+        expect([...seen]).toEqual(Array.from({ length: 101 }, (_, i) => i));
+      } finally {
+        isolated = false;
+        const exit = await job.stop();
+        await Promise.all([producer.disconnect(), consumer.disconnect()]);
+        expect(exit._tag).toBe("Success");
+      }
+    }, 130000);
     test(
       "worker resumes after a broker restart",
       async () => {

@@ -337,4 +337,46 @@ group(`slow consumer × ${BP_N} (${SLOW_US}µs/item)`, () => {
     ));
 });
 
+// Sequential effects within each partition, concurrent partitions, one final checksum.
+const partitions = Array.from({ length: 8 }, (_, i) => items.slice(i * 1250, (i + 1) * 1250));
+const increment = (x: number) => x + 1;
+const sum = (a: number, b: number) => a + b;
+const perfectPartitions = () =>
+  PStream.fromArray(partitions)
+    .map((values) => PStream.fromArray(values).evalMap((n) => pSucceed(increment(n))))
+    .parJoinUnbounded()
+    .fold(0, sum)
+    .run();
+const effectPartitions = () =>
+  Effect.runPromise(
+    EStream.mergeAll(
+      partitions.map((values) =>
+        EStream.fromIterable(values).pipe(EStream.mapEffect((n) => Effect.succeed(increment(n)))),
+      ),
+      { concurrency: partitions.length },
+    ).pipe(EStream.runFold(() => 0, sum)),
+  );
+async function* generate(values: number[]) {
+  for (const value of values) yield increment(value);
+}
+const nativePartitions = async () =>
+  (
+    await Promise.all(
+      partitions.map(async (values) => {
+        let total = 0;
+        for await (const value of generate(values)) total += value;
+        return total;
+      }),
+    )
+  ).reduce(sum, 0);
+
+for (const execute of [perfectPartitions, effectPartitions, nativePartitions])
+  if ((await execute()) !== (N * (N + 1)) / 2) throw new Error("Partition checksum mismatch");
+
+group("8 ordered partitions, 10000 increments", () => {
+  bench("perfect parJoin", perfectPartitions);
+  bench("effect mergeAll", effectPartitions);
+  bench("async-iter Promise.all", nativePartitions);
+});
+
 await run();

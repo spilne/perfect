@@ -1,3 +1,4 @@
+import { Gen, forAll, fromPromise } from "@spilne/perfect-core";
 import { expect, test } from "bun:test";
 import { StreamTopology } from "../src";
 import type { TestSource } from "../src";
@@ -106,4 +107,46 @@ test("checkpoint recovery skips committed inputs after lost acks and manual repl
     .run();
   expect(result.attempts).toBe(4);
   expect(result.checkpoints).toEqual([0, 1]);
+});
+
+test("recovery preserves per-key totals for arbitrary crash positions and replay offsets", async () => {
+  const graph = StreamTopology.source(source)
+    .keyBy((n) => String(n % 3))
+    .process(
+      { init: () => 0, process: (n: number, value) => ({ state: n + value, emit: n + value }) },
+      { name: "totals" },
+    )
+    .to(sink);
+  const cases = Gen.object({
+    values: Gen.array(Gen.int(0, 50), { length: 10 }),
+    crashes: Gen.array(Gen.bool, { length: 10 }),
+    replay: Gen.int(0, 10),
+  });
+  await forAll(
+    cases,
+    60,
+    ({ values, crashes, replay }) =>
+      fromPromise(async () => {
+        const script = graph.test(source, sink);
+        const totals = new Map<number, number>();
+        const expected = values.map((value, i) => {
+          script.publish(value);
+          if (crashes[i]) script.crashBeforeAck();
+          const key = value % 3;
+          const total = (totals.get(key) ?? 0) + value;
+          totals.set(key, total);
+          return total;
+        });
+        const result = await script
+          .replayFrom(replay)
+          .expectOutput(...expected)
+          .expectCommitted(values.length)
+          .expectNoPending()
+          .run();
+        return result.attempts === 2 + crashes.filter(Boolean).length;
+      }, String).orDie(),
+    { seed: 7234 },
+  )
+    .orDie()
+    .run();
 });

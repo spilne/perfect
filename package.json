@@ -25,6 +25,7 @@
     "typecheck:templates": "tsc -p templates/stackblitz/tsconfig.repo.json --noEmit",
     "build:packages": "nx run-many -t build --exclude=perfect-stackblitz-playground --skip-nx-cache --outputStyle=stream",
     "smoke:packages": "bun scripts/smoke-package-exports.ts && tsc --ignoreConfig --strict --skipLibCheck --module nodenext --noEmit scripts/smoke-kafka-types.mts && bun scripts/check-api.ts && bun scripts/smoke-starters.ts",
+    "smoke:orders": "bun scripts/smoke-orders.ts",
     "smoke:stackblitz": "vite build templates/stackblitz && bun test templates/stackblitz/test/",
     "lint": "oxlint -c .oxlintrc.json packages/ templates/ scripts/",
     "fmt": "oxfmt packages/ templates/ scripts/ '!**/dist/**'",

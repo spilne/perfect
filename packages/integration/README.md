@@ -10,6 +10,7 @@ test command can discover it, but CI skips its container-backed suites unless
 Requires a running Docker daemon. First run pulls images (may take minutes).
 
 ```bash
+bun run build:packages && PERFECT_INTEGRATION=1 bun run smoke:orders  # install packed packages outside the workspace
 bun test packages/integration        # from the repo root
 KAFKA_FULL=1 bun test packages/integration  # include Apache Kafka and Platformatic
 PERFECT_INTEGRATION=1 KAFKA_FULL=1 KAFKA_CHAOS=1 bun test packages/integration  # include restart and rebalance drills
@@ -86,4 +87,7 @@ with Docker. Scheduled and manually dispatched CI runs enable these drills.
 The Platformatic test joins a second consumer during a backlog, slows the
 handlers, removes a consumer, and checks the remaining worker's progress
 under both group protocols. The KafkaJS test restarts a disposable Redpanda
-broker and verifies the next checkpoint. These tests use local containers.
+broker and verifies the next checkpoint. A separate test cuts only the
+consumer connections and checks that offsets stay fixed until reconnection.
+Set `KAFKA_SOAK_ROUNDS=30` with `KAFKA_CHAOS=1` to exercise 30 additional
+worker handoffs per protocol and 30 additional broker restarts. These tests use local containers.
