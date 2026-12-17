@@ -23,6 +23,7 @@ const ALL_TEST_ROOTS = [
   "packages/transform/test",
   "packages/kafka/test",
   "packages/kafka-kafkajs/test",
+  "packages/kafka-platformatic/test",
   "packages/redis/test",
   "packages/postgres/test",
   "packages/integration/test",

@@ -112,6 +112,12 @@ export function createPlatformaticClient(
       let mode: "committed" | "earliest" | "latest" = "committed";
       let fallbackMode: "earliest" | "latest" = "latest";
       let stopped = false;
+      // A heartbeat rejoin can fail on the consumer itself, even after close.
+      // Keep its error listener for the consumer's lifetime.
+      const rejoinFailure = new AbortController();
+      consumer.on("error", (cause) => {
+        if (!stopped) rejoinFailure.abort(cause);
+      });
       // Iterator cancellation and disconnect race during shutdown. The group
       // must remain joined until both paths have awaited the same native close.
       let closeStream: (() => Promise<void>) | undefined;
@@ -197,7 +203,11 @@ export function createPlatformaticClient(
 
           try {
             if (stopped) return;
-            for await (const message of eventIterable(stream, streamBufferCapacity)) {
+            for await (const message of eventIterable(
+              stream,
+              streamBufferCapacity,
+              rejoinFailure.signal,
+            )) {
               if (stopped) break;
               refreshOwnership();
               if (!owned.has(message.partition)) continue;
@@ -346,6 +356,7 @@ export function createPlatformaticClient(
 async function* eventIterable<T>(
   stream: MessagesStream<T, T, T, T>,
   capacity: number,
+  rejoinFailure: AbortSignal,
 ): AsyncIterable<Message<T, T, T, T>> {
   const buffer: Message<T, T, T, T>[] = [];
   let terminalError: unknown;
@@ -376,10 +387,12 @@ async function* eventIterable<T>(
   stream.once("error", onError);
   stream.once("end", onEnd);
   stream.once("close", onEnd);
+  rejoinFailure.addEventListener("abort", signal);
   stream.resume();
 
   try {
     while (true) {
+      rejoinFailure.throwIfAborted();
       const message = buffer.shift();
       if (message) {
         if (stream.isPaused() && buffer.length < capacity) stream.resume();
@@ -393,6 +406,7 @@ async function* eventIterable<T>(
       });
     }
   } finally {
+    rejoinFailure.removeEventListener("abort", signal);
     stream.off("data", onData);
     stream.off("error", onError);
     stream.off("end", onEnd);
