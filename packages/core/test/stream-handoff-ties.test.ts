@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   Chunk,
   Clock,
-  RetryPolicy,
+  Retry,
   Stream,
   SyncScheduler,
   TestClock,
@@ -72,7 +72,7 @@ describe("timeout(ms).retry() ties", () => {
     const stream = Stream.fromEffect(sleep(5).map(() => "a"))
       .merge(Stream.fromEffect(sleep(12).map(() => "b")))
       .timeout(5)
-      .retry(RetryPolicy.recurs(100));
+      .retry(Retry.recurs(100));
     const result = values(runVirtual(stream.toArray()));
     expect(Array.isArray(result) && [...result].sort()).toEqual(["a", "b"]);
   });
@@ -127,7 +127,7 @@ describe("timeout(ms).retry() ties", () => {
         const source = Stream.tick(6)
           .take(4)
           .map(() => index++);
-        const stream = build(source).timeout(timeoutMs).retry(RetryPolicy.recurs(1_000));
+        const stream = build(source).timeout(timeoutMs).retry(Retry.recurs(1_000));
         const result = values(runVirtual(stream.toArray()));
         expect(Array.isArray(result) && [...result].sort((a, b) => a - b)).toEqual(
           expected[name as keyof typeof operators],

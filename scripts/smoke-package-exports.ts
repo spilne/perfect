@@ -289,7 +289,7 @@ async function assertConsumerTypechecks({ dir: fixtureDir }: PackedConsumer): Pr
     [
       `import { succeed, TaggedError } from "@spilne/perfect-core";`,
       `import { Stream } from "@spilne/perfect-core/stream";`,
-      `import { RetryPolicy } from "@spilne/perfect-core/retry";`,
+      `import { Retry } from "@spilne/perfect-core/retry";`,
       ``,
       `// Subclassing the TaggedError factory forces the consumer's own declaration`,
       `// emit to name TaggedErrorClass / TaggedErrorInstance — TS2742 unless the`,
@@ -302,7 +302,7 @@ async function assertConsumerTypechecks({ dir: fixtureDir }: PackedConsumer): Pr
       ``,
       `export const one = succeed(1).run();`,
       `export const doubled = Stream.of(1, 2, 3).map((n) => n * 2);`,
-      `export const backoff = RetryPolicy.exponential(10);`,
+      `export const backoff = Retry.exponential(10);`,
       ``,
     ].join("\n"),
   );

@@ -6,10 +6,13 @@ import { KafkaTopic, type KafkaTopicConfig } from "./kafka-topic.js";
 import type { KafkaClient, KafkaConsumerOptions } from "./kafka-types.js";
 
 type RequiredSetting = "client" | "topic" | "group";
-export interface KafkaSchemaConfig<T> {
+interface TopicSettings<T> {
   client: KafkaClient;
   topic: string;
   group: string;
+  schema?: SchemaParser<T>;
+}
+export interface KafkaSchemaConfig<T> extends TopicSettings<T> {
   schema: SchemaParser<T>;
 }
 type Settings<T> = Partial<KafkaTopicConfig<T>> & { schema?: SchemaParser<T> };
@@ -39,6 +42,9 @@ export class KafkaConfigBuilder<T, Missing extends RequiredSetting = RequiredSet
   codec(codec: Codec<T>) {
     return new KafkaConfigBuilder<T, Missing>({ ...this.settings, codec });
   }
+  onMissingOffset(position: "earliest" | "latest") {
+    return new KafkaConfigBuilder<T, Missing>({ ...this.settings, onMissingOffset: position });
+  }
   batchEmit(batchEmit = true) {
     return new KafkaConfigBuilder<T, Missing>({ ...this.settings, batchEmit });
   }
@@ -47,17 +53,17 @@ export class KafkaConfigBuilder<T, Missing extends RequiredSetting = RequiredSet
   }
 
   toConfig(this: KafkaConfigBuilder<T, never>): KafkaTopicConfig<T> {
-    const { kafka, topic, groupId, schema, codec, batchEmit, consumerOptions } = this.settings;
+    const { schema, codec, ...settings } = this.settings;
+    const { kafka, topic, groupId } = settings;
     if (!kafka) throw new TypeError("Kafka config requires a client");
     if (!topic?.trim()) throw new TypeError("Kafka config requires a topic");
     if (!groupId?.trim()) throw new TypeError("Kafka config requires a consumer group");
     return {
+      ...settings,
       kafka,
       topic,
       groupId,
       codec: schema ? validatedCodec(schema, codec) : codec,
-      batchEmit,
-      consumerOptions,
     };
   }
   worker(this: KafkaConfigBuilder<T, never>, options?: KafkaWorkerOptions): KafkaWorkerBuilder<T> {
@@ -68,9 +74,9 @@ export class KafkaConfigBuilder<T, Missing extends RequiredSetting = RequiredSet
   }
 }
 
-export function kafkaConfig<T>(config: KafkaSchemaConfig<T>): KafkaConfigBuilder<T, never>;
+export function kafkaConfig<T>(config: TopicSettings<T>): KafkaConfigBuilder<T, never>;
 export function kafkaConfig<T>(): KafkaConfigBuilder<T>;
-export function kafkaConfig<T>(config?: KafkaSchemaConfig<T>): KafkaConfigBuilder<T> {
+export function kafkaConfig<T>(config?: TopicSettings<T>): KafkaConfigBuilder<T> {
   if (!config) return KafkaConfigBuilder.forType<T>();
   return new KafkaConfigBuilder<T>({ schema: config.schema })
     .client(config.client)

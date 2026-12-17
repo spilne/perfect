@@ -11,6 +11,7 @@ describe("KafkaConfigBuilder", () => {
       .topic("events")
       .group("workers")
       .consumer({ sessionTimeout: 30_000, heartbeatInterval: 3_000, rebalanceTimeout: 60_000 })
+      .onMissingOffset("earliest")
       .batchEmit()
       .toConfig();
 
@@ -18,6 +19,7 @@ describe("KafkaConfigBuilder", () => {
       topic: "events",
       groupId: "workers",
       batchEmit: true,
+      onMissingOffset: "earliest",
       consumerOptions: {
         sessionTimeout: 30_000,
         heartbeatInterval: 3_000,
@@ -47,7 +49,9 @@ it("infers schema output, validates wire data and keeps derived builders indepen
       },
     },
   });
-  const preview = config.group("preview");
+  const preview = config.group("preview").onMissingOffset("earliest");
+  expect(config.toConfig().onMissingOffset).toBeUndefined();
+  expect(preview.toConfig().onMissingOffset).toBe("earliest");
   expect(String(preview.toConfig().groupId)).toBe("preview");
   expect(String(config.toConfig().groupId)).toBe("primary");
   const decoded: string = config.toConfig().codec!.decode("ok");
@@ -62,5 +66,13 @@ it("defaults to one slot with partial options and validates before starting", ()
   expect(() => orders.worker().recover({ times: -1 })).toThrow("recover.times");
   expect(() => orders.worker().monitor({ stallAfterMs: Infinity, onSample: () => {} })).toThrow(
     "monitor.stallAfterMs",
+  );
+});
+
+it("object and fluent topic settings produce the same configuration", () => {
+  const settings = { client, topic: "orders", group: "billing" };
+  const orders = kafkaConfig<{ id: number }>(settings);
+  expect(orders.toConfig()).toEqual(
+    kafkaConfig<{ id: number }>().client(client).topic("orders").group("billing").toConfig(),
   );
 });

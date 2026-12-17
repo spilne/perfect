@@ -7,7 +7,7 @@
 // interval. Driver rejections stay in the typed channel as PostgresError.
 // ---------------------------------------------------------------------------
 
-import { fromPromise, sleep, succeed } from "@spilne/perfect-core";
+import { tryPromise, sleep, succeed } from "@spilne/perfect-core";
 import type { Throws } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import { PostgresError, toPostgresError } from "./postgres-error.js";
@@ -17,7 +17,7 @@ export function pollStream<R>(
   intervalMs: number,
   operation: string,
 ): Stream<R, Throws<PostgresError>> {
-  const batch = fromPromise(poll, (cause) => toPostgresError(operation, cause)).flatMap((rows) =>
+  const batch = tryPromise(poll, (cause) => toPostgresError(operation, cause)).flatMap((rows) =>
     rows.length > 0 ? succeed(rows) : sleep(intervalMs).map(() => rows),
   );
   return Stream.repeat(batch).flatMap((rows) => Stream.fromArray(rows));

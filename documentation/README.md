@@ -34,7 +34,7 @@ or edit an example in the [playground](./playground.md).
 5. [Error handling](./05-error-handling.md) — `.catch`, `.catchTag`, `Cause`, defects vs failures
 6. [Concurrency](./06-concurrency.md) — fork, race, all, forEachPar, fibers, supervision, actors
 7. [Resources and scopes](./07-resources-and-scopes.md) — `acquireRelease`, `scoped`, finalizer causes
-8. [Retry and schedule](./08-retry-and-schedule.md) — `RetryPolicy`, `Schedule`, cron
+8. [Retry and schedule](./08-retry-and-schedule.md) — `Retry`, `Schedule`, cron
 9. [Streams](./09-streams.md) — fused, lazy, effect-typed streams, pipes, sinks
 10. [Testing](./10-testing.md) — `TestRuntime`, `TestClock`, `TestRandom`, `TestConsole`
 11. [Resilience + Coordination Primitives](./11-resilience-and-coordination.md) — `CircuitBreaker`, `Bulkhead`, `Singleflight`, `RateLimiter`, `Latch`, `Barrier`, `PubSub`, `SubscriptionRef`, `Pool`

@@ -1,7 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
   AsyncScheduler,
-  BunScheduler,
   SyncScheduler,
   getDefaultScheduler,
   setDefaultScheduler,
@@ -100,10 +99,6 @@ describe("AsyncScheduler", () => {
 
     await macrotask();
     expect(ran).toEqual([]);
-  });
-
-  test("BunScheduler is an alias of AsyncScheduler", () => {
-    expect(BunScheduler).toBe(AsyncScheduler);
   });
 });
 

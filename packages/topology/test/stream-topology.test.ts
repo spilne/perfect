@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { Exit, fail, fromPromise, succeed, sync, type Throws } from "@spilne/perfect-core";
+import { Exit, fail, tryPromise, succeed, sync, type Throws } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import type { Streamable, Acknowledgeable, Sinkable, Codec } from "@spilne/perfect-core/connect";
 import {
@@ -274,7 +274,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       subscribeAck: () => Stream.fromIterable([envelope]),
       subscribeAckManaged: () => ({
         stream: Stream.fromEffect(
-          fromPromise(
+          tryPromise(
             async () => {
               await lifecycle!.assigned({ partitions: [Partition(0)] });
               return envelope;

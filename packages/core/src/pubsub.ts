@@ -2,7 +2,7 @@
 // message, with per-subscriber backpressure.
 //
 // Design (matches promin's contract; built atop our Queue+Stream):
-//   - Each subscribe() allocates a dedicated Queue
+//   - Each subscription allocates a dedicated Queue
 //   - publish(value) writes the value to ALL subscriber queues
 //   - When a subscriber Stream ends/cancels, its queue is closed and
 //     removed from the broadcast set
@@ -16,16 +16,16 @@
 // Eff-typed contract; in-process by default. Distributed PubSub
 // implementations (Redis Pub/Sub, NATS, etc.) implement the same interface.
 
-import { type Eff, type Throws } from "./eff.js";
+import { type Eff } from "./eff.js";
 import { succeed, sync, suspend } from "./constructors.js";
-import { type Queue, Queue as QueueNS, QueueClosed } from "./queue.js";
+import { type Queue, Queue as QueueNS } from "./queue.js";
 import { Stream } from "./stream/index.js";
 
 export interface PubSub<T, S = never> {
   /** Publish a value to all current subscribers. Blocks if any subscriber queue is full. */
   publish(value: T): Eff<boolean, S>;
   /** Open a new subscription. Returns a Stream that ends when shutdown() is called. */
-  readonly subscribe: Eff<Stream<T, S | Throws<QueueClosed>>, S>;
+  readonly subscribe: Eff<Stream<T, S>, S>;
   /** Close all subscriber queues — every subscribe stream terminates. */
   shutdown(): Eff<void, S>;
   /** Number of active subscribers. */
@@ -51,9 +51,10 @@ class InProcessPubSub<T> implements PubSub<T> {
     });
   }
 
-  get subscribe(): Eff<Stream<T, Throws<QueueClosed>>, never> {
+  get subscribe(): Eff<Stream<T, never>, never> {
     return QueueNS.bounded<T>(this.capacity).flatMap((q) =>
       sync(() => {
+        if (this._shutdown) return Stream.empty<T>();
         this.subscribers.add(q);
         // When the subscriber stream terminates (drained, failed, or
         // abandoned early), leave the broadcast set and close the queue so
@@ -61,7 +62,7 @@ class InProcessPubSub<T> implements PubSub<T> {
         const cleanup = sync(() => {
           this.subscribers.delete(q);
         }).flatMap(() => q.close());
-        return (Stream.fromQueue(q) as Stream<T, Throws<QueueClosed>>).onFinalize(cleanup);
+        return Stream.fromQueue(q).onFinalize(cleanup);
       }),
     );
   }
@@ -91,7 +92,8 @@ class InProcessPubSub<T> implements PubSub<T> {
 export const PubSub = {
   /** Bounded — each subscriber gets a queue of `capacity`. Publishers block on slow consumers. */
   bounded<T>(capacity: number): Eff<PubSub<T>, never> {
-    if (capacity < 1) throw new Error("PubSub.bounded: capacity must be >= 1");
+    if (!Number.isSafeInteger(capacity) || capacity < 1)
+      throw new RangeError("PubSub.bounded: capacity must be a positive integer");
     return sync(() => new InProcessPubSub<T>(capacity));
   },
   /** Unbounded — subscribers buffer everything. Beware slow-consumer memory growth. */

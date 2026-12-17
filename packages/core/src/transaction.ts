@@ -22,7 +22,7 @@
 // Nesting the same transactor joins the outer transaction (no savepoints).
 
 import type { Throws, Commits, Eff, InferEffects, Needs } from "./eff.js";
-import { fromPromise, succeed, die, failCause, sync, uninterruptibleMask } from "./constructors.js";
+import { tryPromise, succeed, die, failCause, sync, uninterruptibleMask } from "./constructors.js";
 import { FiberLocal } from "./fiber-local.js";
 import { eff as fromGenerator } from "./syntax/generator.js";
 import { provide, service } from "./service.js";
@@ -329,7 +329,7 @@ function fromCallback<const K extends string, H, E>(options: {
     {
       kind: options.kind,
       driver: {
-        begin: fromPromise(
+        begin: tryPromise(
           async () => {
             const ready = Promise.withResolvers<{ handle: H }>();
             const finish = Promise.withResolvers<void>();
@@ -349,7 +349,7 @@ function fromCallback<const K extends string, H, E>(options: {
           (cause) => options.onError("begin", cause),
         ),
         commit: ({ finish, done }) =>
-          fromPromise(
+          tryPromise(
             async () => {
               finish.resolve();
               await done;
@@ -357,7 +357,7 @@ function fromCallback<const K extends string, H, E>(options: {
             (cause) => options.onError("commit", cause),
           ),
         rollback: ({ finish, done }) =>
-          fromPromise(
+          tryPromise(
             async () => {
               finish.reject(new Error("Transaction rolled back"));
               await done.catch(() => undefined);

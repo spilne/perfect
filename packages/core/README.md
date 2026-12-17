@@ -13,6 +13,17 @@ Everything else in the Perfect stack (`@spilne/perfect-http`, `@spilne/perfect-k
 bun add @spilne/perfect-core
 ```
 
+## Which API should I use?
+
+| Goal                       | Start here                                   | When to use another form                                                            |
+| -------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Execute an effect          | `effect.run()`                               | Use `.runExit()` to inspect failures or `run(effect, options)` in a generic runner. |
+| Retry a failed operation   | `Retry.exponential("100ms").limit(3)`        | Use `Schedule` for recurrence.                                                      |
+| Repeat a finite stream     | `Stream.repeatN(factory, n)`                 | `Stream.repeat(effect)` runs an effect indefinitely.                                |
+| Process queue deliveries   | `queue.worker().parallel(4).handle(save)`    | Use `.worker({ concurrency: 4 })` when passing configuration. The default is one.   |
+| Decide when to acknowledge | `queue.records().evalMap(...)`               | Generic connectors use `subscribeAck()` through `Acknowledgeable`.                  |
+| Import runtime types       | `import type { Cause, Exit, Either, Layer }` | Use a regular import to access constructors too.                                    |
+
 ## Quickstart
 
 ```ts
@@ -88,7 +99,7 @@ The standalone runners remain available. `app.run(options)` calls `run(app, opti
 ## What's in the box
 
 - **Constructors** — `succeed`, `fail`, `die`, `sync`, `suspend`, `async`,
-  `tryPromise`, `fromPromise`
+  `tryPromise`
 - **Errors** — `Throws<E>`, `.catch` / `.catchTag`, `Cause` (Fail | Die |
   Interrupt | composites), `Exit`, `TaggedError`
 - **Services + Layers** — `service`, `provide`, `Layer` for memoized,
@@ -99,7 +110,7 @@ The standalone runners remain available. `app.run(options)` calls `run(app, opti
   `uninterruptible` / `uninterruptibleMask`, `Fiber` supervision and live wait trees with `FiberDiagnostics`
 - **Resources** — `acquireRelease`, `scoped`, `ensuring`, `onExit`,
   `createGracefulShutdown`
-- **Retry + schedule** — `retry`, `RetryPolicy`, `Schedule`, `repeat`,
+- **Retry + schedule** — `retry`, `Retry`, `Schedule`, `repeat`,
   `repeatUntilWithBackoff`, `hedged`
 - **Streams** — `Stream` / `Chunk` / `Sink` / `Pipes`: fused, lazy,
   effect-typed; lazy `fromAsyncIterable`, backpressured `toAsyncIterable`,
@@ -128,7 +139,7 @@ The standalone runners remain available. `app.run(options)` calls `run(app, opti
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `@spilne/perfect-core`          | Everything above                                                                                                                         |
 | `@spilne/perfect-core/stream`   | `Stream`, `Chunk`, `Sink`, `Pipes` (also re-exported from root)                                                                          |
-| `@spilne/perfect-core/retry`    | `RetryPolicy`, `Schedule`, `retryWith`, and scheduled repetition                                                                         |
+| `@spilne/perfect-core/retry`    | `Retry`, `Schedule`, `retryWith`, and scheduled repetition                                                                               |
 | `@spilne/perfect-core/connect`  | Queue contracts, workers and [SQS, NATS JetStream and RabbitMQ adapters](../../documentation/16-messaging.md#sqs-jetstream-and-rabbitmq) |
 | `@spilne/perfect-core/syntax`   | The `eff` comprehension entry point                                                                                                      |
 | `@spilne/perfect-core/worker`   | `WorkerPool`                                                                                                                             |

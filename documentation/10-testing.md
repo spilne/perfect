@@ -27,7 +27,7 @@ the timeout.
 <!-- @embed packages/core/examples/12-testing.ts#test-runtime -->
 
 ```ts
-import { TestRuntime, Log, RetryPolicy, fail, sync, type Eff, type Throws } from "@spilne/perfect-core";
+import { TestRuntime, Log, Retry, fail, sync, type Eff, type Throws } from "@spilne/perfect-core";
 
 // Every test service at once. runAdvancing moves the clock from one sleep
 // to the next, so retries with backoff finish at once, in order.
@@ -36,9 +36,7 @@ let attempts = 0;
 const callApi: Eff<string, Throws<string>> = sync(() => ++attempts).flatMap((n) =>
   n < 3 ? Log.warn(`attempt ${n} failed`).flatMap(() => fail("unavailable")) : sync(() => "ok"),
 );
-const answer = await t.runAdvancing(
-  callApi.retry(RetryPolicy.exponential({ initial: 1_000 }).withMaxRetries(5)).orDie(),
-);
+const answer = await t.runAdvancing(callApi.retry(Retry.exponential(1_000).limit(5)).orDie());
 console.log(answer); // → "ok"
 // waited 1 s, then 2 s, in test time
 console.log(t.clock.now()); // → 3_000
@@ -345,6 +343,26 @@ records shrink one field at a time. For a mapped or custom generator,
 supply candidates in preferred order, for example
 `Gen.withShrink(Gen.constant(10), n => n > 0 ? [0, n - 1] : [])`.
 Keep candidates inside the domain of the property.
+
+### Test a record pipeline without a broker
+
+`TestQueue.records()` gives you a finite stream. Rerunning it reads the pending
+messages, including any delivery whose acknowledgement failed.
+
+```ts
+import { TestQueue } from "@spilne/perfect-core/connect";
+
+const queue = new TestQueue(["first", "second"]).failOnce("ack", 0);
+const consume = queue.records()
+  .evalMap(record => record.ack().map(() => record.value))
+  .toArray();
+
+const failed = await consume.runExit();
+const retried = await consume.orDie().run();
+expect(failed._tag).toBe("Failure");
+expect(retried).toEqual(["first", "second"]);
+expect(queue.pending).toEqual([]);
+```
 
 ### Check a recovery invariant
 

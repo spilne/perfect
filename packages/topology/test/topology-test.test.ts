@@ -1,4 +1,4 @@
-import { Gen, forAll, fromPromise } from "@spilne/perfect-core";
+import { Gen, forAll, tryPromise } from "@spilne/perfect-core";
 import { expect, test } from "bun:test";
 import { StreamTopology } from "../src";
 import type { TestSource } from "../src";
@@ -126,7 +126,7 @@ test("recovery preserves per-key totals for arbitrary crash positions and replay
     cases,
     60,
     ({ values, crashes, replay }) =>
-      fromPromise(async () => {
+      tryPromise(async () => {
         const script = graph.test(source, sink);
         const totals = new Map<number, number>();
         const expected = values.map((value, i) => {

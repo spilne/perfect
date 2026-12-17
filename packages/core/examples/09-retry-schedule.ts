@@ -1,4 +1,4 @@
-// Retry + Schedule. RetryPolicy is a fluent builder; only Throws<E> typed
+// Retry + Schedule. Retry is a fluent builder; only Throws<E> typed
 // failures are retried — defects (real bugs from `throw`) are NOT.
 //
 // Run: bun packages/core/examples/09-retry-schedule.ts
@@ -8,7 +8,7 @@ import {
   succeed,
   fail,
   sync,
-  RetryPolicy,
+  Retry,
   RetryDecision,
   Clock,
   Cron,
@@ -48,8 +48,8 @@ assertEq(callsFlat, 3);
 // >>> example: retry-policy-fluent
 // Fluent builder — composable, expressive.
 calls = 0;
-const policy = RetryPolicy.exponential({ initial: 5, factor: 2 })
-  .withMaxRetries(4)
+const policy = Retry.exponential(5)
+  .limit(4)
   .withFullJitter()
   .whenError((e: string) => e !== "fatal");
 
@@ -70,7 +70,7 @@ const probablyABug = sync(() => {
 });
 
 const failed = await probablyABug
-  .retry(RetryPolicy.recurs(3))
+  .retry(Retry.recurs(3))
   .catchAllCause((c) => succeed(`gave up: cause=${c._tag}`))
   .orDie()
   .run();

@@ -111,14 +111,6 @@ declare module "../eff.js" {
     /** Transform the entire Cause tree, not just typed leaves. */
     mapErrorCause<A, S>(this: Eff<A, S>, f: (cause: Cause) => Cause): Eff<A, S>;
 
-    // ── Cats-flavored aliases (for users migrating from cats-effect / promin) ──
-
-    /** @deprecated Same as `.catch` (the cats-effect name). Use `.catch`. */
-    handleErrorWith<A, S, B, S2>(
-      this: Eff<A, S>,
-      handler: (error: ErrorsOf<S>) => Eff<B, S2>,
-    ): Eff<A | B, Exclude<S, Throws<unknown>> | S2>;
-
     /** alias: catchSome via predicate + plain-value handler (cats `recover`). */
     recover<A, S, B>(
       this: Eff<A, S>,
@@ -303,10 +295,6 @@ Suspend.prototype.mapErrorCause = function (this: Suspend, f: (cause: Cause) => 
     return new Suspend(Op.Fail, next, null);
   }) as AnyEff;
 } as Suspend["mapErrorCause"];
-
-// ── Cats-flavored aliases ────────────────────────────────────────
-
-Suspend.prototype.handleErrorWith = Suspend.prototype.catch;
 
 Suspend.prototype.recover = function (
   this: AnyEff,

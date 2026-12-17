@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { all, fromPromise, eff, fail, scoped, succeed, sync } from "@spilne/perfect-core";
+import { all, tryPromise, eff, fail, scoped, succeed, sync } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import {
   BinaryCodec,
@@ -130,10 +130,10 @@ test("durable shards recover after a move and fence a writer paused across lease
       const next = yield* start("new");
       expect(yield* old.ask("key", 3)).toBe(3);
       const stale = old.ask("key", 97).runExit();
-      yield* fromPromise(() => paused.promise, String);
+      yield* tryPromise(() => paused.promise, String);
       expect(yield* next.ask("key", 4)).toBe(7);
       resume.resolve();
-      expect(yield* fromPromise(() => stale, String)).toMatchObject({
+      expect(yield* tryPromise(() => stale, String)).toMatchObject({
         _tag: "Failure",
         cause: { error: { reason: "moved" } },
       });

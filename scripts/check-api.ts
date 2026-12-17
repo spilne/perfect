@@ -1,6 +1,6 @@
-// Check the released type and value names through each current package export.
+// Check the public type and value names through each current package export.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import baseline from "./api-v0.8.0.json";
+import baseline from "./public-api.json";
 
 const dir = await mkdtemp(".api-check-");
 try {
@@ -24,7 +24,7 @@ try {
       );
   }
   const file = dir + "/public.mts";
-  const consumer = await Bun.file("scripts/compat-v0.8.0.mts").text();
+  const consumer = await Bun.file("scripts/public-api.mts").text();
   checks.push(
     consumer.replace(/"@spilne\/perfect-([a-z-]+)(?:\/([a-z-]+))?"/g, (_, pkg, sub) =>
       JSON.stringify("../packages/" + pkg + "/dist/types/" + (sub ? sub + "/" : "") + "index.js"),

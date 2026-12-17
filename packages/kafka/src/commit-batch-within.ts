@@ -1,5 +1,5 @@
 import type { Eff, Throws } from "@spilne/perfect-core";
-import { fromPromise } from "@spilne/perfect-core";
+import { tryPromise } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import type { Pipe } from "@spilne/perfect-core/stream";
 import { PartitionProgress } from "./partition-progress.js";
@@ -57,7 +57,7 @@ export function commitBatchWithin<T, AckS = Throws<KafkaError>>(
       .groupWithin(config.maxBatchSize, config.maxWaitMs)
       .evalMap((chunk) => {
         const attemptedOffsets: KafkaOffsetCommit[] = [];
-        return fromPromise(
+        return tryPromise(
           async () => {
             for (const env of chunk) {
               const { partition, offset, previousOffset } = env.metadata;

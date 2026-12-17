@@ -28,6 +28,10 @@ replay/seek, commits, topic administration, and managed partition lifecycle.
 `createKafkajsTopic(config, topic, partitions?)` is the convenience helper for
 creating a topic in tests, examples, or application bootstrap code.
 
+When several bootstrap brokers are configured, each new consumer on the
+same client starts at the next address. This gives a recovering worker another
+route into the cluster if a proxy accepts TCP connections but resets requests.
+
 The adapter waits for the first group join before seeking. A retriable startup
 failure keeps that wait open until KafkaJS joins, disconnects or reports a
 terminal error. Use `onMissingOffset: "earliest"` for a new group that should

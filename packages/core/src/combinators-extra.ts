@@ -7,7 +7,7 @@ import { succeed, fail, sleep, die, retry, raceSuccess } from "./constructors.js
 import { clockNow } from "./clock.js";
 import { all as allParallel } from "./combinators.js";
 import { RetryAttempt } from "./retry-attempt.js";
-import { RetryPolicy } from "./retry-policy.js";
+import { Retry } from "./retry-policy.js";
 
 // ── trapError ──────────────────────────────────────────────────────
 //
@@ -165,7 +165,7 @@ export interface RetryAllByOptions<T = unknown, E = unknown> {
   /** Cap on per-attempt delay in ms. Default: 30 000. */
   readonly maxDelayMs?: number;
   /** Full retry policy override. If provided, base/max timing options are ignored. */
-  readonly policy?: RetryPolicy;
+  readonly policy?: Retry;
   /**
    * Decide whether to retry (`RetryDecision.retry`) or stop (`RetryDecision.stop`)
    * for every observed outcome: success, typed failure, or thrown defect.
@@ -203,8 +203,7 @@ export function retryAllBy<A, S>(
   ) as Eff<RetryAttempt<A, ErrorsOf<S>>, Throws<RetryAttempt<A, ErrorsOf<S>>>>;
 
   const retryPolicy =
-    policy ??
-    RetryPolicy.exponential(baseDelayMs).withMaxRetries(maxRetries).withMaxDelay(maxDelayMs);
+    policy ?? Retry.exponential(baseDelayMs).limit(maxRetries).withMaxDelay(maxDelayMs);
 
   const ran = retry(normalizedForRetry, retryPolicy);
 

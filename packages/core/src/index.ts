@@ -11,11 +11,8 @@ export type {
   Suspend,
 } from "./eff.js";
 export { Cause } from "./cause.js";
-export type { Cause as CauseT } from "./cause.js";
 export { Exit } from "./exit.js";
-export type { Exit as ExitT } from "./exit.js";
 export { Either } from "./either.js";
-export type { Either as EitherT } from "./either.js";
 export {
   succeed,
   fail,
@@ -25,7 +22,6 @@ export {
   suspend,
   async,
   tryPromise,
-  fromPromise,
   fork,
   forkDaemon,
   join,
@@ -38,10 +34,8 @@ export {
   sleep,
   delay,
   race,
-  raceFirst,
   raceSuccess,
   raceEither,
-  raceAll,
   allSettled,
   timeout,
   timeoutFail,
@@ -66,7 +60,7 @@ export {
   type AppDiagnostics,
   type RegisterMetrics,
 } from "./app.js";
-export { RetryPolicy, RetryPolicy as Retry, runRetry } from "./retry-policy.js";
+export { Retry, runRetry } from "./retry-policy.js";
 export type { RetryDetails } from "./retry-policy.js";
 export { all, forEachPar, forEachParDiscard } from "./combinators.js";
 export type { ForEachParOptions } from "./combinators.js";
@@ -91,7 +85,6 @@ export type { ServiceTag, ProvidedService } from "./service.js";
 export { TaggedError } from "./tagged-error.js";
 export type { TaggedErrorClass, TaggedErrorInstance } from "./tagged-error.js";
 export { Layer, LayerCycleError, LayerMissingDependencyError } from "./layer.js";
-export type { Layer as LayerT } from "./layer.js";
 import "./layer.js";
 export { Clock, RealClock, TestClock, currentClock, realClock } from "./clock.js";
 export {
@@ -179,7 +172,7 @@ export type { FiberSnapshot, FiberStatus, FiberSupervisor } from "./fiber.js";
 export { Ref } from "./ref.js";
 export { STM, TRef } from "./stm.js";
 export { Deferred } from "./deferred.js";
-export { Queue, QueueClosed, QueueShutdown } from "./queue.js";
+export { Queue, QueueClosed } from "./queue.js";
 export {
   Actor,
   ActorStopped,
@@ -213,7 +206,7 @@ export { Schedule, retryWith, repeat } from "./schedule.js";
 export { Cron, type CronOptions } from "./cron.js";
 export { TestRuntime, type TestRuntimeOptions, type RunAdvancingOptions } from "./test-runtime.js";
 export type { Scheduler } from "./scheduler.js";
-export { AsyncScheduler, BunScheduler, SyncScheduler, setDefaultScheduler } from "./scheduler.js";
+export { AsyncScheduler, SyncScheduler, setDefaultScheduler } from "./scheduler.js";
 export { WorkerError, WorkerPool, type WorkerPoolOptions } from "./worker/index.js";
 export {
   Chunk,

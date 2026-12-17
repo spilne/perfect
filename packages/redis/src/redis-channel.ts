@@ -1,4 +1,4 @@
-import { QueueClosed, fail } from "@spilne/perfect-core";
+import { fail } from "@spilne/perfect-core";
 import type { Eff, Throws } from "@spilne/perfect-core";
 import type { Codec, Sinkable, Streamable } from "@spilne/perfect-core/connect";
 import { JsonCodec } from "@spilne/perfect-core/connect";
@@ -64,12 +64,11 @@ export class RedisChannel<T>
   }
 
   private flattenSubscription(
-    subscription: Eff<Stream<T, Throws<RedisError> | Throws<QueueClosed>>, Throws<RedisError>>,
+    subscription: Eff<Stream<T, Throws<RedisError>>, Throws<RedisError>>,
   ): Stream<T, Throws<RedisError>> {
     return Stream.fromEffect(subscription)
       .flatMap((stream) => stream)
       .catch<T, Throws<RedisError>>((cause) => {
-        if (cause instanceof QueueClosed) return Stream.empty();
         const underlying = cause instanceof RedisError ? cause.cause : cause;
         return Stream.fromEffect(fail(toRedisError("channel.subscribe", underlying)));
       });

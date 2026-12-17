@@ -1,4 +1,4 @@
-import { async, fail, fromPromise, succeed } from "@spilne/perfect-core";
+import { async, fail, tryPromise, succeed } from "@spilne/perfect-core";
 import type { Codec } from "@spilne/perfect-core/connect";
 import type { Eff, Throws } from "@spilne/perfect-core";
 import { closeRedisClient, type RedisClient } from "./redis-client.js";
@@ -8,7 +8,7 @@ export function redisEff<A>(
   operation: string,
   thunk: () => Promise<A>,
 ): Eff<A, Throws<RedisError>> {
-  return fromPromise(thunk, (cause) => toRedisError(operation, cause));
+  return tryPromise(thunk, (cause) => toRedisError(operation, cause));
 }
 
 // ── Connections for blocking commands ──────────────────────────────

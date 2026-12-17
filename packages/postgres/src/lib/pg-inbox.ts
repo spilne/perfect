@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
-  fromPromise,
+  tryPromise,
   succeed,
   type Eff,
   type Throws,
@@ -55,7 +55,7 @@ export class PgInbox {
     if (!eventId.trim()) throw new TypeError("Expected an event ID");
     return pg
       .withHandle(({ db }) =>
-        fromPromise(
+        tryPromise(
           () =>
             execRaw(
               db,

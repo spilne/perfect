@@ -1,4 +1,4 @@
-import type { Eff, QueueClosed, SubscriptionRef, Throws } from "@spilne/perfect-core";
+import type { Eff, SubscriptionRef, Throws } from "@spilne/perfect-core";
 import type { Codec } from "@spilne/perfect-core/connect";
 import { Stream } from "@spilne/perfect-core/stream";
 import type { RedisClient } from "./redis-client.js";
@@ -57,12 +57,9 @@ export class RedisSubscriptionRef<A> implements SubscriptionRef<A, Throws<RedisE
       .map(() => undefined);
   }
 
-  get changes(): Eff<Stream<A, Throws<RedisError> | Throws<QueueClosed>>, Throws<RedisError>> {
+  get changes(): Eff<Stream<A, Throws<RedisError>>, Throws<RedisError>> {
     return this.pubsub.subscribe.flatMap((changes) =>
-      this.ref.get.map(
-        (current) =>
-          Stream.of(current).concat(changes) as Stream<A, Throws<RedisError> | Throws<QueueClosed>>,
-      ),
+      this.ref.get.map((current) => Stream.of(current).concat(changes)),
     );
   }
 
@@ -70,5 +67,3 @@ export class RedisSubscriptionRef<A> implements SubscriptionRef<A, Throws<RedisE
     return this.pubsub.shutdown();
   }
 }
-
-export { RedisSubscriptionRef as RedisSignal };

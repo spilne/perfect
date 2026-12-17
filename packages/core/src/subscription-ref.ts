@@ -9,11 +9,10 @@
 //
 // Built atop Ref<A> + PubSub<A>. Eff-typed contract; in-process by default.
 
-import { type Eff, type Throws } from "./eff.js";
+import { type Eff } from "./eff.js";
 import { type Ref, Ref as RefNS } from "./ref.js";
 import { type PubSub, PubSub as PubSubNS } from "./pubsub.js";
 import { Stream } from "./stream/index.js";
-import { type QueueClosed } from "./queue.js";
 
 export interface SubscriptionRef<A, S = never> {
   /** Read the current value. */
@@ -26,7 +25,7 @@ export interface SubscriptionRef<A, S = never> {
    * Stream of changes. Emits the current value as the first element,
    * then every subsequent set/update.
    */
-  readonly changes: Eff<Stream<A, S | Throws<QueueClosed>>, S>;
+  readonly changes: Eff<Stream<A, S>, S>;
 }
 
 class InProcessSubscriptionRef<A> implements SubscriptionRef<A> {
@@ -51,11 +50,10 @@ class InProcessSubscriptionRef<A> implements SubscriptionRef<A> {
       .flatMap((next: A) => this.pubsub.publish(next).map(() => undefined)) as Eff<void, never>;
   }
 
-  get changes(): Eff<Stream<A, Throws<QueueClosed>>, never> {
+  get changes(): Eff<Stream<A, never>, never> {
     return this.ref.get.flatMap((current: A) =>
-      this.pubsub.subscribe.map(
-        (subscribed: Stream<A, Throws<QueueClosed>>) =>
-          Stream.of(current).concat(subscribed) as Stream<A, Throws<QueueClosed>>,
+      this.pubsub.subscribe.map((subscribed: Stream<A, never>) =>
+        Stream.of(current).concat(subscribed),
       ),
     );
   }

@@ -28,8 +28,6 @@ export interface KafkaConsumerOptions {
   restartOnCrash?: boolean;
   /** Time allowed to rejoin during a group rebalance. */
   rebalanceTimeout?: number;
-  /** @deprecated Use rebalanceTimeout. Both bundled adapters map this to the rebalance timeout. */
-  maxPollInterval?: number;
   /** Group session timeout (ms). */
   sessionTimeout?: number;
   /** Heartbeat interval (ms). */

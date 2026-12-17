@@ -1,5 +1,5 @@
 import { resolveMs, type DurationInput } from "../duration.js";
-import { RetryPolicy } from "../retry-policy.js";
+import { Retry } from "../retry-policy.js";
 import { workerInteger, workerInterval } from "./worker-settings.js";
 import { async, succeed, suspend, sync, type RetryConfig } from "../constructors.js";
 import type { Eff, ErrorsOf, Throws } from "../eff.js";
@@ -21,7 +21,7 @@ export class DrainTimeout extends Error {
 type Handler<T, C, S> = (value: T, context: C) => Eff<unknown, S>;
 type Policy<S> = {
   onRetry?: (details: { attempt: number; delayMs: number }) => void;
-  retry?: RetryConfig<ErrorsOf<S> | HandlerTimeout> | RetryPolicy;
+  retry?: RetryConfig<ErrorsOf<S> | HandlerTimeout> | Retry;
   timeoutMs?: DurationInput;
 };
 type DeadLetter<T, C, S, D> = (record: {
@@ -49,15 +49,15 @@ export function withWorkerPolicy<T, C, S, D>(
   const { retry, deadLetter } = policy;
   const timeoutMs = policy.timeoutMs === undefined ? undefined : resolveMs(policy.timeoutMs);
   if (timeoutMs !== undefined) workerInterval("timeoutMs", timeoutMs);
-  let schedule: RetryPolicy | undefined;
-  if (retry instanceof RetryPolicy) schedule = retry;
+  let schedule: Retry | undefined;
+  if (retry instanceof Retry) schedule = retry;
   else if (retry) {
     workerInteger("retry.times", retry.times, { min: 0 });
     workerInterval("retry.delay", resolveMs(retry.delay ?? 0), 0);
     workerInterval("retry.maxDelay", resolveMs(retry.maxDelay ?? 30000), 0);
     if (retry.timeBudgetMs !== undefined)
       workerInteger("retry.timeBudgetMs", resolveMs(retry.timeBudgetMs), { min: 0 });
-    schedule = RetryPolicy.fromConfig(retry);
+    schedule = Retry.fromConfig(retry);
   }
   const onRetry = policy.onRetry;
   if (schedule && onRetry)

@@ -1,6 +1,7 @@
+import { retainedHeap } from "../src/retained-heap";
 import { logLevel } from "kafkajs";
 import { connect, Socket } from "node:net";
-import { SoakStats, soakRounds } from "../src/soak";
+import { SoakStats, soakRounds, RecordHistory } from "../src/soak";
 import { test, expect } from "bun:test";
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
@@ -31,7 +32,7 @@ if (process.env.KAFKA_CHAOS === "1") {
           );
           expect(await bundle.exited).toBe(0);
           const child = Bun.spawn(
-            [join(import.meta.dir, "../node_modules/.bin/node"), output, ctx.broker],
+            [join(import.meta.dir, "../node_modules/.bin/node"), "--expose-gc", output, ctx.broker],
             { stdout: "inherit", stderr: "inherit" },
           );
           const timeout = setTimeout(() => child.kill(9), 240000 + extraMs);
@@ -125,7 +126,9 @@ if (process.env.KAFKA_CHAOS === "1") {
           .group(group)
           .build();
         const stop = new AbortController();
-        const seen = new Set<number>();
+        const rounds = soakRounds();
+        const seen = new RecordHistory(3 + 500 * rounds);
+        const memory = retainedHeap("KafkaJS", 24);
         await run(orders.publish(0).orDie());
         await run(
           orders
@@ -157,6 +160,7 @@ if (process.env.KAFKA_CHAOS === "1") {
             .drainOn(stop.signal, 15000)
             .handle((n) =>
               sleep(n % 100 === 0 ? 250 : 2).map(() => {
+                if (!seen.has(n)) expect(n).toBe(seen.size + 1);
                 stats.record(seen, n);
               }),
             ),
@@ -174,8 +178,9 @@ if (process.env.KAFKA_CHAOS === "1") {
               timeoutMs: 60000,
             },
           );
-          expect([...seen]).toEqual([1, 2]);
-          for (let round = 0; round < soakRounds(); round++) {
+          expect(seen.size).toBe(2);
+          expect(seen.has(1) && seen.has(2)).toBe(true);
+          for (let round = 0; round < rounds; round++) {
             const start = 3 + round * 500;
             const batch = Array.from({ length: 500 }, (_, i) => ({ key: "one", value: start + i }));
             await orders.publishBatch(batch).orDie().run();
@@ -187,6 +192,7 @@ if (process.env.KAFKA_CHAOS === "1") {
               { timeoutMs: 60000 },
             );
             for (const { value } of batch) expect(seen.has(value)).toBe(true);
+            if (round === 2 || round % 25 === 24 || round === rounds - 1) memory();
             console.log("KafkaJS restart", round, { ...stats.report(), retries });
           }
         } catch (error) {

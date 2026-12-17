@@ -172,7 +172,6 @@ export class RedisStream<T>
   }
 
   worker(options: AcknowledgeOptions & { concurrency?: number } = {}) {
-    const concurrency = options.concurrency ?? 1;
     const group = options.group ?? this.group;
     return queueWorker({
       depth: async () => {
@@ -192,7 +191,7 @@ export class RedisStream<T>
           oldestAgeMs: Number.isFinite(timestamp) ? Math.max(0, Date.now() - timestamp) : null,
         };
       },
-      concurrency,
+      concurrency: options.concurrency,
       source: (slots) =>
         this.createReadStream({
           group: options.group,

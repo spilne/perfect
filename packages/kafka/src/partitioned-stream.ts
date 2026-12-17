@@ -4,7 +4,7 @@ import {
   awaitFiber,
   fail,
   forkDaemon,
-  fromPromise,
+  tryPromise,
   succeed,
   suspend,
   sync,
@@ -60,14 +60,14 @@ export function partitionedStream<T>(open: () => KafkaAckSubscription<T>, capaci
               .filter((item) => item.isCurrent())
               .onFinalize(queue.close());
             const wait = emit(lane);
-            return wait ? fromPromise(() => wait, error).flatMap(() => offer(queue)) : offer(queue);
+            return wait ? tryPromise(() => wait, error).flatMap(() => offer(queue)) : offer(queue);
           });
         });
       const pump = subscription.stream
         .forEach(route)
         .exit()
         .flatMap((exit) =>
-          fromPromise(async () => {
+          tryPromise(async () => {
             await Promise.all([...queues.keys()].map(closeLane));
             if (exit._tag === "Failure") abort(error(Cause.squash(exit.cause)));
             else close();
@@ -81,7 +81,7 @@ export function partitionedStream<T>(open: () => KafkaAckSubscription<T>, capaci
     });
     return outer.onFinalize(
       suspend(() => stop).ensuring(
-        fromPromise(async () => {
+        tryPromise(async () => {
           await Promise.all([...queues.keys()].map(closeLane));
           await subscription.close();
         }, error),

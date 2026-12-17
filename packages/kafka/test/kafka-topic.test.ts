@@ -5,7 +5,7 @@
 // Ported from promin's kafka-topic.test.ts.
 
 import { describe, it, expect } from "bun:test";
-import { Chunk, fail, fromPromise, run, succeed } from "@spilne/perfect-core";
+import { Chunk, fail, tryPromise, run, succeed } from "@spilne/perfect-core";
 import { ChannelName, JsonCodec } from "@spilne/perfect-core/connect";
 import { KafkaShuffleTransport } from "../src/kafka-shuffle-transport";
 import { KafkaTopic } from "../src/kafka-topic";
@@ -471,7 +471,7 @@ describe("KafkaTopic — subscribeAck", () => {
       topic
         .subscribeAck()
         .evalMap((env) =>
-          fromPromise(
+          tryPromise(
             async () => {
               await env.ack();
               return env.value;
@@ -603,7 +603,7 @@ describe("partition processing", () => {
     const results = await run(
       events
         .processPartitioned({ concurrency: 2 }, (value, { partition }) =>
-          fromPromise(async () => {
+          tryPromise(async () => {
             starts.push(value);
             if (value === 1) await gate.promise;
             if (partition === 1) gate.resolve();
@@ -633,7 +633,7 @@ describe("partition processing", () => {
     const starts: number[] = [];
     const effect = events
       .processPartitioned({ concurrency: 2 }, (value) =>
-        fromPromise(async () => {
+        tryPromise(async () => {
           starts.push(value);
           if (value === 2) throw new Error("handler failed");
         }, String),
@@ -793,7 +793,7 @@ it("exposes real partition streams with bounded queues, ordered writes and one c
     .partitionedRecords({ bufferPerPartition: 1 })
     .map((lane) =>
       lane.evalMap((record) =>
-        fromPromise(async () => {
+        tryPromise(async () => {
           starts.push(record.value);
           if (record.value === 1) await release.promise;
           if (record.value === 3) release.resolve();
@@ -875,7 +875,7 @@ it("drops buffered records from a revoked partition and isolates its late acknow
     .map((partition) => {
       opened++;
       return partition.evalMap((record) =>
-        fromPromise(async () => {
+        tryPromise(async () => {
           if (record.value === 1) {
             await revoke(PartitionId(0));
             expect(record.isCurrent()).toBe(false);

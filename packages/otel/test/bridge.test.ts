@@ -237,7 +237,7 @@ test("worker instruments report retries, safe partition lag and topology snapsho
   expect(counters.get("perfect.worker.retries")?.length).toBe(2);
   expect(histograms.get("perfect.worker.retry_delay")?.length).toBe(2);
   expect(gauges.get("perfect.worker.handler_failures")?.[0]?.value).toBe(1);
-  metrics.onSample({
+  const sample = {
     closed: false,
     inFlight: 1,
     handled: 1,
@@ -251,7 +251,13 @@ test("worker instruments report retries, safe partition lag and topology snapsho
       { partition: 3, lag: "99", stalled: true },
       { partition: 4, lag: "9007199254740993", stalled: false },
     ],
-  });
+  };
+  metrics.onSample({ ...sample, heartbeat: "stalled", sampleError: new Error("down") });
+  metrics.onSample({ ...sample, heartbeat: "ok", partitions: [] });
+  for (const key of ["heartbeat_fault", "sample_failed", "stalled"])
+    expect(gauges.get("perfect.kafka." + key)?.map((x) => x.value)).toEqual(
+      key === "stalled" ? [1, 0, 0] : [1, 0],
+    );
   expect(gauges.get("perfect.kafka.partition_lag")).toEqual([
     { value: 99, labels: { worker: "billing", partition: 3 } },
   ]);

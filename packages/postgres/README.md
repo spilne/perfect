@@ -57,7 +57,7 @@ must run inside it say so in their type with `Tx<"pg">`, so forgetting
 failure, a defect or an interrupt rolls it all back.
 
 ```ts
-import { fromPromise } from "@spilne/perfect-core";
+import { tryPromise } from "@spilne/perfect-core";
 import { PgTransactor } from "@spilne/perfect-postgres";
 import { PgmqQueue } from "@spilne/perfect-postgres/pgmq";
 
@@ -67,7 +67,7 @@ const events = await PgmqQueue.create<{ paymentId: string }>(db, "payment_events
 const markPaid = (paymentId: string) =>
   pg.transact(function* () {
     yield* pg.withHandle(({ db }) =>
-      fromPromise(
+      tryPromise(
         () => db.update(payments).set({ status: "paid" }).where(eq(payments.id, paymentId)),
         (cause) => new PaymentWriteFailed({ cause }),
       ),

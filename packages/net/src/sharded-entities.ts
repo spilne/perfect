@@ -1,6 +1,6 @@
 import {
   Entities,
-  fromPromise,
+  tryPromise,
   TaggedError,
   acquireRelease,
   awaitFiber,
@@ -207,7 +207,7 @@ function durable<Meta, State, C, R>(
     behavior: (key) => ({
       initial: undefined,
       receive: (_, { command, reply }) =>
-        fromPromise(
+        tryPromise(
           async () => {
             const scope = {
               topologyId,

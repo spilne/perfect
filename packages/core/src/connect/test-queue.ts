@@ -35,42 +35,47 @@ export class TestQueue<T> {
     return this.messages.filter((_, i) => !this.done.has(i));
   }
 
+  records() {
+    return this.read(1);
+  }
+
   worker(options: { concurrency?: number } = {}) {
+    return queueWorker({
+      source: (slots) => this.read(slots),
+      concurrency: options.concurrency,
+      context: (item) => item.metadata,
+    });
+  }
+
+  private read(slots: number) {
     type Delivery = Envelope<T, Throws<TestQueueError>> & {
       metadata: { index: number; attempt: number };
     };
-    const source = (slots: number) =>
-      Stream.suspend(() =>
-        Stream.fromArray(
-          this.messages.flatMap((value, index) => (this.done.has(index) ? [] : [{ value, index }])),
-        )
-          .rechunk(slots)
-          .evalMap(({ value, index }) =>
-            suspend(() => {
-              if (this.faults.delete("read" + index))
-                return fail(new TestQueueError("read", index));
-              const attempt = (this.attempts.get(index) ?? 0) + 1;
-              this.attempts.set(index, attempt);
-              return succeed<Delivery>({
-                value,
-                metadata: { index, attempt },
-                ack: () =>
-                  suspend(() =>
-                    this.faults.delete("ack" + index)
-                      ? fail(new TestQueueError("ack", index))
-                      : sync(() => {
-                          this.done.add(index);
-                        }),
-                  ),
-                nack: () => succeed(undefined),
-              });
-            }),
-          ),
-      );
-    return queueWorker({
-      source,
-      concurrency: options.concurrency ?? 1,
-      context: (item) => item.metadata,
-    });
+    return Stream.suspend(() =>
+      Stream.fromArray(
+        this.messages.flatMap((value, index) => (this.done.has(index) ? [] : [{ value, index }])),
+      )
+        .rechunk(slots)
+        .evalMap(({ value, index }) =>
+          suspend(() => {
+            if (this.faults.delete("read" + index)) return fail(new TestQueueError("read", index));
+            const attempt = (this.attempts.get(index) ?? 0) + 1;
+            this.attempts.set(index, attempt);
+            return succeed<Delivery>({
+              value,
+              metadata: { index, attempt },
+              ack: () =>
+                suspend(() =>
+                  this.faults.delete("ack" + index)
+                    ? fail(new TestQueueError("ack", index))
+                    : sync(() => {
+                        this.done.add(index);
+                      }),
+                ),
+              nack: () => succeed(undefined),
+            });
+          }),
+        ),
+    );
   }
 }

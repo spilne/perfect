@@ -1,5 +1,6 @@
+import { retainedHeap } from "./retained-heap";
 import { Kafka, logLevel } from "kafkajs";
-import { SoakStats, soakRounds } from "./soak";
+import { SoakStats, soakRounds, RecordHistory } from "./soak";
 import assert from "node:assert/strict";
 import { run, sleep, type AppHandle } from "@spilne/perfect-core";
 import { GroupId, TopicName, kafkaConfig } from "@spilne/perfect-kafka";
@@ -30,14 +31,22 @@ for (const protocol of ["consumer", "classic"] as const) {
         .publishBatch(Array.from({ length: n }, (_, i) => ({ key: String(i), value: start + i })))
         .orDie(),
     );
-  const seen = new Set<number>();
+  const rounds = soakRounds();
+  const seen = new RecordHistory(5080 + rounds * 1000);
+  const memory = retainedHeap(protocol, 24);
   const delivered = new Set<number>();
   let repeatedByFirstWorker = 0;
   const participants = new Set<number>();
-  const workers: AppHandle<void>[] = [];
+  const workers = new Set<AppHandle<void>>();
+  let nextId = 0;
+  const stop = async (worker: AppHandle<void>) => {
+    const exit = await worker.stop();
+    workers.delete(worker);
+    assert.ok(exit._tag === "Success", JSON.stringify(exit));
+  };
   const stats = new SoakStats();
   const start = () => {
-    const workerId = workers.length;
+    const workerId = nextId++;
     const job = orders
       .worker({ commitIntervalMs: 150 })
       .parallel(2)
@@ -54,11 +63,13 @@ for (const protocol of ["consumer", "classic"] as const) {
             if (delivered.has(value)) repeatedByFirstWorker++;
             delivered.add(value);
           }
-          participants.add(workerId);
+          if (workerId < 2) participants.add(workerId);
           stats.record(seen, value);
         }),
       );
-    workers.push(job.start());
+    const handle = job.start();
+    workers.add(handle);
+    return handle;
   };
   try {
     await publish(0, 40);
@@ -71,44 +82,36 @@ for (const protocol of ["consumer", "classic"] as const) {
         .orDie(),
       { signal: AbortSignal.timeout(30000) },
     );
-    start();
+    let current = start();
     await publish(40, 5000);
     await eventually(() => assert.ok(seen.size >= 10));
-    start();
+    const second = start();
     await eventually(() => assert.equal(seen.size, 5000), { timeoutMs: 60000 });
     assert.ok(stats.report().rebalances > 0);
     assert.ok(BigInt(stats.report().maxLag) > 0n);
     assert.ok(stats.report().commits > 0);
     assert.equal(participants.size, 2);
-    await workers[1]!.stop();
+    await stop(second);
     await publish(5040, 40);
     await eventually(() => assert.equal(seen.size, 5040), { timeoutMs: 45000 });
-    assert.deepEqual(
-      [...seen].sort((a, b) => a - b),
-      Array.from({ length: 5040 }, (_, n) => n + 40),
-    );
+    for (let id = 40; id < 5080; id++) assert.ok(seen.has(id));
     if (protocol === "classic")
       assert.equal(repeatedByFirstWorker, 0, "First worker repeated its own backlog");
-    const rounds = soakRounds();
 
-    let current = workers[0]!;
     for (let round = 0; round < rounds; round++) {
       const before = seen.size;
       await publish(40 + before, 1000);
       await eventually(() => assert.ok(seen.size > before));
-      start();
-      assert.equal((await current.stop())._tag, "Success");
-      current = workers.at(-1)!;
+      const next = start();
+      await stop(current);
+      current = next;
       await eventually(() => assert.equal(seen.size, before + 1000), { timeoutMs: 45000 });
       for (let n = 40 + before; n < 1040 + before; n++)
         assert.ok(seen.has(n), "Missing record " + n);
+      if (round === 2 || round % 25 === 24 || round === rounds - 1) memory();
       console.log(protocol, "roll", round, seen.size, stats.report());
     }
-    await current.stop();
-    for (const worker of workers) {
-      const exit = await worker.exit;
-      assert.ok(exit._tag === "Success", JSON.stringify(exit));
-    }
+    await stop(current);
     assert.ok(stats.report().assigned);
     const offsets = await orders.getCommittedOffsets({ group });
     assert.equal(Number(offsets[0]) + Number(offsets[1]), 5080 + rounds * 1000);
@@ -124,7 +127,7 @@ for (const protocol of ["consumer", "classic"] as const) {
     }
     console.log(protocol, "handoff", seen.size, offsets, stats.report());
   } finally {
-    await Promise.all(workers.map((worker) => worker.stop()));
+    await Promise.all([...workers].map((worker) => worker.stop()));
     await orders.disconnect();
   }
 }

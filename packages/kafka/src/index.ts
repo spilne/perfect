@@ -51,3 +51,4 @@ export type {
   KafkaTopicOffsets,
   KafkaPartitionOffset,
 } from "./kafka-types.js";
+export { diagnoseKafka, type KafkaFinding } from "./diagnostics.js";

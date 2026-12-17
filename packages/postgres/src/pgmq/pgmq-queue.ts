@@ -10,7 +10,7 @@
 import {
   sleep,
   suspend,
-  fromPromise,
+  tryPromise,
   succeed,
   type Eff,
   type Throws,
@@ -288,7 +288,7 @@ export class PgmqQueue<T>
     value: T,
     params?: { delay?: number; headers?: Record<string, string>; group?: string },
   ): Eff<void, Throws<PgmqQueueError>> {
-    return fromPromise(
+    return tryPromise(
       async () => {
         const headers =
           params?.group === undefined
@@ -310,7 +310,7 @@ export class PgmqQueue<T>
     value: T,
   ): Eff<void, Tx<K, PgTx> | Throws<PgmqQueueError>> {
     return transactor.withHandle(({ db }) =>
-      fromPromise(
+      tryPromise(
         async () => {
           await pgmq.send(db, this.queue, { data: this.codec.encode(value) });
         },
@@ -352,7 +352,7 @@ export class PgmqQueue<T>
         const res = this.decodeAndValidate(record.message);
         if (res.ok) return succeed(res.value);
         // pop() already removed the message — no delete needed.
-        return fromPromise(
+        return tryPromise(
           () =>
             this.handleSchemaError({
               msgId: record.msgId,
@@ -371,7 +371,6 @@ export class PgmqQueue<T>
   // ---------------------------------------------------------------------------
 
   worker(options: PgmqWorkerOptions = {}) {
-    const concurrency = options.concurrency ?? 1;
     const vt = options.visibilityTimeoutSeconds ?? this.defaultVt;
     const pollIntervalMs = options.pollIntervalMs ?? this.defaultPollIntervalMs;
     workerInteger("visibilityTimeoutSeconds", vt, { max: 2147483647 });
@@ -403,7 +402,7 @@ export class PgmqQueue<T>
           oldestAgeMs: oldestMsgAgeSec === null ? null : oldestMsgAgeSec * 1000,
         };
       },
-      concurrency,
+      concurrency: options.concurrency,
       source: (slots) =>
         this.subscribeAck({
           readMode: { _tag: this.fifo ? "grouped-head" : "standard", vt, qty: slots },
@@ -447,18 +446,18 @@ export class PgmqQueue<T>
       value,
       transactionDomain: this.transactionDomain,
       ack: () =>
-        fromPromise(
+        tryPromise(
           () => ack(db, record.msgId),
           (cause) => toPgmqQueueError("pgmq.ack", cause),
         ),
       ackInTransaction: (transaction) => ack(transaction, record.msgId),
       nack: () =>
-        fromPromise(
+        tryPromise(
           () => setVisibility(record.msgId, 1),
           (cause) => toPgmqQueueError("pgmq.nack", cause),
         ),
       extendVisibility: (vtSeconds) =>
-        fromPromise(
+        tryPromise(
           () => setVisibility(record.msgId, vtSeconds),
           (cause) => toPgmqQueueError("pgmq.extendVisibility", cause),
         ),
@@ -481,7 +480,7 @@ export class PgmqQueue<T>
         // it ourselves for skip/dlq so it doesn't retry after vt expires.
         // For "throw", leave the lock to expire naturally (the error
         // surfaces again on retry, which is the point).
-        return fromPromise(
+        return tryPromise(
           () =>
             this.handleSchemaError({
               msgId: record.msgId,

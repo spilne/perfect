@@ -9,7 +9,6 @@ import {
   timeoutOption,
   onExit,
   race,
-  raceFirst,
   raceEither,
   scoped,
   use,
@@ -18,7 +17,7 @@ import {
   type RetryConfig,
 } from "../constructors.js";
 import { provide, type ServiceTag, type ProvidedService } from "../service.js";
-import { type RetryPolicy } from "../retry-policy.js";
+import { type Retry } from "../retry-policy.js";
 import { type Schedule, repeat, retryWith } from "../schedule.js";
 import {
   retryAllBy,
@@ -50,8 +49,6 @@ declare module "../eff.js" {
     ): Eff<A, S | Throws<E>>;
     timeoutOption<A, S>(this: Eff<A, S>, ms: DurationInput): Eff<A | undefined, S>;
     race<A, S1, B, S2>(this: Eff<A, S1>, that: Eff<B, S2>): Eff<A | B, S1 | S2>;
-    /** @deprecated Same as `.race`. */
-    raceFirst<A, S1, B, S2>(this: Eff<A, S1>, that: Eff<B, S2>): Eff<A | B, S1 | S2>;
     raceEither<A, S1, B, S2>(
       this: Eff<A, S1>,
       that: Eff<B, S2>,
@@ -74,7 +71,7 @@ declare module "../eff.js" {
       impl: NoInfer<T>,
     ): Eff<A, ProvidedService<S, T, Name>>;
     /** Retry typed failures. Retry.exponential("100ms").limit(3) permits four attempts. */
-    retry<A, S>(this: Eff<A, S>, policy: RetryPolicy | RetryConfig<ErrorsOf<S>>): Eff<A, S>;
+    retry<A, S>(this: Eff<A, S>, policy: Retry | RetryConfig<ErrorsOf<S>>): Eff<A, S>;
     retryAllBy<A, S, E = ErrorsOf<S>>(this: Eff<A, S>, options: RetryAllByOptions<A, E>): Eff<A, S>;
     repeat<A, S>(this: Eff<A, S>, schedule: Schedule<A>): Eff<A, S>;
     /** See the standalone `retryWith`: also retries defects; `while` filters. */
@@ -160,10 +157,6 @@ Suspend.prototype.race = function (that) {
   return race([this, that]);
 };
 
-Suspend.prototype.raceFirst = function (that) {
-  return raceFirst([this, that]);
-};
-
 Suspend.prototype.raceEither = function (that) {
   return raceEither(this, that);
 };
@@ -190,7 +183,7 @@ Suspend.prototype.provide = function (tag, impl) {
 
 Suspend.prototype.retry = function <A, S>(
   this: Eff<A, S>,
-  policy: RetryPolicy | RetryConfig<ErrorsOf<S>>,
+  policy: Retry | RetryConfig<ErrorsOf<S>>,
 ) {
   // retry() takes either shape at runtime; only its overloads split them.
   return retry(this, policy as RetryConfig<ErrorsOf<S>>);

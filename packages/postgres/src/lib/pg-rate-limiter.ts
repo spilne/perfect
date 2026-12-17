@@ -11,7 +11,7 @@
 // once at construction. Create one PgRateLimiter per resource key instead.
 // ---------------------------------------------------------------------------
 
-import { fail, fromPromise, sleep, succeed, sync } from "@spilne/perfect-core";
+import { fail, tryPromise, sleep, succeed, sync } from "@spilne/perfect-core";
 import type { Eff, Throws, RateLimitExceeded, RateLimiter } from "@spilne/perfect-core";
 import { sql } from "drizzle-orm";
 import { type DrizzleDb, execRaw } from "./drizzle-db.js";
@@ -159,7 +159,7 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
   // ---------------------------------------------------------------------------
 
   get acquire(): Eff<void, Throws<PostgresError> | Throws<RateLimitExceeded>> {
-    return fromPromise(
+    return tryPromise(
       () => this._tryAcquireOnce(),
       (e) => toPostgresError("rateLimiter.acquire", e),
     ).flatMap((waitMs) =>
@@ -170,7 +170,7 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
   }
 
   get tryAcquire(): Eff<boolean, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this._tryAcquireOnce(),
       (e) => toPostgresError("rateLimiter.tryAcquire", e),
     ).map((waitMs) => waitMs === 0);
@@ -178,7 +178,7 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
 
   get acquireWaiting(): Eff<void, Throws<PostgresError>> {
     const loop = (): Eff<void, Throws<PostgresError>> =>
-      fromPromise(
+      tryPromise(
         () => this._tryAcquireOnce(),
         (e) => toPostgresError("rateLimiter.acquireWaiting", e),
       ).flatMap((waitMs) =>
@@ -196,21 +196,21 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
   }
 
   get remaining(): Eff<number, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this._activeStats(),
       (e) => toPostgresError("rateLimiter.remaining", e),
     ).map((s) => Math.max(0, this.limit - s.count));
   }
 
   get resetAt(): Eff<number, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this._activeStats(),
       (e) => toPostgresError("rateLimiter.resetAt", e),
     ).map((s) => (s.count === 0 || s.oldest === null ? Date.now() : s.oldest + this.windowMs));
   }
 
   get nextSlotIn(): Eff<number, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this._activeStats(),
       (e) => toPostgresError("rateLimiter.nextSlotIn", e),
     ).map((s) => {

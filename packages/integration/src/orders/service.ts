@@ -1,5 +1,5 @@
 import { metrics, trace } from "@opentelemetry/api";
-import { fromPromise, Retry, type AppDiagnostics } from "@spilne/perfect-core";
+import { tryPromise, Retry, type AppDiagnostics } from "@spilne/perfect-core";
 import type { SchemaParser } from "@spilne/perfect-core/stream";
 import { kafkaConfig, type KafkaClient } from "@spilne/perfect-kafka";
 import {
@@ -104,7 +104,7 @@ export function ordersService(options: {
   const save = (order: Order) =>
     pg.transact(function* () {
       const write = pg.withHandle(({ db: tx }) =>
-        fromPromise(
+        tryPromise(
           () =>
             tx.execute(sql`INSERT INTO orders(order_id,event_id,amount_cents)
         VALUES(${order.orderId},${order.eventId},${order.amountCents})`),

@@ -10,7 +10,9 @@ export interface KafkajsAdapterConfig extends Omit<KafkaConfig, "brokers"> {
 export function createKafkajsClient(
   config: string | readonly string[] | KafkajsAdapterConfig,
 ): KafkaClient {
-  const kafka = new Kafka(normalizeConfig(config));
+  const settings = normalizeConfig(config);
+  const kafka = new Kafka(settings);
+  let nextBroker = 0;
 
   return {
     producer(): KafkaProducer {
@@ -25,7 +27,19 @@ export function createKafkajsClient(
     },
 
     consumer(config): KafkaConsumer {
-      const consumer = kafka.consumer({
+      // KafkaJS resets its bootstrap index for each new consumer. Rotate the
+      // first address across subscriptions even when a proxy accepts then resets.
+      const { brokers } = settings;
+      const start = nextBroker;
+      nextBroker = start + 1 < brokers.length ? start + 1 : 0;
+      const client =
+        start === 0
+          ? kafka
+          : new Kafka({
+              ...settings,
+              brokers: brokers.slice(start).concat(brokers.slice(0, start)),
+            });
+      const consumer = client.consumer({
         groupId: config.groupId,
         // A delayed KafkaJS restart can rejoin after the worker has replaced
         // the consumer and keep a partition assigned to an abandoned reader.
@@ -34,7 +48,7 @@ export function createKafkajsClient(
           : {}),
         sessionTimeout: config.sessionTimeout,
         heartbeatInterval: config.heartbeatInterval,
-        rebalanceTimeout: config.rebalanceTimeout ?? config.maxPollInterval,
+        rebalanceTimeout: config.rebalanceTimeout,
       });
       const tracker = new AssignmentTracker();
       // KafkaJS can resolve run() while retrying startup. Seeking requires a joined group.

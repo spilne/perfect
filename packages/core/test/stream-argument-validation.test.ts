@@ -188,7 +188,6 @@ describe.each([
   },
   { operator: "timeout", name: "ms", build: (ms: number) => Stream.of(1).timeout(ms) },
   { operator: "deadline", name: "ms", build: (ms: number) => Stream.of(1).deadline(ms) },
-  { operator: "deadline", name: "ms", build: (ms: number) => Stream.of(1).timeoutTotal(ms) },
   {
     operator: "interruptAfter",
     name: "ms",

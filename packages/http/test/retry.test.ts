@@ -1,7 +1,7 @@
 // withRetryAll + RetryAttempt tests.
 
 import { describe, test, expect } from "bun:test";
-import { RetryPolicy, type Eff, type Throws, succeed, fail, sync, run } from "@spilne/perfect-core";
+import { Retry, type Eff, type Throws, succeed, fail, sync, run } from "@spilne/perfect-core";
 import {
   type HttpClientError,
   type HttpRequestOptions,
@@ -12,7 +12,6 @@ import {
   withRetryAll,
   withRetryAllBy,
   retryHttp,
-  Retry,
   RetryAttempt,
   RetryDecision,
   httpRequestText,
@@ -69,7 +68,7 @@ describe("withRetryAll — full outcome ADT", () => {
         withRetryAll(httpRequestText({ url: "/x", transport: t }), {
           baseDelayMs: 1,
           shouldRetry: (r) => {
-            if (RetryAttempt.isHttpError(r)) {
+            if (RetryAttempt.isError(r)) {
               return HTTP_RETRYABLE(r.error);
             }
             return true;
@@ -97,7 +96,7 @@ describe("withRetryAll — full outcome ADT", () => {
     await expect(
       runUnchecked(
         withRetryAll(httpRequestText({ url: "/x", transport: t }), {
-          policy: RetryPolicy.recurs(0),
+          policy: Retry.recurs(0),
         }),
       ),
     ).rejects.toMatchObject({ _tag: "HttpStatusError", status: 503 });
@@ -153,12 +152,12 @@ describe("withRetryAll — full outcome ADT", () => {
 
   test("RetryAttempt type guards", () => {
     const s = RetryAttempt.success(42);
-    const h = RetryAttempt.httpError(
+    const h = RetryAttempt.error(
       new HttpStatusError({ url: "/x", status: 503, body: "", message: "" }),
     );
     const e = RetryAttempt.thrown(new Error("x"));
     expect(RetryAttempt.isSuccess(s)).toBe(true);
-    expect(RetryAttempt.isHttpError(h)).toBe(true);
+    expect(RetryAttempt.isError(h)).toBe(true);
     expect(RetryAttempt.isThrown(e)).toBe(true);
     expect(RetryAttempt.isSuccess(h)).toBe(false);
   });
@@ -171,8 +170,8 @@ describe("withRetryAll — full outcome ADT", () => {
     await expect(
       runUnchecked(
         withRetryAll(httpRequestText({ url: "/x", transport: t }), {
-          policy: RetryPolicy.recurs(1),
-          shouldRetry: (r) => RetryAttempt.isHttpError(r) && HTTP_RETRYABLE(r.error),
+          policy: Retry.recurs(1),
+          shouldRetry: (r) => RetryAttempt.isError(r) && HTTP_RETRYABLE(r.error),
         }),
       ),
     ).rejects.toMatchObject({ _tag: "HttpStatusError", status: 503 });
@@ -183,15 +182,6 @@ describe("withRetryAll — full outcome ADT", () => {
     const t = new ScriptedTransport([new Response("", { status: 503 }), new Response("ok")]);
     const result = await run(
       retryHttp(httpRequestText({ url: "/x", transport: t }), { baseDelayMs: 1 }).orDie(),
-    );
-    expect(result).toBe("ok");
-    expect(t.calls).toBe(2);
-  });
-
-  test("Retry.http namespace helper uses HTTP retry defaults", async () => {
-    const t = new ScriptedTransport([new Response("", { status: 503 }), new Response("ok")]);
-    const result = await run(
-      Retry.http(httpRequestText({ url: "/x", transport: t }), { baseDelayMs: 1 }).orDie(),
     );
     expect(result).toBe("ok");
     expect(t.calls).toBe(2);
@@ -231,9 +221,8 @@ describe("withRetryAllBy — handler style", () => {
       runUnchecked(
         withRetryAllBy(httpRequestText({ url: "/x", transport: t }), {
           baseDelayMs: 1,
-          policy: RetryPolicy.recurs(0),
-          handle: (r) =>
-            RetryAttempt.isHttpError(r) ? RetryDecision.retry() : RetryDecision.stop(),
+          policy: Retry.recurs(0),
+          handle: (r) => (RetryAttempt.isError(r) ? RetryDecision.retry() : RetryDecision.stop()),
         }),
       ),
     ).rejects.toMatchObject({ _tag: "HttpStatusError", status: 503 });

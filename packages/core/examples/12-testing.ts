@@ -15,7 +15,7 @@ import {
   TestConsole,
   TestRuntime,
   Log,
-  RetryPolicy,
+  Retry,
   fail,
   sync,
   type Eff,
@@ -88,9 +88,7 @@ let attempts = 0;
 const callApi: Eff<string, Throws<string>> = sync(() => ++attempts).flatMap((n) =>
   n < 3 ? Log.warn(`attempt ${n} failed`).flatMap(() => fail("unavailable")) : sync(() => "ok"),
 );
-const answer = await t.runAdvancing(
-  callApi.retry(RetryPolicy.exponential({ initial: 1_000 }).withMaxRetries(5)).orDie(),
-);
+const answer = await t.runAdvancing(callApi.retry(Retry.exponential(1_000).limit(5)).orDie());
 assertEq(answer, "ok");
 assertEq(t.clock.now(), 3_000); // waited 1 s, then 2 s, in test time
 assertEq(

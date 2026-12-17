@@ -9,7 +9,7 @@ const imports: Record<string, string[]> = {
     ...fixtures.matchAll(/^export (?:declare )?(?:function|interface|type|const) (\w+)/gm),
   ].map((m) => m[1]!),
   "@spilne/perfect-core":
-    "eff succeed sync Throws Eff Layer acquireRelease acquireDisposable scoped runDisposable tryPromise RetryPolicy provide Random TestRandom Gen forAll DurationInput Duration sleep resolveMs".split(
+    "eff succeed sync Throws Eff Layer acquireRelease acquireDisposable scoped runDisposable tryPromise Retry provide Random TestRandom Gen forAll DurationInput Duration sleep resolveMs".split(
       " ",
     ),
   "@spilne/perfect-core/stream": ["Stream", "Pipes", "Sinks"],

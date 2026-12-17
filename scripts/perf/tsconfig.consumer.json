@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "module": "nodenext"
+  },
+  "files": ["../smoke-kafka-types.mts"]
+}

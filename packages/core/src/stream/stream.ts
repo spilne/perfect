@@ -33,7 +33,7 @@ import {
   race,
   timeoutOption,
   timeoutFail,
-  fromPromise,
+  tryPromise,
   ensuring,
   onExit,
   awaitFiber,
@@ -45,7 +45,7 @@ import {
   type RetryConfig,
 } from "../constructors.js";
 import { TaggedError } from "../tagged-error.js";
-import type { RetryPolicy } from "../retry-policy.js";
+import type { Retry } from "../retry-policy.js";
 import { type Queue, Queue as QueueNS, QueueClosed } from "../queue.js";
 import { type Deferred, Deferred as DeferredNS } from "../deferred.js";
 import { InProcessSemaphore, Semaphore } from "../semaphore.js";
@@ -123,10 +123,7 @@ const MAX_SOURCE_BATCH = 4096;
 
 // `retry` takes a policy or a config through separate overloads; the stream
 // operators accept either and pass it on as is.
-type RetryWith = <A, S>(
-  eff: Eff<A, S>,
-  policy: RetryPolicy | RetryConfig<ErrorsOf<S>>,
-) => Eff<A, S>;
+type RetryWith = <A, S>(eff: Eff<A, S>, policy: Retry | RetryConfig<ErrorsOf<S>>) => Eff<A, S>;
 
 // Waits until interrupted.
 const NEVER: Eff<never, never> = async<never>(() => {}) as Eff<never, never>;
@@ -337,7 +334,7 @@ export class Stream<A, S = never> {
       suspend(() => {
         if (completed || iterator?.return === undefined) return succeed(undefined);
         completed = true;
-        return fromPromise(() => Promise.resolve().then(() => iterator!.return!()), onError).map(
+        return tryPromise(() => Promise.resolve().then(() => iterator!.return!()), onError).map(
           () => undefined,
         );
       }),
@@ -481,7 +478,7 @@ export class Stream<A, S = never> {
    * nothing left to replay. The factory re-creates a fresh stream (lazily,
    * via {@link Stream.suspend}) for each repetition.
    */
-  static repeatWith<A, S>(factory: () => Stream<A, S>, n: number): Stream<A, S> {
+  static repeatN<A, S>(factory: () => Stream<A, S>, n: number): Stream<A, S> {
     const count = Math.floor(n);
     if (count <= 0) return Stream.empty<A>();
     const go = (remaining: number): Stream<A, S> =>
@@ -489,12 +486,6 @@ export class Stream<A, S = never> {
         ? Stream.suspend(factory)
         : Stream.suspend(factory).concat(Stream.suspend(() => go(remaining - 1)));
     return go(count);
-  }
-
-  /** Alias for {@link Stream.repeatWith}. The factory is required so every
-   *  repetition reacquires single-shot sources safely. */
-  static repeatN<A, S>(factory: () => Stream<A, S>, n: number): Stream<A, S> {
-    return Stream.repeatWith(factory, n);
   }
 
   /** Repeatedly build and drain a fresh whole stream until downstream stops. */
@@ -524,10 +515,7 @@ export class Stream<A, S = never> {
    * failed attempt is finalized before the next source is acquired, and an
    * active attempt is finalized when downstream stops early.
    */
-  static retryFrom<A, S>(
-    factory: () => Stream<A, S>,
-    policy: RetryPolicy | RetryConfig,
-  ): Stream<A, S> {
+  static retryFrom<A, S>(factory: () => Stream<A, S>, policy: Retry | RetryConfig): Stream<A, S> {
     return perRun(() => {
       let activeFinalizer: Eff<void, unknown> | null = null;
 
@@ -1384,12 +1372,6 @@ export class Stream<A, S = never> {
         return true;
       });
     });
-  }
-
-  /** Alias of {@link dedupe} with a required key function — keeps the first
-   *  occurrence of each key. */
-  distinctBy(keyFn: (a: A) => unknown): Stream<A, S> {
-    return this.dedupe(keyFn);
   }
 
   // ── Batching ─────────────────────────────────────────────────────
@@ -2601,12 +2583,6 @@ export class Stream<A, S = never> {
     ) as Stream<A, S | Throws<StreamDeadlineError>>;
   }
 
-  /** Alias emphasizing that this is a total-stream timeout. */
-  timeoutTotal(input: DurationInput): Stream<A, S | Throws<StreamDeadlineError>> {
-    const ms = resolveMs(input);
-    return this.deadline(ms);
-  }
-
   /**
    * End the stream gracefully (Done, not a failure) when the AbortSignal
    * aborts — even while a pull is blocked mid-wait. Each pull races the
@@ -2936,7 +2912,7 @@ export class Stream<A, S = never> {
    * Use {@link Stream.retryFrom} when failure must reacquire and restart the
    * whole source rather than retrying only its current pull.
    */
-  retry(policy: RetryPolicy | RetryConfig): Stream<A, S> {
+  retry(policy: Retry | RetryConfig): Stream<A, S> {
     const wrap = (s: Stream<A, S>): Stream<A, S> =>
       new Stream(
         withPullAttempts((attempt) => (effRetry as RetryWith)(attempt(s.step), policy)).map(

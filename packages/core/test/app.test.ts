@@ -284,3 +284,26 @@ test("adaptive retries publish exhausted records before acknowledgement", async 
   expect(result).toMatchObject({ _tag: "Failure", cause: { error: "offline" } });
   expect(retry.pending).toEqual([3]);
 });
+
+test("record streams and workers share pending messages, attempts and faults", async () => {
+  const queue = new TestQueue(["a", "b"]).failOnce("ack", 0);
+  const first = queue
+    .records()
+    .take(1)
+    .evalMap((delivery) => delivery.ack().map(() => delivery.metadata.attempt))
+    .toArray();
+  expect((await first.runExit())._tag).toBe("Failure");
+  expect(queue.pending).toEqual(["a", "b"]);
+  expect(await first.orDie().run()).toEqual([2]);
+  expect(queue.pending).toEqual(["b"]);
+  await queue
+    .worker()
+    .handle((value, metadata) =>
+      sync(() => {
+        expect([value, metadata.attempt]).toEqual(["b", 1]);
+      }),
+    )
+    .orDie()
+    .run();
+  expect(await first.orDie().run()).toEqual([]);
+});

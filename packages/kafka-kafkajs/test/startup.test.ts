@@ -114,3 +114,28 @@ test("worker-managed recovery prevents a second restart by the driver", async ()
   expect(await managed.restart?.(new Error("lost broker"))).toBe(false);
   await managed.consumer.disconnect();
 });
+
+test("new consumers rotate bootstrap addresses without mutating caller configuration", async () => {
+  const brokers = ["one:9092", "two:9092"];
+  const connections: string[] = [];
+  const client = createKafkajsClient({
+    brokers,
+    logLevel: logLevel.NOTHING,
+    retry: { retries: 0 },
+    socketFactory: ({ host }) => {
+      connections.push(host);
+      throw new Error("broken bootstrap");
+    },
+  });
+  for (const expected of ["one", "two", "one"]) {
+    const consumer = client.consumer({ groupId: GroupId("orders") });
+    connections.length = 0;
+    try {
+      await expect(consumer.connect()).rejects.toThrow();
+      expect(connections[0]).toBe(expected);
+    } finally {
+      await consumer.disconnect();
+    }
+  }
+  expect(brokers).toEqual(["one:9092", "two:9092"]);
+});

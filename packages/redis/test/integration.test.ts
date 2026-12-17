@@ -1,6 +1,6 @@
 import { closeIdleConnections } from "../src/internal";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { fail, fromPromise, run, succeed } from "@spilne/perfect-core";
+import { fail, tryPromise, run, succeed } from "@spilne/perfect-core";
 import {
   ConsumerGroup,
   CheckpointName,
@@ -117,7 +117,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
         },
       })
       .handle((job) =>
-        fromPromise(async () => {
+        tryPromise(async () => {
           await observed.promise;
           return job.toUpperCase();
         }, String).flatMap(() => fail("pause")),
@@ -156,7 +156,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     let maximum = 0;
     const work = () =>
       semaphore.withPermit(
-        fromPromise(async () => {
+        tryPromise(async () => {
           active++;
           maximum = Math.max(maximum, active);
           await Bun.sleep(30);
@@ -450,7 +450,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     const second = RedisSingleflight.make({ redis, prefix: "sf:", timeoutMs: 1_000 });
     let calls = 0;
     const work = () =>
-      fromPromise(
+      tryPromise(
         async () => {
           calls++;
           await Bun.sleep(75);
@@ -509,7 +509,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     });
     const probe = runUnchecked(
       first.protect(
-        fromPromise(
+        tryPromise(
           async () => {
             probeStarted();
             await release;

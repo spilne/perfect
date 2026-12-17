@@ -2,7 +2,7 @@
 // fluent API (.retry, .catch, .catchTag, .timeout, etc).
 
 import { describe, test, expect } from "bun:test";
-import { type Eff, type Throws, succeed, fail, sync, run, RetryPolicy } from "@spilne/perfect-core";
+import { type Eff, type Throws, succeed, fail, sync, run, Retry } from "@spilne/perfect-core";
 import {
   type HttpTransport,
   type HttpRequestOptions,
@@ -45,7 +45,7 @@ describe(".retry with HTTP_RETRYABLE", () => {
     ]);
     const result = await run(
       httpRequestText({ url: "/x", transport: t })
-        .retry(RetryPolicy.recurs(5).whenError((e: HttpClientError) => HTTP_RETRYABLE(e)))
+        .retry(Retry.recurs(5).whenError((e: HttpClientError) => HTTP_RETRYABLE(e)))
         .orDie(),
     );
     expect(result).toBe("ok");
@@ -57,7 +57,7 @@ describe(".retry with HTTP_RETRYABLE", () => {
     await expect(
       runUnchecked(
         httpRequestText({ url: "/x", transport: t }).retry(
-          RetryPolicy.recurs(5).whenError((e: HttpClientError) => HTTP_RETRYABLE(e)),
+          Retry.recurs(5).whenError((e: HttpClientError) => HTTP_RETRYABLE(e)),
         ),
       ),
     ).rejects.toMatchObject({ _tag: "HttpStatusError", status: 404 });

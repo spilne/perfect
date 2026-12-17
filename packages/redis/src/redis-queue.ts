@@ -145,18 +145,10 @@ export class RedisQueue<A> implements Queue<A, Throws<RedisError>> {
     );
   }
 
-  get isShutdown(): Eff<boolean, Throws<RedisError>> {
-    return this.isClosed;
-  }
-
   close(): Eff<void, Throws<RedisError>> {
     return redisEff("queue.close", async () => {
       await this.redis.hset(this.metaKey, "closed", "1");
     });
-  }
-
-  shutdown(): Eff<void, Throws<RedisError>> {
-    return this.close();
   }
 
   get awaitClose(): Eff<void, Throws<RedisError>> {
@@ -165,9 +157,5 @@ export class RedisQueue<A> implements Queue<A, Throws<RedisError>> {
         closed ? succeed(undefined) : sleep(this.pollIntervalMs).flatMap(() => loop()),
       );
     return loop();
-  }
-
-  get awaitShutdown(): Eff<void, Throws<RedisError>> {
-    return this.awaitClose;
   }
 }

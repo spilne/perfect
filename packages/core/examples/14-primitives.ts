@@ -148,70 +148,28 @@ assertEq(arrived.sort(), [1, 2, 3]);
 // <<< example
 
 // >>> example: pubsub
-// Broadcast channel — every subscriber gets every message.
-const seen: number[][] = [[], [], []];
-await eff(function* () {
-  const pubsub = yield* PubSub.unbounded<number>();
-  const subA = yield* pubsub.subscribe;
-  const subB = yield* pubsub.subscribe;
-  const subC = yield* pubsub.subscribe;
-  const fA = yield* fork(
-    subA.take(3).forEach((n) =>
-      sync(() => {
-        seen[0]!.push(n);
-      }),
-    ),
-  );
-  const fB = yield* fork(
-    subB.take(3).forEach((n) =>
-      sync(() => {
-        seen[1]!.push(n);
-      }),
-    ),
-  );
-  const fC = yield* fork(
-    subC.take(3).forEach((n) =>
-      sync(() => {
-        seen[2]!.push(n);
-      }),
-    ),
-  );
-  yield* sleep(5); // let subscribers register
-  yield* pubsub.publish(1);
-  yield* pubsub.publish(2);
-  yield* pubsub.publish(3);
-  yield* join(fA);
-  yield* join(fB);
-  yield* join(fC);
-})
-  .orDie()
-  .run();
-assertEq(seen[0], [1, 2, 3]);
-assertEq(seen[1], [1, 2, 3]);
-assertEq(seen[2], [1, 2, 3]);
+const [audit, latest] = await eff(function* () {
+  const events = yield* PubSub.bounded<string>(2);
+  const history = yield* events.subscribe;
+  const dashboard = yield* events.subscribe;
+
+  yield* events.publish("created");
+  yield* events.publish("paid");
+  yield* events.shutdown();
+  return yield* all([history.toArray(), dashboard.last()]);
+}).run();
+assertEq(audit, ["created", "paid"]);
+assertEq(latest, "paid");
 // <<< example
 
 // >>> example: subscription-ref
-// Ref<A> + change Stream — reactive cell. `changes` emits current value
-// first, then every subsequent set/update.
-const observed: string[] = [];
-await eff(function* () {
+const observed = await eff(function* () {
   const config = yield* SubscriptionRef.make("v1");
-  const stream = yield* config.changes;
-  const reader = yield* fork(
-    stream.take(3).forEach((v) =>
-      sync(() => {
-        observed.push(v);
-      }),
-    ),
-  );
-  yield* sleep(5);
+  const changes = yield* config.changes;
   yield* config.set("v2");
   yield* config.update((v) => `${v}-patched`);
-  yield* join(reader);
-})
-  .orDie()
-  .run();
+  return yield* changes.take(3).toArray();
+}).run();
 assertEq(observed, ["v1", "v2", "v2-patched"]);
 // <<< example
 

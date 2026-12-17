@@ -107,7 +107,7 @@ function make<State, Message, S>(
               succeed(undefined),
             ),
           )
-          .flatMap(() => mailbox.shutdown());
+          .flatMap(() => mailbox.close());
       });
 
     const handle = (letter: Letter<Message, E>): Eff<void, Exclude<S, Throws<unknown>>> =>

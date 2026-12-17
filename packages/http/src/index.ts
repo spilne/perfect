@@ -53,14 +53,7 @@ export { HttpClient as HttpClientService } from "./service.js";
 // withRetryAll = full outcome ADT.
 // For polling use core's `.repeatUntil` / `.repeatUntilWithBackoff` — they
 // subsume the `poll` helper promin has separately.
-export {
-  withRetryAll,
-  withRetryAllBy,
-  retryHttp,
-  Retry,
-  RetryAttempt,
-  RetryDecision,
-} from "./retry.js";
+export { withRetryAll, withRetryAllBy, retryHttp, RetryAttempt, RetryDecision } from "./retry.js";
 export type {
   RetryHttpOptions,
   RetryAllOptions,

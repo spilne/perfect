@@ -20,7 +20,7 @@ const retryReads = Retry.exponential("100ms").limit(3).withMaxDelay("1s");
 
 Pass `retryReads` to `.retry(retryReads)` on an effect or worker. The first
 attempt runs immediately. The next three wait 100, 200 and 400 milliseconds.
-`Retry` is the short name for `RetryPolicy`. Both accept milliseconds, a
+`Retry` accepts milliseconds, a
 `Duration` value or a string with units such as `"250ms"`, `"1.5s"` or `"2m"`.
 Use the same notation for sleep, effect and stream timers, HTTP client
 timeouts and topology windows. Driver settings with explicit units such as
@@ -85,19 +85,19 @@ The config form takes:
 | `jitter` | `false` | make each wait a random 0.5x–1.5x of its delay, so many clients don't retry at the same moment |
 | `timeBudgetMs` | none | give up once this much wall-clock time has passed in total (waiting plus the attempts themselves) |
 
-## Fluent RetryPolicy
+## Fluent retry policies
 
-For anything beyond trivial:
+Use a shared policy when several operations need the same retry budget.
 
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-policy-fluent -->
 
 ```ts
-import { eff, fail, RetryPolicy, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, fail, Retry, type Eff, type Throws } from "@spilne/perfect-core";
 
 // Fluent builder — composable, expressive.
 calls = 0;
-const policy = RetryPolicy.exponential({ initial: 5, factor: 2 })
-  .withMaxRetries(4)
+const policy = Retry.exponential(5)
+  .limit(4)
   .withFullJitter()
   .whenError((e: string) => e !== "fatal");
 
@@ -117,19 +117,19 @@ console.log(calls); // → 3
 
 | API / concept | Behavior |
 |---|---|
-| `RetryPolicy.recurs(n)` | retry up to n times, no delay |
-| `RetryPolicy.spaced(ms)` / `.constant(ms)` | fixed delay between retries |
-| `RetryPolicy.exponential({ initial, factor? })` / `.exponential(initial, factor?)` | exponential backoff (`factor` defaults to 2) |
-| `RetryPolicy.fibonacci(initial)` | fibonacci sequence delays |
-| `RetryPolicy.linear(initial)` | linearly increasing delays |
-| `RetryPolicy.forever` / `.none` | retry without a limit / never retry |
-| `RetryPolicy.fromSchedule(schedule)` | adapt a custom `Schedule` |
+| `Retry.recurs(n)` | retry up to n times, no delay |
+| `Retry.spaced(ms)` | fixed delay between retries |
+| `Retry.exponential({ initial, factor? })` / `.exponential(initial, factor?)` | exponential backoff (`factor` defaults to 2) |
+| `Retry.fibonacci(initial)` | fibonacci sequence delays |
+| `Retry.linear(initial)` | linearly increasing delays |
+| `Retry.forever` / `.none` | retry without a limit / never retry |
+| `Retry.fromSchedule(schedule)` | adapt a custom `Schedule` |
 
 ### Modifiers (chainable)
 
 | API / concept | Behavior |
 |---|---|
-| `.withMaxRetries(n)` | cap retry count |
+| `.limit(n)` | cap retry count |
 | `.withMaxDelay(ms)` | cap per-retry delay |
 | `.withTimeBudget(ms)` | stop once the waits between retries add up to `ms` (time spent in the attempts doesn't count) |
 | `.withWallClockBudget(ms)` | stop once `ms` of real time has passed since the first attempt, counting the attempts too. An attempt already running is not cut short; add `timeout()` for that |
@@ -149,7 +149,7 @@ aren't, so a real bug doesn't loop forever.
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-on-cause-only -->
 
 ```ts
-import { succeed, sync, RetryPolicy } from "@spilne/perfect-core";
+import { succeed, sync, Retry } from "@spilne/perfect-core";
 
 // Don't retry defects (real bugs) or interrupts — only typed failures.
 const probablyABug = sync(() => {
@@ -157,7 +157,7 @@ const probablyABug = sync(() => {
 });
 
 const failed = await probablyABug
-  .retry(RetryPolicy.recurs(3))
+  .retry(Retry.recurs(3))
   .catchAllCause((c) => succeed(`gave up: cause=${c._tag}`))
   .orDie()
   .run();
@@ -211,7 +211,7 @@ console.log(recovered); // → "ok"
 
 ## Schedule (for repetition, not retry)
 
-`Schedule` is the underlying recurrence pattern. `RetryPolicy` is built on
+`Schedule` is the underlying recurrence pattern. `Retry` is built on
 it. You can also use it directly with `repeat(eff, schedule)` — useful for
 periodic jobs:
 
@@ -328,7 +328,7 @@ const ready = repeatUntil(checkJobStatus, {
   won't retry. Use `fail()` or `.retryAllBy(...)`.
 - **No jitter = thundering herd.** Always add `.withFullJitter()` for retries
   against shared infrastructure.
-- **Don't retry forever.** Cap with `.withMaxRetries(n)` or use a finite
+- **Don't retry forever.** Cap with `.limit(n)` or use a finite
   policy like `recurs`.
 
 ## Next

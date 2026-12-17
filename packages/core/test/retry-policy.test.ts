@@ -6,7 +6,7 @@ import {
   sleep,
   provide,
   retry,
-  RetryPolicy,
+  Retry,
   run,
   runExit,
   Clock,
@@ -21,22 +21,22 @@ import { runUnchecked } from "./run-unchecked";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-describe("RetryPolicy — fluent builder", () => {
-  test("recurs + withMaxRetries is the simple case", async () => {
+describe("Retry — fluent builder", () => {
+  test("recurs + limit is the simple case", async () => {
     let attempts = 0;
     const eff = sync(() => ++attempts).flatMap((n: number) =>
       n < 3 ? fail("try-again") : succeed("ok"),
     );
-    const policy = RetryPolicy.recurs(5);
+    const policy = Retry.recurs(5);
     expect(await runUnchecked(retry(eff, policy))).toBe("ok");
     expect(attempts).toBe(3);
   });
 
-  test("exponential + withMaxRetries + withMaxDelay composes via Schedule algebra", async () => {
+  test("exponential + limit + withMaxDelay composes via Schedule algebra", async () => {
     let attempts = 0;
     const eff = sync(() => ++attempts).flatMap(() => fail("nope"));
     const runtime = TestRuntime.make();
-    const policy = RetryPolicy.exponential(10).withMaxRetries(3).withMaxDelay(25);
+    const policy = Retry.exponential(10).limit(3).withMaxDelay(25);
     expect(await runtime.runAdvancing(retry(eff, policy).either())).toEqual({
       _tag: "Left",
       left: "nope",
@@ -46,7 +46,7 @@ describe("RetryPolicy — fluent builder", () => {
   });
 
   test("exponential accepts fluent object options", () => {
-    const schedule = RetryPolicy.exponential({ initial: 10, factor: 3 }).impl.schedule;
+    const schedule = Retry.exponential({ initial: 10, factor: 3 }).impl.schedule;
     const first = schedule.step(undefined, schedule.initial);
     expect(first._tag).toBe("Continue");
     if (first._tag !== "Continue") return;
@@ -59,7 +59,7 @@ describe("RetryPolicy — fluent builder", () => {
   });
 
   test("withEqualJitter keeps delays in the upper half", () => {
-    const schedule = RetryPolicy.spaced(100).withEqualJitter().impl.schedule;
+    const schedule = Retry.spaced(100).withEqualJitter().impl.schedule;
     for (let i = 0; i < 30; i++) {
       const decision = schedule.step(undefined, schedule.initial);
       expect(decision._tag).toBe("Continue");
@@ -112,7 +112,7 @@ describe("RetryPolicy — fluent builder", () => {
     let attempts = 0;
     const eff = sync(() => ++attempts).flatMap(() => fail("always"));
     const runtime = TestRuntime.make();
-    const policy = RetryPolicy.spaced(10).withTimeBudget(35);
+    const policy = Retry.spaced(10).withTimeBudget(35);
     expect(await runtime.runAdvancing(retry(eff, policy).either())).toEqual({
       _tag: "Left",
       left: "always",
@@ -127,7 +127,7 @@ describe("RetryPolicy — fluent builder", () => {
       fail(n === 1 ? "transient" : "fatal"),
     );
 
-    const policy = RetryPolicy.recurs(5).whenError((e: string) => e === "transient");
+    const policy = Retry.recurs(5).whenError((e: string) => e === "transient");
     await expect(runUnchecked(retry(eff, policy))).rejects.toBe("fatal");
     expect(attempts).toBe(2);
   });
@@ -140,7 +140,7 @@ describe("RetryPolicy — fluent builder", () => {
       return "ok";
     });
 
-    const policy = RetryPolicy.recurs(5).whenCause((c) => Cause.hasDie(c));
+    const policy = Retry.recurs(5).whenCause((c) => Cause.hasDie(c));
     expect(await run(retry(eff, policy))).toBe("ok");
     expect(attempts).toBe(3);
   });
@@ -149,7 +149,7 @@ describe("RetryPolicy — fluent builder", () => {
     const details: RetryDetails[] = [];
     const eff = fail("boom");
 
-    const policy = RetryPolicy.recurs(2).onRetry((d) =>
+    const policy = Retry.recurs(2).onRetry((d) =>
       sync(() => {
         details.push(d);
       }),
@@ -169,7 +169,7 @@ describe("RetryPolicy — fluent builder", () => {
     const eff = sync(() => ++attempts).flatMap(() => fail("x"));
 
     // recurs(10) AND recurs(3) → 3 wins
-    const policy = RetryPolicy.recurs(10).and(RetryPolicy.recurs(3));
+    const policy = Retry.recurs(10).and(Retry.recurs(3));
     await expect(runUnchecked(retry(eff, policy))).rejects.toBe("x");
     expect(attempts).toBe(4); // 1 initial + 3 retries
   });
@@ -177,7 +177,7 @@ describe("RetryPolicy — fluent builder", () => {
   test("fromSchedule accepts a raw Schedule", async () => {
     let attempts = 0;
     const eff = sync(() => ++attempts).flatMap(() => fail("x"));
-    const policy = RetryPolicy.fromSchedule(Schedule.recurs(2));
+    const policy = Retry.fromSchedule(Schedule.recurs(2));
     await expect(runUnchecked(retry(eff, policy))).rejects.toBe("x");
     expect(attempts).toBe(3);
   });
@@ -211,7 +211,7 @@ describe("legacy retry config still works", () => {
   });
 });
 
-describe("RetryPolicy.fromConfig — the config dict is sugar, not a second engine", () => {
+describe("Retry.fromConfig — the config dict is sugar, not a second engine", () => {
   test("delay schedule matches the config: first retry waits `delay`, then doubles", async () => {
     const c = new TestClock();
     let attempts = 0;
@@ -263,7 +263,7 @@ describe("RetryPolicy.fromConfig — the config dict is sugar, not a second engi
   });
 });
 
-describe("RetryPolicy.withWallClockBudget", () => {
+describe("Retry.withWallClockBudget", () => {
   test("counts attempt runtime, not just scheduled delay", async () => {
     const c = new TestClock();
     let attempts = 0;
@@ -272,7 +272,7 @@ describe("RetryPolicy.withWallClockBudget", () => {
       .flatMap(() => sleep(40))
       .flatMap(() => fail("nope"));
 
-    const policy = RetryPolicy.spaced(10).withMaxRetries(100).withWallClockBudget(100);
+    const policy = Retry.spaced(10).limit(100).withWallClockBudget(100);
     const done = runExit(provide(retry(eff, policy), Clock, c));
 
     // Drive: attempt runs (40) then sleeps (10) => 50ms per cycle.
@@ -293,7 +293,7 @@ describe("RetryPolicy.withWallClockBudget", () => {
 
   test("the deadline is anchored at run time, not build time", async () => {
     const c = new TestClock();
-    const policy = RetryPolicy.spaced(60).withMaxRetries(100).withWallClockBudget(100);
+    const policy = Retry.spaced(60).limit(100).withWallClockBudget(100);
     let attempts = 0;
     const eff = sync(() => ++attempts).flatMap(() => fail("nope"));
 

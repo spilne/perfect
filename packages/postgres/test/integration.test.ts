@@ -18,7 +18,7 @@ import {
   awaitFiber,
   fail,
   fork,
-  fromPromise,
+  tryPromise,
   interrupt,
   run,
   sleep,
@@ -128,7 +128,7 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
           if (s.inFlight) observed.resolve(s.backlog);
         },
       })
-      .handle(() => fromPromise(() => observed.promise, String).flatMap((n) => fail(n)));
+      .handle(() => tryPromise(() => observed.promise, String).flatMap((n) => fail(n)));
     expect(await app.either().run({ signal: AbortSignal.timeout(3000) })).toMatchObject({
       _tag: "Left",
       left: 2,
@@ -515,7 +515,7 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
 
   const insertItem = (pg: PgTransactorFor<"pg">, table: string, id: string) =>
     pg.withHandle(({ db: tx }) =>
-      fromPromise(
+      tryPromise(
         () => tx.execute(sql.raw(`INSERT INTO ${table} (id) VALUES ('${id}')`)),
         (cause) => cause,
       ).orDie(),
@@ -596,7 +596,7 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
       pg
         .transact(function* () {
           yield* insertItem(pg, "tx_isolation", "a");
-          seenInside = yield* fromPromise(
+          seenInside = yield* tryPromise(
             () => countItems(other, "tx_isolation"),
             (cause) => cause,
           ).orDie();
@@ -716,7 +716,7 @@ describe.skipIf(!dockerAvailable)("integration — pgmq (ghcr.io/pgmq/pg17-pgmq)
         },
       })
       .handle(() =>
-        fromPromise(async () => {
+        tryPromise(async () => {
           started.resolve();
           await new Promise((resolve) => setTimeout(resolve, 5000));
         }, String),
@@ -925,7 +925,7 @@ describe.skipIf(!dockerAvailable)("integration — pgmq (ghcr.io/pgmq/pg17-pgmq)
       pg
         .transact(function* () {
           yield* pg.withHandle(({ db: tx }) =>
-            fromPromise(
+            tryPromise(
               () => tx.execute(sql`INSERT INTO tx_payments (id) VALUES ('p1')`),
               (cause) => cause,
             ).orDie(),
@@ -953,7 +953,7 @@ describe.skipIf(!dockerAvailable)("integration — pgmq (ghcr.io/pgmq/pg17-pgmq)
       pg
         .transact(function* () {
           yield* pg.withHandle(({ db: tx }) =>
-            fromPromise(
+            tryPromise(
               () => tx.execute(sql`INSERT INTO tx_payments_rb (id) VALUES ('p1')`),
               (cause) => cause,
             ).orDie(),

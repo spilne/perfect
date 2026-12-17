@@ -181,14 +181,7 @@ describe("repeatUntilWithBackoff", () => {
   });
 });
 
-// ── Cats aliases ───────────────────────────────────────────────────
-
-describe("Cats-named aliases", () => {
-  test("handleErrorWith == catch", async () => {
-    const eff = fail("x").handleErrorWith((e) => succeed(`caught ${e}`));
-    expect(await run(eff)).toBe("caught x");
-  });
-
+describe("Predicate recovery", () => {
   test("recover catches only matching errors via predicate", async () => {
     const caught = fail("retry" as const).recover(
       (e) => e === "retry",

@@ -30,7 +30,7 @@ All driver failures surface as `Throws<RedisError>` and can be handled with
 
 ### Coordination
 
-Redis implementations include `Ref`, `SubscriptionRef`/`Signal`, `Deferred`,
+Redis implementations include `Ref`, `SubscriptionRef`, `Deferred`,
 weighted `Semaphore`, `Latch`, `Barrier`, `Queue`, `PubSub`, `Singleflight`,
 `RateLimiter`, `Throttle`, `CircuitBreaker`, `CacheStore`, `StateBackend`, and
 partitioned topology state.
@@ -239,7 +239,7 @@ primary key named `id`. Use the same database for the queue and transactor.
 
 ```ts
 import { sql } from "drizzle-orm";
-import { fromPromise } from "@spilne/perfect-core";
+import { tryPromise } from "@spilne/perfect-core";
 import { createPostgresDb, PgTransactor, PostgresError } from "@spilne/perfect-postgres";
 import { PgmqQueue } from "@spilne/perfect-postgres/pgmq";
 
@@ -249,7 +249,7 @@ const events = await PgmqQueue.create<{ orderId: string }>(db, "order_created");
 
 const insertOrder = (orderId: string) =>
   pg.withHandle(({ db: tx }) =>
-    fromPromise(
+    tryPromise(
       () => tx.execute(sql`insert into orders (id) values (${orderId})`),
       (cause) => new PostgresError({ operation: "insertOrder", cause }),
     ),

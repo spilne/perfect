@@ -4,7 +4,7 @@ This standalone Vite project is the source for Perfect's one-click StackBlitz
 starter. It provides editable presets for concurrency, typed failures, per-record recovery, source
 retry, state, cancellation, single-pass observation, and reactive composition
 without requiring a compiler plugin. Edited code runs in a disposable Web Worker
-with a five-second limit. The editor exposes `Stream`, `RetryPolicy`, `delay`,
+with a five-second limit. The editor exposes `Stream`, `Retry`, `delay`,
 `succeed`, and `fail` as globals.
 
 The project intentionally depends on the registry package rather than a relative

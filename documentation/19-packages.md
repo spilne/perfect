@@ -44,7 +44,7 @@ part of this map.
 | Export | Contents |
 | --- | --- |
 | `@spilne/perfect-core/connect` | Backend-neutral messaging, codecs, checkpoints, transactional sinks, and partitioned-state contracts |
-| `@spilne/perfect-core/retry` | `RetryPolicy`, `Schedule`, `retryWith`, and scheduled repetition |
+| `@spilne/perfect-core/retry` | `Retry`, `Schedule`, `retryWith`, and scheduled repetition |
 | `@spilne/perfect-core/stream` | `Stream`, `Chunk`, `Sink`, and `Pipes` |
 | `@spilne/perfect-core/syntax` | Comprehension syntax and fluent syntax installation |
 | `@spilne/perfect-core/syntax/*` | Single syntax modules, e.g. `@spilne/perfect-core/syntax/generator` |

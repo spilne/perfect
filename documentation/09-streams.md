@@ -102,7 +102,7 @@ stream whose effect type contains both errors.
 | `.mapAccumulate(initial, f)` | thread local state and emit one value per input |
 | `.statefulMap(initial, f)` | local-state shorthand for `mapAccumulate` |
 | `.statefulMap({ stateBackend, keyBy, process })` | use a pluggable keyed `StateBackend` |
-| `.changes(compare?)` / `.dedupe(key?)` / `.distinctBy(key)` | suppress repeated or previously seen values |
+| `.changes(compare?)` / `.dedupe(key?)` | suppress repeated or previously seen values |
 | `.grouped(n)` / `.sliding(n, step?)` | fixed batches and sliding windows |
 | `.parEvalMap(n, f)` | bounded parallel evaluation in input order |
 | `.parEvalMapUnordered(n, f)` | bounded parallel evaluation in completion order |
@@ -323,7 +323,7 @@ the pipeline. Observer errors are isolated.
 | `.throttle(ms)` / `.metered(ms)` | pace delivery to at most one value per interval |
 | `.spaced(ms)` | delay every value, including the first |
 | `.timeout(ms)` | fail with typed `StreamTimeoutError` when a producing pull is too slow |
-| `.deadline(ms)` / `.timeoutTotal(ms)` | fail with typed `StreamDeadlineError` when total runtime expires |
+| `.deadline(ms)` | fail with typed `StreamDeadlineError` when total runtime expires |
 | `.interruptAfter(ms)` | end normally after the duration |
 | `.interruptOn(signal)` | end when an `AbortSignal` fires |
 | `.takeUntil(signalStream)` | end when another stream emits; propagate its failure |
@@ -692,7 +692,7 @@ source:
 ```ts
 const robust = Stream.retryFrom(
   () => kafkaTopic.subscribe(),
-  RetryPolicy.exponential({ initial: 100, factor: 2 }).withMaxRetries(5),
+  Retry.exponential(100).limit(5),
 );
 ```
 

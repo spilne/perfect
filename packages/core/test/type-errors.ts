@@ -37,7 +37,7 @@ import {
   runSync,
   all,
   allSettled,
-  type ExitT,
+  type Exit,
   scoped,
   cached,
   RequestResolver,
@@ -58,7 +58,7 @@ import {
   join,
   type Fiber,
   forkDaemon,
-  RetryPolicy,
+  Retry,
   Stream,
   StreamDeadlineError,
   Chunk,
@@ -345,7 +345,7 @@ const Logger = service<Logger>()("Logger");
   );
   const _retried: Stream<number, Throws<NotFound>> = Stream.retryFrom(
     () => numbers,
-    RetryPolicy.recurs(3),
+    Retry.recurs(3),
   );
   const _deadline: Stream<number, Throws<NotFound> | Throws<StreamDeadlineError>> =
     numbers.deadline(100);
@@ -870,15 +870,15 @@ forAll(Gen.bool, 1, () => unrelated.get.map(() => true));
 // @ts-expect-error symbol fields must be generators too
 Gen.object({ [Symbol.iterator]: 123 });
 
-const _mixedExits: Eff<[ExitT<never, number>, ExitT<string, never>]> = allSettled([
+const _mixedExits: Eff<[Exit<never, number>, Exit<string, never>]> = allSettled([
   succeed(1),
   fail("missing"),
 ] as const);
-const _namedExits: Eff<{ count: ExitT<never, number>; error: ExitT<number, never> }> = allSettled({
+const _namedExits: Eff<{ count: Exit<never, number>; error: Exit<number, never> }> = allSettled({
   count: succeed(1),
   error: fail(404),
 });
-const _legacyExits: Eff<ExitT<string, number>[]> = allSettled<number, Throws<string>>([
+const _legacyExits: Eff<Exit<string, number>[]> = allSettled<number, Throws<string>>([
   succeed(1),
   fail("bad"),
 ]);

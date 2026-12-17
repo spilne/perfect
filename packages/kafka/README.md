@@ -21,7 +21,7 @@ You can also implement the small `KafkaClient` driver interface directly.
 ## Quickstart
 
 ```ts
-import { fromPromise } from "@spilne/perfect-core";
+import { tryPromise } from "@spilne/perfect-core";
 import { GroupId, kafkaConfig } from "@spilne/perfect-kafka";
 import { createKafkajsClient } from "@spilne/perfect-kafka-kafkajs";
 
@@ -30,15 +30,12 @@ interface Order {
   amount: number;
 }
 
-const orders = kafkaConfig<Order>()
-  .client(
-    createKafkajsClient({
-      brokers: ["localhost:9092"],
-      clientId: "billing-service",
-    }),
-  )
-  .topic("orders")
-  .group("billing")
+const orders = kafkaConfig<Order>({
+  client: createKafkajsClient("localhost:9092"),
+  topic: "orders",
+  group: "billing",
+})
+  .onMissingOffset("earliest")
   .consumer({ sessionTimeout: 30_000 })
   .build();
 
@@ -58,7 +55,7 @@ try {
 }
 ```
 
-For a validated topic, supply a schema with `safeParse`. A Zod object schema
+The type parameter checks application code at compile time. For runtime validation, supply a schema with `safeParse`. A Zod object schema
 works directly. TypeScript infers the handler input and checks published values.
 
 ```ts
@@ -104,7 +101,7 @@ const billing = kafkaConfig<Order>()
   .recover({ times: 4 })
   .monitor({ onSample: (health) => console.log(health) })
   .handle((order, { topic, partition, offset }) =>
-    fromPromise(
+    tryPromise(
       () => saveOrder(order, { idempotencyKey: `${topic}/${partition}/${offset}` }),
       (cause) => cause,
     ),
@@ -127,7 +124,12 @@ await billing.orDie().run({ signal: stop.signal });
   or replace that predicate and `onRetry` to log the attempt and delay.
   With KafkaJS, `.recover()` disables automatic driver restarts so the worker
   owns the retry budget. KafkaJS still retries individual broker requests.
-  Handler failures, cancellation and failed cleanup stop the worker.
+  Platformatic can report a missing broker node during leader election as
+  `PLT_KFK_USER`. Recovery retries that specific lookup failure within the
+  same budget. Other user errors still stop the worker.
+  If a subscription or commit fails together with its final flush, recovery
+  requires every failure to pass the retry predicate. Handler failures,
+  cancellation and standalone cleanup failures still stop the worker.
 - `.monitor()` samples every 10 seconds by default. It reads broker offsets
   through an admin client and requires permission to read group and topic
   offsets. Without monitoring the worker makes no sampling requests.
@@ -140,8 +142,7 @@ await billing.orDie().run({ signal: stop.signal });
   a diagnostic signal. Restarting on every slow handler can cause rebalance churn.
 
 Use `.consumer({ rebalanceTimeout: 60_000 })` for the time to rejoin a group
-with KafkaJS or classic Platformatic groups. The legacy `maxPollInterval`
-option maps to that same setting. Neither option sets a handler deadline.
+with KafkaJS or classic Platformatic groups. This setting does not set a handler deadline.
 Platformatic's `consumer` protocol bypasses these classic group overrides.
 Check handler latency, heartbeat gaps and group membership changes together
 before changing timeouts.
@@ -184,6 +185,34 @@ additional shutdown time for uninterruptible cleanup and driver disconnects.
 Passing the same signal to `runExit` would interrupt the entire worker immediately.
 
 ### Diagnose Kafka stalls
+
+Pass `diagnoseKafka(sample)` a live monitor sample to get current findings.
+Log the topic, group and partition alongside each suggested action. A historical
+commit failure alone does not mean the worker is still stalled.
+
+```ts
+import { diagnoseKafka } from "@spilne/perfect-kafka";
+
+const monitored = orders.worker().monitor({
+  stallAfterMs: 60_000,
+  onSample(sample) {
+    for (const { reason, action, partition } of diagnoseKafka(sample)) {
+      console.warn({
+        topic: sample.topic,
+        group: sample.group,
+        partition: partition?.partition,
+        reason,
+        action,
+      });
+    }
+  },
+});
+```
+
+For Grafana, import `examples/observability/kafka-workers.json` from the repository.
+Select a Prometheus datasource that receives the OpenTelemetry worker metrics
+with dots translated to underscores. Check sampling failures before relying on
+the last reported lag.
 
 Inspect `sample.recentEvents` for the last 32 ownership changes, rebalance
 signals, heartbeat faults and failed commits in this subscription. Each entry

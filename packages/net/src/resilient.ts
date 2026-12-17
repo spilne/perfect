@@ -4,7 +4,7 @@
 // optionally, a circuit breaker.
 //
 //   const connection = yield* Resilient.connect(Tcp.connect(address, { codec }), {
-//     retry: RetryPolicy.exponential({ initial: 100 }).withMaxDelay(5_000).withMaxRetries(20),
+//     retry: Retry.exponential({ initial: 100 }).withMaxDelay(5_000).limit(20),
 //   });
 //
 // What it can't do is know whether a message sent just as the connection
@@ -15,7 +15,7 @@
 import {
   CircuitBreaker,
   Deferred,
-  RetryPolicy,
+  Retry,
   acquireRelease,
   fail,
   forkDaemon,
@@ -37,7 +37,7 @@ export interface ResilientOptions {
    * How to retry opening a connection. Default: from 100 ms, doubling up to
    * 5 s between tries, at most 10 tries in a row.
    */
-  readonly retry?: RetryPolicy;
+  readonly retry?: Retry;
   /**
    * Stop trying for a while after the server failed several times in a row,
    * so callers fail fast instead of each waiting through the retries.
@@ -45,9 +45,7 @@ export interface ResilientOptions {
   readonly breaker?: CircuitBreaker<ConnectError>;
 }
 
-const defaultRetry = RetryPolicy.exponential({ initial: 100 })
-  .withMaxDelay(5_000)
-  .withMaxRetries(10);
+const defaultRetry = Retry.exponential({ initial: 100 }).withMaxDelay(5_000).limit(10);
 
 /** A connection kept open by a background fiber until `release` is called. */
 interface Held<M> {

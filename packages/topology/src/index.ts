@@ -56,7 +56,6 @@ export type {
   DeadLetter,
   TopologyHandle,
   TopologyMetrics,
-  BackpressureStats,
   CompiledTopology,
   ShuffleNode,
 } from "./types.js";

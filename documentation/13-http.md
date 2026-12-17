@@ -347,28 +347,6 @@ console.log(t4.attempts); // → 3
 
 <!-- @end -->
 
-### `Retry.http` — namespace-style wrapper
-
-<!-- @embed packages/http/examples/03-retry.ts#retry-namespace-http -->
-
-```ts
-import { DefaultHttpClient, Retry } from "@spilne/perfect-http";
-
-// Namespace-style access from import. Same behavior, different call style.
-const t5 = new ScriptedTransport([
-  new Response("down", { status: 503 }),
-  new Response("down", { status: 503 }),
-  json({ id: 1, name: "alice" }),
-]);
-const client5 = new DefaultHttpClient({ transport: t5 });
-
-const user2 = await Retry.http(client5.get("/u", UserSchema), { baseDelayMs: 1 }).orDie().run();
-console.log(user2); // → { id: 1, name: "alice" }
-console.log(t5.attempts); // → 3
-```
-
-<!-- @end -->
-
 `retryHttp` options:
 
 | option | default | what |
@@ -376,7 +354,7 @@ console.log(t5.attempts); // → 3
 | `maxRetries` | 3 | retries after the first attempt |
 | `baseDelayMs` | 250 | first wait; it doubles for each retry |
 | `maxDelayMs` | 30 000 | no single wait is longer than this |
-| `policy` | — | a full `RetryPolicy`; replaces the three timing options |
+| `policy` | — | a full `Retry`; replaces the three timing options |
 | `when` | `HTTP_RETRYABLE` | which errors to retry: by default 5xx, 429, timeouts and network errors |
 
 For polling cadence with a max-attempts/max-duration cap, prefer core's

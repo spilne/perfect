@@ -12,7 +12,7 @@
 // one native Stream chunk.
 // ---------------------------------------------------------------------------
 
-import { fromPromise, succeed, sync } from "@spilne/perfect-core";
+import { tryPromise, succeed, sync } from "@spilne/perfect-core";
 import type { Eff, Throws } from "@spilne/perfect-core";
 import { Chunk, type EmitResult, Stream } from "@spilne/perfect-core/stream";
 import { JsonCodec, workerInteger, workerInterval } from "@spilne/perfect-core/connect";
@@ -179,7 +179,7 @@ export class KafkaTopic<T>
   // =========================================================================
 
   publish(value: T, params?: { key: string }): Eff<void, Throws<KafkaError>> {
-    return fromPromise(
+    return tryPromise(
       async () => {
         const producer = await this.connectedProducer();
         const encoded = this.codec.encode(value);
@@ -198,7 +198,7 @@ export class KafkaTopic<T>
   }
 
   publishBatch(messages: { value: T; key?: string }[]): Eff<void, Throws<KafkaError>> {
-    return fromPromise(
+    return tryPromise(
       async () => {
         const producer = await this.connectedProducer();
         await producer.send({
@@ -262,7 +262,7 @@ export class KafkaTopic<T>
     return Stream.suspend(() => {
       const subscription = this.subscribeAckWithHandle(params);
       return subscription.stream.onFinalize(
-        fromPromise(
+        tryPromise(
           () => subscription.close(),
           (cause) => toKafkaError("topic.unsubscribe", this.topic, cause),
         ),

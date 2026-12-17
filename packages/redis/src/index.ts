@@ -10,11 +10,7 @@ export { RedisThrottle, type RedisThrottleConfig } from "./redis-throttle.js";
 export { RedisCacheStore, type RedisCacheStoreConfig } from "./redis-cache-store.js";
 export { RedisQueue, type RedisQueueConfig } from "./redis-queue.js";
 export { RedisPubSub, type RedisPubSubConfig } from "./redis-pubsub.js";
-export {
-  RedisSubscriptionRef,
-  RedisSignal,
-  type RedisSubscriptionRefConfig,
-} from "./redis-subscription-ref.js";
+export { RedisSubscriptionRef, type RedisSubscriptionRefConfig } from "./redis-subscription-ref.js";
 export { RedisSingleflight, type RedisSingleflightConfig } from "./redis-singleflight.js";
 export { RedisCircuitBreaker, type RedisCircuitBreakerConfig } from "./redis-circuit-breaker.js";
 export {

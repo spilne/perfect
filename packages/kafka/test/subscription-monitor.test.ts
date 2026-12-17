@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { SubscriptionMonitor, type KafkaHealth } from "../src/subscription-monitor";
 import {
+  diagnoseKafka,
   PartitionId,
   GroupId,
   TopicName,
@@ -85,9 +86,15 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
     next = "9007199254740994";
     await monitor.sample(() => 101);
     expect(samples[2]!.partitions[0]).toMatchObject({ lag: "1", stalled: false });
+    expect(diagnoseKafka(samples[1]!)).toMatchObject([
+      { reason: "heartbeat-stalled" },
+      { reason: "commit-lag", partition: { partition, lag: "2" } },
+    ]);
+    signal("ok");
     next = "9007199254740995";
     await monitor.sample(() => 300);
     expect(samples[3]!.partitions[0]).toMatchObject({ lag: "0", stalled: false });
+    expect(diagnoseKafka(samples[3]!)).toEqual([]);
     failed = true;
     await monitor.sample(() => 400);
     expect(samples[4]?.sampleError).toBeInstanceOf(Error);
@@ -97,6 +104,10 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
     monitor.delivered(partition, delivered);
     await monitor.sample(() => Date.now() + 150);
     expect(samples.at(-1)?.partitions[0]).toMatchObject({ stallReason: "awaiting-ack", delivered });
+    expect(diagnoseKafka(samples.at(-1)!).map((f) => f.reason)).toEqual([
+      "sample-failed",
+      "awaiting-ack",
+    ]);
     monitor.acknowledged(partition, delivered);
     await monitor.sample(() => Date.now() + 200);
     expect(samples.at(-1)?.partitions[0]?.stalled).toBe(false);
@@ -107,6 +118,7 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
   } finally {
     monitor.close();
   }
+  expect(diagnoseKafka(samples.at(-1)!)).toEqual([]);
   expect(removed).toBe(true);
   expect(samples.at(-1)).toMatchObject({ closed: true, partitions: [], commitFailures: 1 });
 });

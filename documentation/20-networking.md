@@ -237,7 +237,7 @@ the new connection. Opening is retried with `retry` (by default from
 <!-- @embed packages/net/examples/02-channels.ts#resilient -->
 
 ```ts
-import { RetryPolicy, eff, sleep } from "@spilne/perfect-core";
+import { Retry, eff, sleep } from "@spilne/perfect-core";
 import { Resilient, Tcp, type Connection } from "@spilne/perfect-net";
 
 // The server answers one message per connection and hangs up; the
@@ -251,7 +251,7 @@ const once = (connection: Connection<string>) =>
 const answers = await eff(function* () {
   const listener = yield* Tcp.listen({ host: "127.0.0.1", port: 0 }, { codec, handle: once });
   const connection = yield* Resilient.connect(Tcp.connect(listener.address, { codec }), {
-    retry: RetryPolicy.exponential({ initial: 10 }).withMaxRetries(5),
+    retry: Retry.exponential("10ms").limit(5),
   });
   const answers: string[] = [];
   for (const text of ["a", "b"]) {

@@ -34,6 +34,11 @@ The adapter also accepts a broker string or array. Configure native producer,
 consumer, and admin options through `PlatformaticAdapterConfig`; group IDs are
 owned by `KafkaTopic` and injected per subscription.
 
+Configure multiple bootstrap addresses for failover. Each new consumer on the
+same client starts at the next address, keeping all brokers as fallbacks.
+This lets a worker using `.recover()` move past a proxy that accepts TCP
+connections but resets Kafka requests. Existing consumers keep their connections.
+
 This example enables broker deduplication for producer retries within a session.
 Platformatic uses all in-sync replicas and one in-flight request in this mode.
 Set an explicit retry count above one to bound retries. Keep handlers idempotent

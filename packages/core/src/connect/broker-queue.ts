@@ -1,4 +1,4 @@
-import { fromPromise, sleep, succeed, suspend } from "../constructors.js";
+import { tryPromise, sleep, succeed, suspend } from "../constructors.js";
 import type { Eff, Throws } from "../eff.js";
 import { Stream } from "../stream/index.js";
 import type { Codec } from "./codec.js";
@@ -55,7 +55,7 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
     this.idleMs = workerInterval("idleMs", broker.idleMs ?? 50);
   }
   publish(value: T) {
-    return fromPromise(
+    return tryPromise(
       async (signal) => {
         const body = JSON.stringify(this.codec.encode(value));
         if (body === undefined) throw new TypeError("Expected a JSON value");
@@ -78,7 +78,7 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
     const loop: Eff<never, Errors> = suspend(() =>
       sleep(interval)
         .flatMap(() =>
-          fromPromise(
+          tryPromise(
             async () => {
               const delivery = this.leases.get(receipt);
               if (!delivery?.renew) throw new Error("Delivery does not support lease renewal");
@@ -92,10 +92,10 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
     return loop;
   }
 
-  worker() {
+  worker(options: { concurrency?: number } = {}) {
     const interval = this.broker.renewEveryMs;
     return queueWorker<Errors, Receipt<T, M>, M>({
-      concurrency: 1,
+      concurrency: options.concurrency,
       renew: interval === undefined ? undefined : (item) => this.renew(item, interval),
       source: (slots) => this.read(slots, true),
       context: (item) => item.metadata,
@@ -109,7 +109,7 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
       const release = async (items: Iterable<Delivery<M>>) => {
         await Promise.allSettled(Array.from(items, async (item) => item.nack()));
       };
-      const poll = fromPromise(
+      const poll = tryPromise(
         async (signal) => {
           const items = await broker.receive(slots, signal);
           if (signal.aborted) {
@@ -147,7 +147,7 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
             if (managed) pending.add(item);
             let settled = false;
             const settle = (action: "ack" | "nack") =>
-              fromPromise(
+              tryPromise(
                 async () => {
                   if (settled) throw new Error("Delivery already settled");
                   settled = true;
@@ -179,7 +179,7 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
       );
       return managed
         ? source.onFinalize(
-            fromPromise(
+            tryPromise(
               () => release(pending),
               (cause) => new BrokerError(broker.name, "nack", cause),
             ),

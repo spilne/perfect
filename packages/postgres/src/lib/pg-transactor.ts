@@ -2,7 +2,7 @@
 //
 //   const pg = PgTransactor.make({ db });
 //   pg.transact(function* () {
-//     yield* pg.withHandle(({ db }) => fromPromise(() => db.insert(payments).values(row), ...));
+//     yield* pg.withHandle(({ db }) => tryPromise(() => db.insert(payments).values(row), ...));
 //     yield* queue.publishIn(pg, message);
 //   });
 //

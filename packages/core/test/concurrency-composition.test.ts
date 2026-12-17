@@ -19,7 +19,7 @@ describe("concurrency composition", () => {
       Semaphore.make(2).flatMap((sem) =>
         Ref.make<number[]>([]).flatMap((results) => {
           const producer = all(Array.from({ length: 10 }, (_, i) => q.offer(i))).flatMap(() =>
-            q.shutdown(),
+            q.close(),
           );
 
           const consumer = (function consume(): Eff<void, never> {

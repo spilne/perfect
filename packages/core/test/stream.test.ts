@@ -113,7 +113,7 @@ describe("Stream constructors", () => {
         .offer(1)
         .flatMap(() => q.offer(2))
         .flatMap(() => q.offer(3))
-        .flatMap(() => q.shutdown())
+        .flatMap(() => q.close())
         .flatMap(() => Stream.fromQueue(q).toArray()),
     );
     expect(await runUnchecked(program)).toEqual([1, 2, 3]);

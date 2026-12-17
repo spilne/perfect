@@ -11,7 +11,7 @@ import type {
   TopologyId,
   TopologyInstanceId,
 } from "@spilne/perfect-core/connect";
-import type { ExitT } from "@spilne/perfect-core";
+import type { Exit } from "@spilne/perfect-core";
 import type { StateBackend } from "./state-backend.js";
 import type { PartitionedStateBackend } from "@spilne/perfect-core/connect";
 
@@ -144,8 +144,6 @@ export interface TopologyConfig {
    * delivery the sink must share the transaction domain.
    */
   deadLetter?: Sinkable<DeadLetter, unknown>;
-  /** @deprecated Not called yet; it has no effect. */
-  onBackpressure?: (stats: BackpressureStats) => void;
   /**
    * Commit and ack up to this many records of a partition together: one
    * state commit (one round trip to Redis or Postgres) for the whole batch,
@@ -159,21 +157,10 @@ export interface TopologyConfig {
   ackMaxWaitMs?: number;
 }
 
-export interface BackpressureStats {
-  /** Current buffer fill level (0-1). */
-  fillRatio: number;
-  /** Number of items in the buffer. */
-  bufferedItems: number;
-  /** Max buffer capacity. */
-  maxBuffer: number;
-  /** Timestamp of the event. */
-  timestamp: number;
-}
-
 export interface TopologyHandle {
   shutdown(): Promise<void>;
   /** Wait for every branch and inspect typed failures, defects, or interruption. */
-  awaitExit(): Promise<readonly ExitT<unknown, void>[]>;
+  awaitExit(): Promise<readonly Exit<unknown, void>[]>;
   isRunning(): boolean;
   /** Get current topology metrics. */
   metrics(): TopologyMetrics;
@@ -187,8 +174,6 @@ export interface TopologyMetrics {
   itemsProcessed: number;
   /** itemsProcessed divided by the seconds since start (not a recent rate). */
   itemsPerSecond: number;
-  /** @deprecated Always empty for now. */
-  bufferStats: { operator: string; buffered: number; capacity: number }[];
   /** Number of keys in dedup set. */
   dedupeSize: number;
   /** Number of active windows. */

@@ -5,7 +5,6 @@ import {
   App,
   failCause,
   type Eff,
-  type ExitT,
   type Fiber,
   type Throws,
   Cause,
@@ -14,7 +13,7 @@ import {
   all,
   awaitFiber,
   forkDaemon,
-  fromPromise,
+  tryPromise,
   join,
   Queue,
   runExit,
@@ -76,7 +75,7 @@ export class TopologyRunner {
     return App.instrumented((_signal, register) =>
       TopologyRunner.scoped(topology, config).use((handle) => {
         register?.(() => ({ kind: "topology", ...handle.metrics() }));
-        return fromPromise(
+        return tryPromise(
           () => handle.awaitExit(),
           (cause) => cause,
         ).flatMap((exits) => {
@@ -92,12 +91,12 @@ export class TopologyRunner {
     topology: BuiltTopology,
     config: TopologyConfig,
   ): Eff<TopologyHandle, Throws<TopologyLifecycleError>> {
-    return fromPromise(
+    return tryPromise(
       () => TopologyRunner.run(topology, config),
       (cause) => new TopologyLifecycleError({ operation: "start", cause }),
     )
       .acquireRelease((handle) =>
-        fromPromise(
+        tryPromise(
           () => handle.shutdown(),
           (cause) => new TopologyLifecycleError({ operation: "shutdown", cause }),
         ),
@@ -228,7 +227,7 @@ class TopologyRunnerInstance {
   private checkpointInterval: ReturnType<typeof setInterval> | null = null;
   private leaseInterval: ReturnType<typeof setInterval> | null = null;
   private readonly stopDrains = new AbortController();
-  private drainPromise: Promise<readonly ExitT<unknown, void>[]> = Promise.resolve([]);
+  private drainPromise: Promise<readonly Exit<unknown, void>[]> = Promise.resolve([]);
   private checkpointInFlight: Promise<void> | null = null;
   private checkpointFailure: unknown;
   private readonly closeFailures: unknown[] = [];
@@ -390,7 +389,7 @@ class TopologyRunnerInstance {
         return this.compile(node.parent).parEvalMap(node.concurrency, (record) =>
           record.skip
             ? succeed(record)
-            : fromPromise(
+            : tryPromise(
                 async () => node.fn(record.value),
                 (error) => error,
               )
@@ -456,7 +455,7 @@ class TopologyRunnerInstance {
         },
       });
       envelopes = subscription.stream.onFinalize(
-        fromPromise(
+        tryPromise(
           async () => {
             closing = true;
             try {
@@ -507,7 +506,7 @@ class TopologyRunnerInstance {
       const offer = (item: Item) => queue.offer(item).catch(() => succeed(false));
 
       const emit = (envelope: Envelope<unknown, unknown>): Eff<void, Throws<unknown>> =>
-        fromPromise(
+        tryPromise(
           () => this.prepareEnvelope(envelope, managed),
           (error) => error,
         ).flatMap((record) =>
@@ -539,7 +538,7 @@ class TopologyRunnerInstance {
           if (owned === undefined) return succeed(undefined);
           if (!(owned instanceof Promise)) return emit(envelope);
           backlogs.set(partition, [envelope]);
-          const waitForLease = fromPromise(
+          const waitForLease = tryPromise(
             () => owned,
             (error) => error,
           )
@@ -1036,7 +1035,7 @@ class TopologyRunnerInstance {
   ): Eff<void, unknown> {
     const waitForRate =
       this.rateLimiter && !record.skip && sink
-        ? fromPromise(
+        ? tryPromise(
             () => this.rateLimiter!.acquire(),
             (error) => error,
           )
@@ -1095,7 +1094,7 @@ class TopologyRunnerInstance {
 
     const commit = exactlyOnce
       ? suspend(() => this.commitExactlyOnce(completion, checkpointId))
-      : fromPromise(
+      : tryPromise(
           async () => {
             const result = await this.stateBackend.commit({
               lease: completion.context.lease,
@@ -1139,7 +1138,7 @@ class TopologyRunnerInstance {
     if (!batch) this.batches.set(context, (batch = new CommitBatch()));
     batch.records.push(completion);
     if (batch.records.length >= this.batchSize) {
-      return fromPromise(
+      return tryPromise(
         () => this.commitBatch(context),
         (error) => error,
       );
@@ -1172,7 +1171,7 @@ class TopologyRunnerInstance {
   }
 
   private commitPendingBatches(): Eff<void, unknown> {
-    return fromPromise(
+    return tryPromise(
       () => this.commitAllBatches(),
       (error) => error,
     );
@@ -1242,7 +1241,7 @@ class TopologyRunnerInstance {
     const store = <A>(operation: (handle: unknown) => Promise<A>) =>
       tx.withHandle((handle) =>
         uninterruptible(
-          fromPromise(
+          tryPromise(
             () => operation(handle),
             (cause) => cause,
           ),
@@ -1320,7 +1319,7 @@ class TopologyRunnerInstance {
     this.stopDrains.abort();
   }
 
-  private async awaitExit(): Promise<readonly ExitT<unknown, void>[]> {
+  private async awaitExit(): Promise<readonly Exit<unknown, void>[]> {
     const exits = await this.drainPromise;
     return this.checkpointFailure === undefined
       ? exits
@@ -1369,7 +1368,6 @@ class TopologyRunnerInstance {
     return {
       itemsProcessed: this.itemsProcessed,
       itemsPerSecond: elapsed > 0 ? this.itemsProcessed / elapsed : 0,
-      bufferStats: [],
       dedupeSize: sum(this.operatorCaches(), (cache) =>
         cache instanceof InsertionOrderSet ? cache.size : 0,
       ),

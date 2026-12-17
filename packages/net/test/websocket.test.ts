@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { RetryPolicy, eff, fork, join, sleep, tryPromise } from "@spilne/perfect-core";
+import { Retry, eff, fork, join, sleep, tryPromise } from "@spilne/perfect-core";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import { BinaryCodec, Resilient, WebSocketClient } from "../src";
 
@@ -143,7 +143,7 @@ describe("WebSocketClient", () => {
     });
     const replies = await eff(function* () {
       const connection = yield* Resilient.connect(WebSocketClient.connect(url, { codec }), {
-        retry: RetryPolicy.exponential({ initial: 10 }).withMaxRetries(5),
+        retry: Retry.exponential({ initial: 10 }).limit(5),
       });
       const reading = yield* fork(connection.messages.take(2).toArray());
       yield* connection.send({ n: 1 });

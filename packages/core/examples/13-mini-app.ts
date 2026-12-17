@@ -15,7 +15,7 @@ import {
   fail,
   sync,
   acquireRelease,
-  RetryPolicy,
+  Retry,
   service,
   Layer,
   type Eff,
@@ -66,8 +66,8 @@ function getUser(id: number) {
     yield* log.log(`cache miss ${id}, querying db`);
     // Retry transient db errors with exponential backoff (fluent .retry)
     const user = yield* db.findUser(id).retry(
-      RetryPolicy.exponential({ initial: 5, factor: 2 })
-        .withMaxRetries(3)
+      Retry.exponential(5)
+        .limit(3)
         .whenError((e: DbErr) => e._tag === "Transient"),
     );
     cache.set(`user:${id}`, user);

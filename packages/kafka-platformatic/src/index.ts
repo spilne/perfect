@@ -43,6 +43,7 @@ export function createPlatformaticClient(
 ): KafkaClient {
   const normalized = normalizeConfig(config);
   const bootstrapBrokers = normalized.bootstrapBrokers;
+  let nextBroker = 0;
   const clientId = normalized.clientId ?? "perfect";
   const streamBufferCapacity = Math.max(1, normalized.streamBufferCapacity ?? 128);
 
@@ -80,9 +81,13 @@ export function createPlatformaticClient(
     consumer(config): KafkaConsumer {
       const configuredConsumer = normalized.consumerOptions ?? {};
       const usesConsumerGroupProtocol = configuredConsumer.groupProtocol === "consumer";
+      // A proxy can accept TCP but reset every request. Platformatic 2.14 starts
+      // coordinator discovery at the first bootstrap address on every retry.
+      const start = nextBroker;
+      nextBroker = start + 1 < bootstrapBrokers.length ? start + 1 : 0;
       const consumer = new Consumer({
         ...normalized.consumerOptions,
-        bootstrapBrokers,
+        bootstrapBrokers: bootstrapBrokers.slice(start).concat(bootstrapBrokers.slice(0, start)),
         clientId: `${clientId}-consumer-${crypto.randomUUID().slice(0, 8)}`,
         groupId: config.groupId,
         ...(usesConsumerGroupProtocol
@@ -101,10 +106,7 @@ export function createPlatformaticClient(
                   : undefined) ??
                 3_000,
               rebalanceTimeout:
-                config.rebalanceTimeout ??
-                config.maxPollInterval ??
-                configuredConsumer.rebalanceTimeout ??
-                60_000,
+                config.rebalanceTimeout ?? configuredConsumer.rebalanceTimeout ?? 60_000,
             }),
       } as BinaryConsumerOptions);
 

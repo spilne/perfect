@@ -14,7 +14,7 @@
 //     claim, not a guarantee, across processes.
 // ---------------------------------------------------------------------------
 
-import { Cause, fromPromise, runExit } from "@spilne/perfect-core";
+import { Cause, tryPromise, runExit } from "@spilne/perfect-core";
 import type { Eff, Throws, Singleflight } from "@spilne/perfect-core";
 import { sql } from "drizzle-orm";
 import { type DrizzleDb, execRaw } from "./drizzle-db.js";
@@ -105,7 +105,7 @@ export class PgSingleflight implements Singleflight<Throws<PostgresError>> {
   do<A, E = never>(key: string, eff: Eff<A, Throws<E>>): Eff<A, Throws<E> | Throws<PostgresError>> {
     // run() rejects with the squashed cause — for a typed failure that is
     // the original error value, so the winner path preserves `E`.
-    return fromPromise(
+    return tryPromise(
       () =>
         this.doAsync(key, () =>
           runExit(eff).then((exit) => {

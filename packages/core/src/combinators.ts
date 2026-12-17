@@ -42,9 +42,6 @@ export function allSettled(effects: readonly Task[] | Record<PropertyKey, Task>)
   return collect(effects, Op.AllSettled);
 }
 
-/** @deprecated Use allSettled. */
-export const raceAll: typeof allSettled = allSettled;
-
 function collect(
   effects: readonly Task[] | Record<PropertyKey, Task>,
   op: Op.All | Op.AllSettled,

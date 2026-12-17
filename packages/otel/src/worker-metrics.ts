@@ -4,6 +4,8 @@ import { workerInterval, type WorkerHealth } from "@spilne/perfect-core/connect"
 interface Sample extends WorkerHealth {
   readonly partitions?: readonly { partition: number; lag: string | null; stalled: boolean }[];
   readonly rebalances?: number;
+  readonly heartbeat?: "unknown" | "ok" | "error" | "stalled";
+  readonly sampleError?: unknown;
 }
 
 interface Topology {
@@ -26,6 +28,9 @@ export function workerMetrics(meter: Meter, worker: string) {
   const lag = meter.createGauge("perfect.kafka.partition_lag");
   const stalled = meter.createGauge("perfect.kafka.stalled");
   const rebalances = meter.createGauge("perfect.kafka.rebalances");
+  const heartbeatFault = meter.createGauge("perfect.kafka.heartbeat_fault");
+  const sampleFailed = meter.createGauge("perfect.kafka.sample_failed");
+  const stalledPartitions = new Set<number>();
   const retries = meter.createCounter("perfect.worker.retries");
   const retryDelay = meter.createHistogram("perfect.worker.retry_delay", { unit: "ms" });
   const processed = meter.createGauge("perfect.topology.processed");
@@ -41,7 +46,24 @@ export function workerMetrics(meter: Meter, worker: string) {
       ackFailures.record(sample.ackFailures, labels);
       if (sample.backlog !== null) backlog.record(sample.backlog, labels);
       if (sample.rebalances !== undefined) rebalances.record(sample.rebalances, labels);
-      for (const p of sample.partitions ?? []) {
+      if (sample.heartbeat !== undefined) {
+        heartbeatFault.record(
+          Number(
+            !sample.closed && (sample.heartbeat === "error" || sample.heartbeat === "stalled"),
+          ),
+          labels,
+        );
+        sampleFailed.record(Number(!sample.closed && sample.sampleError !== undefined), labels);
+      }
+      // Last-value exporters retain a stale alarm when a partition moves away.
+      const partitions = sample.closed ? [] : (sample.partitions ?? []);
+      if (stalledPartitions.size) {
+        for (const p of partitions) stalledPartitions.delete(p.partition);
+        for (const id of stalledPartitions) stalled.record(0, { worker, partition: id });
+        stalledPartitions.clear();
+      }
+      for (const p of partitions) {
+        if (p.stalled) stalledPartitions.add(p.partition);
         const attrs = { worker, partition: p.partition };
         stalled.record(Number(p.stalled), attrs);
         if (p.lag !== null && Number.isSafeInteger(Number(p.lag))) lag.record(Number(p.lag), attrs);

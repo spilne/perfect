@@ -2,7 +2,7 @@
 //
 // Run: bun packages/net/examples/02-channels.ts
 
-import { RetryPolicy, eff, fork, sleep } from "@spilne/perfect-core";
+import { Retry, eff, fork, sleep } from "@spilne/perfect-core";
 import { BinaryCodec, Multiplexer, Resilient, Tcp, type Connection } from "../src";
 import { assertEq } from "./_assert";
 
@@ -55,7 +55,7 @@ const once = (connection: Connection<string>) =>
 const answers = await eff(function* () {
   const listener = yield* Tcp.listen({ host: "127.0.0.1", port: 0 }, { codec, handle: once });
   const connection = yield* Resilient.connect(Tcp.connect(listener.address, { codec }), {
-    retry: RetryPolicy.exponential({ initial: 10 }).withMaxRetries(5),
+    retry: Retry.exponential("10ms").limit(5),
   });
   const answers: string[] = [];
   for (const text of ["a", "b"]) {

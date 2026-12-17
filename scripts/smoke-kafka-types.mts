@@ -20,10 +20,18 @@ import {
 } from "../packages/core/dist/types/connect/index.js";
 
 declare const client: KafkaClient;
+const typed = kafkaConfig<{ id: number }>({ client, topic: "orders", group: "workers" }).build();
+typed.publish({ id: 1 });
+// @ts-expect-error an explicit payload type also applies to schema-free object configuration
+typed.publish({ id: "1" });
 const partial = kafkaConfig<string>().topic("orders").client(client);
 // @ts-expect-error a missing consumer group must prevent execution
 partial.worker();
-partial.group("workers").worker();
+partial.group("workers").onMissingOffset("earliest").worker();
+// @ts-expect-error choosing a fallback leaves the required group unset
+partial.onMissingOffset("latest").build();
+// @ts-expect-error replay positions cannot serve as missing-offset defaults
+partial.onMissingOffset("beginning");
 
 const orders = kafkaConfig({
   client,

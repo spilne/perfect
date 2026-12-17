@@ -64,6 +64,7 @@ jobs:
       - run: bun run build:packages
 
       - run: bun run smoke:packages
+      - run: bun run perf:types
       - run: bun run documentation:check
 
       - run: bun run smoke:stackblitz

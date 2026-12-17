@@ -3,7 +3,7 @@ import {
   resolveMs,
   type DurationInput,
   type RegisterMetrics,
-  RetryPolicy,
+  Retry,
   retry,
   suspend,
   sync,
@@ -35,11 +35,26 @@ export interface KafkaRecoveryOptions {
 }
 
 function transient(error: KafkaError): boolean {
-  const cause = error.cause;
+  return transientCause(error.cause);
+}
+
+function transientCause(cause: unknown): boolean {
   if (!cause || typeof cause !== "object") return false;
   if (cause instanceof Error && cause.name === "KafkaJSNumberOfRetriesExceeded") return true;
   if ("retriable" in cause) return cause.retriable === true;
+  // Platformatic 2.14 labels stale fetch metadata during leader election a user error.
+  if (
+    cause instanceof Error &&
+    "code" in cause &&
+    cause.code === "PLT_KFK_USER" &&
+    /^Cannot find broker with node id \d+$/.test(cause.message)
+  )
+    return true;
   if ("canRetry" in cause) return cause.canRetry === true;
+  // KafkaJS 2.2.4 throws a plain Error during disconnected metadata lookups.
+  if (cause instanceof Error && cause.message === "Broker not connected") return true;
+  if (cause instanceof AggregateError && "code" in cause && cause.code === "PLT_KFK_MULTIPLE")
+    return cause.errors.length > 0 && cause.errors.every(transientCause);
   return (
     "code" in cause &&
     ["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EPIPE", "EAI_AGAIN"].includes(String(cause.code))
@@ -110,7 +125,7 @@ export class KafkaWorkerBuilder<T> {
     return WorkerPlan.from<T, Throws<KafkaError>, KafkaRecordMetadata>(this);
   }
   /** Retry individual records before advancing the partition offset. */
-  retry(policy: RetryPolicy) {
+  retry(policy: Retry) {
     return this.plan().retry(policy);
   }
   /** Set a time limit per handler attempt. */
@@ -204,7 +219,7 @@ export class KafkaWorkerBuilder<T> {
     } = recovery;
     return suspend(() => {
       const handlerErrors = new Set<unknown>();
-      const policy = RetryPolicy.fromConfig({
+      const policy = Retry.fromConfig({
         times,
         delay: initialDelayMs,
         maxDelay: maxDelayMs,
@@ -212,13 +227,18 @@ export class KafkaWorkerBuilder<T> {
         backoff: "exponential",
       })
         .whenCause((cause) => {
-          if (cause._tag !== "Fail") return false;
-          const error = cause.error;
-          if (handlerErrors.has(error)) return false;
-          return (
-            error instanceof KafkaError &&
-            (error.operation === "topic.subscribe" || error.operation === "topic.commit") &&
-            when(error)
+          if (Cause.hasDie(cause) || Cause.hasInterrupt(cause) || gate?.stopping) return false;
+          // A broker outage can fail the commit and its final flush together.
+          // Never replay a handler failure or restart on cleanup alone.
+          const failures = Cause.failures(cause);
+          return failures.every(
+            (error, index) =>
+              error instanceof KafkaError &&
+              !handlerErrors.has(error) &&
+              (error.operation === "topic.subscribe" ||
+                error.operation === "topic.commit" ||
+                (index > 0 && error.operation === "topic.unsubscribe")) &&
+              when(error),
           );
         })
         .onRetry((details) =>

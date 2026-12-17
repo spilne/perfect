@@ -7,6 +7,7 @@
 //
 //   INTERRUPTION_FUZZ_ITERATIONS=50000 bun test test/interruption-fuzz.test.ts
 //   INTERRUPTION_FUZZ_SEED=7 INTERRUPTION_FUZZ_ONLY=123 INTERRUPTION_FUZZ_VERBOSE=1 ...
+import { StepScheduler } from "./step-scheduler";
 import { expect, test } from "bun:test";
 import {
   type Eff,
@@ -48,7 +49,6 @@ import {
 } from "../src";
 import { Stream } from "../src/stream";
 import { InProcessDeferred } from "../src/deferred";
-import type { Scheduler } from "../src/scheduler";
 
 const ITERATIONS = Number(process.env.INTERRUPTION_FUZZ_ITERATIONS ?? 5000);
 const SEEDS = process.env.INTERRUPTION_FUZZ_SEED
@@ -65,30 +65,6 @@ function mulberry32(seed: number): () => number {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-class StepScheduler implements Scheduler {
-  readonly queue: Array<() => void> = [];
-
-  schedule(task: () => void): void {
-    this.queue.push(task);
-  }
-
-  step(): void {
-    this.queue.shift()?.();
-  }
-
-  flush(): void {
-    let steps = 0;
-    while (this.queue.length > 0) {
-      if (++steps > 5_000_000) throw new Error("scheduler livelock");
-      this.queue.shift()!();
-    }
-  }
-
-  shutdown(): void {
-    this.queue.length = 0;
-  }
 }
 
 const CHAINS: Eff<number, never>[] = [350, 690, 1100].map((length) => {
@@ -174,7 +150,12 @@ async function runIteration(params: {
     violations.set(kind, hits);
   };
 
-  const scheduler = new StepScheduler();
+  // Preserve FIFO coverage and vary the ready fiber independently from the
+  // program generator so that a failing schedule replays from seed + iteration.
+  const choose = mulberry32(seed * 1_000_003 + iteration);
+  const scheduler = new StepScheduler(
+    iteration % 2 ? (width) => Math.floor(choose() * width) : undefined,
+  );
   const clock = new TestClock();
   const deferreds = [0, 1].map(() => ({ deferred: new InProcessDeferred<number>(), done: false }));
 

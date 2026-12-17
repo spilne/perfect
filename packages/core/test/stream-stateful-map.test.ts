@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fromPromise, run } from "../src";
+import { tryPromise, run } from "../src";
 import { InMemoryState } from "../src/connect";
 import { Stream } from "../src/stream";
 
@@ -26,7 +26,7 @@ describe("Stream.statefulMap", () => {
           stateBackend: state,
           keyBy: (event) => event.user,
           process: (event, backend, key) =>
-            fromPromise(
+            tryPromise(
               async () => {
                 const total = (await backend.get(key)) ?? 0;
                 const next = total + event.amount;

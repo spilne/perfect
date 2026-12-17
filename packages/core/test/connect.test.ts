@@ -3,7 +3,7 @@
 // (streaming-typeclasses.test.ts, offset-tracker.test.ts).
 
 import { describe, test, expect } from "bun:test";
-import { fromPromise, fail, run, succeed, sync, type Throws } from "../src";
+import { tryPromise, fail, run, succeed, sync, type Throws } from "../src";
 import { Stream } from "../src/stream";
 import {
   queueWorker,
@@ -346,7 +346,7 @@ test("queue monitor isolates sample failures and resets counters on reuse", asyn
       started.resolve();
     },
   });
-  const job = worker.handle(() => fromPromise(() => started.promise, String));
+  const job = worker.handle(() => tryPromise(() => started.promise, String));
   for (let i = 0; i < 2; i++) {
     started = Promise.withResolvers<void>();
     await job.orDie().run({ signal: AbortSignal.timeout(1000) });

@@ -1,4 +1,4 @@
-// Retry — withRetryAll, withRetryAllBy, retryHttp, and Retry namespace helpers.
+// Retry — withRetryAll, withRetryAllBy, and retryHttp.
 //
 // Run: bun packages/http/examples/03-retry.ts
 
@@ -12,7 +12,6 @@ import {
   RetryAttempt,
   RetryDecision,
   retryHttp,
-  Retry,
   withRetryAll,
   withRetryAllBy,
 } from "../src";
@@ -131,18 +130,4 @@ const client4 = new DefaultHttpClient({ transport: t4 });
 const user = await retryHttp(client4.get("/u", UserSchema), { baseDelayMs: 1 }).orDie().run();
 assertEq(user, { id: 1, name: "alice" });
 assertEq(t4.attempts, 3);
-// <<< example
-
-// >>> example: retry-namespace-http
-// Namespace-style access from import. Same behavior, different call style.
-const t5 = new ScriptedTransport([
-  new Response("down", { status: 503 }),
-  new Response("down", { status: 503 }),
-  json({ id: 1, name: "alice" }),
-]);
-const client5 = new DefaultHttpClient({ transport: t5 });
-
-const user2 = await Retry.http(client5.get("/u", UserSchema), { baseDelayMs: 1 }).orDie().run();
-assertEq(user2, { id: 1, name: "alice" });
-assertEq(t5.attempts, 3);
 // <<< example

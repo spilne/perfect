@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  RetryPolicy,
+  Retry,
   eff,
   fork,
   join,
@@ -21,7 +21,7 @@ import {
 } from "../src";
 
 const codec = BinaryCodec.json<number>();
-const quickRetry = RetryPolicy.exponential({ initial: 1 }).withMaxRetries(3);
+const quickRetry = Retry.exponential({ initial: 1 }).limit(3);
 
 describe("Resilient.connect", () => {
   test("opens a new connection after the server hangs up", async () => {
@@ -154,7 +154,7 @@ describe("Resilient.connect", () => {
             .flatMap(() => sleep(1_000)),
         );
         const resilient = yield* Resilient.connect(Tcp.connect(address, { codec }), {
-          retry: RetryPolicy.exponential({ initial: 5 }).withMaxRetries(20),
+          retry: Retry.exponential({ initial: 5 }).limit(20),
         });
         yield* resilient.send(41);
         const [reply] = yield* resilient.messages.take(1).toArray();

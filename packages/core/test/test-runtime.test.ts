@@ -7,7 +7,7 @@ import {
   FileSystem,
   Log,
   Random,
-  RetryPolicy,
+  Retry,
   TestRuntime,
   eff,
   fail,
@@ -138,7 +138,7 @@ describe("TestRuntime", () => {
     const flaky: Eff<string, Throws<string>> = sync(() => ++attempts).flatMap((n) =>
       n < 4 ? fail("not yet") : sync(() => "ok"),
     );
-    const policy = RetryPolicy.exponential({ initial: 1_000 }).withMaxRetries(5);
+    const policy = Retry.exponential({ initial: 1_000 }).limit(5);
     const result = await t.runAdvancing(flaky.retry(policy).orDie());
     expect(result).toBe("ok");
     expect(t.clock.now()).toBe(1_000 + 2_000 + 4_000);

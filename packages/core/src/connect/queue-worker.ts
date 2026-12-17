@@ -36,16 +36,16 @@ export interface QueueWorker<T, S, Context> extends Pick<
 export function queueWorker<S, D extends Envelope<unknown, S>, M>(options: {
   source: Stream<D, S> | ((slots: number) => Stream<D, S>);
   context: (delivery: D) => M;
-  concurrency: number;
+  concurrency?: number;
   depth?: () => Promise<QueueDepth>;
   renew?: (delivery: D) => Eff<never, S>;
 }): QueueWorker<D["value"], S, M> {
   const { context, renew } = options;
-  workerInteger("concurrency", options.concurrency);
+  const slots = workerInteger("concurrency", options.concurrency ?? 1);
   const build = (
     monitor?: WorkerMonitorOptions,
     gate?: WorkerDrain,
-    concurrency = options.concurrency,
+    concurrency = slots,
     register?: RegisterMetrics,
   ): QueueWorker<D["value"], S, M> => ({
     parallel(slots) {
@@ -89,7 +89,7 @@ export function queueWorker<S, D extends Envelope<unknown, S>, M>(options: {
             return handler(delivery.value, context(delivery)).flatMap(() => delivery.ack());
           const perform = () => {
             const work = handler(delivery.value, context(delivery));
-            return renew ? work.raceFirst(renew(delivery)) : work;
+            return renew ? work.race(renew(delivery)) : work;
           };
           const handled = stats ? stats.track(perform) : perform();
           return handled.flatMap(() =>

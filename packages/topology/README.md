@@ -71,10 +71,10 @@ Use `.use()` to own the runner for the lifetime of an effect. This alternative
 to manual shutdown also releases the handle on failure or interruption.
 
 ```ts
-import { fromPromise } from "@spilne/perfect-core";
+import { tryPromise } from "@spilne/perfect-core";
 
 const app = TopologyRunner.scoped(topology, { group: ConsumerGroup("analytics") }).use((handle) =>
-  fromPromise(
+  tryPromise(
     () => handle.awaitExit(),
     (cause) => cause,
   ),

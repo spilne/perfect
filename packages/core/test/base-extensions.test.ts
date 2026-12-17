@@ -12,7 +12,6 @@ import {
   interruptible,
   yieldNow,
   raceEither,
-  raceAll,
   allSettled,
   timeoutFail,
   timeoutOption,
@@ -234,8 +233,7 @@ describe("race variants", () => {
     expect(r._tag === "Right" && r.right).toBe(99);
   });
 
-  test("allSettled collects all Exits without killing siblings (raceAll is the old name)", async () => {
-    expect(raceAll).toBe(allSettled);
+  test("allSettled collects all Exits without killing siblings", async () => {
     const eff = allSettled([sleep(5).flatMap(() => succeed("a")), fail("b"), succeed("c")]);
     const exits = await run(eff);
     expect(exits.length).toBe(3);

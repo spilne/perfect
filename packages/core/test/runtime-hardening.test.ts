@@ -1,3 +1,4 @@
+import { StepScheduler } from "./step-scheduler";
 import { describe, test, expect } from "bun:test";
 import {
   type Eff,
@@ -40,29 +41,8 @@ import {
   withSpan,
   yieldNow,
 } from "../src";
-import { DEFAULT_BUDGET, type Scheduler } from "../src/scheduler";
+import { DEFAULT_BUDGET } from "../src/scheduler";
 import { runFiberUnchecked } from "./run-unchecked";
-
-// Runs queued loop slices one at a time so a test can act between them.
-class StepScheduler implements Scheduler {
-  private readonly queue: Array<() => void> = [];
-
-  schedule(task: () => void): void {
-    this.queue.push(task);
-  }
-
-  step(): void {
-    this.queue.shift()?.();
-  }
-
-  flush(): void {
-    while (this.queue.length > 0) this.queue.shift()!();
-  }
-
-  shutdown(): void {
-    this.queue.length = 0;
-  }
-}
 
 function gate(): { wait: Eff<void, never>; open: () => void } {
   let resume: ((value: Eff<void, never>) => void) | undefined;

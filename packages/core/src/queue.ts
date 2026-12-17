@@ -1,7 +1,7 @@
 // Queue<A> — multi-producer, multi-consumer FIFO with backpressure.
 //
 // Eff-typed contract; in-process implementation by default.
-// `close()` (alias `shutdown()`) signals "no more values" — pending takers
+// `close()` signals "no more values" — pending takers
 // receive `QueueClosed`; new offers fail; already-buffered values drain.
 
 import { type Eff, type Throws } from "./eff.js";
@@ -12,10 +12,6 @@ import { Waiter, WaiterList } from "./internal/waiter-list.js";
 export class QueueClosed {
   readonly _tag = "QueueClosed" as const;
 }
-
-/** @deprecated Old name of {@link QueueClosed}. */
-export const QueueShutdown = QueueClosed;
-export type QueueShutdown = QueueClosed;
 
 type TakeResume<A> = (eff: Eff<A, Throws<QueueClosed>>, onDiscard?: () => void) => void;
 type OfferResume = (eff: Eff<boolean, Throws<QueueClosed>>) => void;
@@ -55,16 +51,10 @@ export interface Queue<A, S = never> {
   readonly size: Eff<number, S>;
   /** Has close() been called? */
   readonly isClosed: Eff<boolean, S>;
-  /** @deprecated Old name of `isClosed`. */
-  readonly isShutdown: Eff<boolean, S>;
   /** Signal "no more values" — wakes pending takers/offerers with QueueClosed. */
   close(): Eff<void, S>;
-  /** @deprecated Old name of `close`. */
-  shutdown(): Eff<void, S>;
   /** Block until close() is called. */
   readonly awaitClose: Eff<void, S>;
-  /** @deprecated Old name of `awaitClose`. */
-  readonly awaitShutdown: Eff<void, S>;
 }
 
 class InProcessQueue<A> implements Queue<A> {
@@ -160,10 +150,6 @@ class InProcessQueue<A> implements Queue<A> {
     return sync(() => this._closed);
   }
 
-  get isShutdown(): Eff<boolean, never> {
-    return this.isClosed;
-  }
-
   close(): Eff<void, never> {
     return sync(() => {
       if (this._closed) return;
@@ -172,10 +158,6 @@ class InProcessQueue<A> implements Queue<A> {
       for (const o of this.offerers.drain()) o.resume(fail(new QueueClosed()));
       for (const w of this.closeWaiters.drain()) w.resume();
     });
-  }
-
-  shutdown(): Eff<void, never> {
-    return this.close();
   }
 
   get awaitClose(): Eff<void, never> {
@@ -188,10 +170,6 @@ class InProcessQueue<A> implements Queue<A> {
       const node = this.closeWaiters.push(new ResumeWaiter(() => resume(succeed(undefined))));
       return () => this.closeWaiters.remove(node);
     }, "Queue.awaitClose");
-  }
-
-  get awaitShutdown(): Eff<void, never> {
-    return this.awaitClose;
   }
 
   // Hands value to the oldest waiting taker. A taker interrupted before it

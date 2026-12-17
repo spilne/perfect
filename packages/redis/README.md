@@ -33,7 +33,7 @@ const value = await RedisRef.make({ redis, key: "counter", initial: 0 })
 
 ## Implementations
 
-- `RedisRef` and `RedisSubscriptionRef` (`RedisSignal` alias)
+- `RedisRef` and `RedisSubscriptionRef`
 - `RedisDeferred`
 - `RedisQueue` and `RedisPubSub`, including `PSUBSCRIBE` pattern streams
 - `RedisSemaphore`, `RedisLatch`, and `RedisBarrier`

@@ -331,3 +331,57 @@ Run `bun run perf:workers` for the three checks used in CI.
 
 The default floors catch severe regressions. Use identical message counts,
 hardware and runtime versions for comparisons across changes.
+
+## Kafka endurance and recovery
+
+The nightly Kafka endurance workflow runs three independent jobs and keeps their
+logs for 14 days. For a short local run with Docker and Compose v2 available:
+
+```bash
+PERFECT_INTEGRATION=1 KAFKA_CHAOS=1 KAFKA_SOAK_ROUNDS=6 bun test packages/integration/test/kafka-chaos.test.ts
+bun run test:cluster
+KAFKA_LOAD_PARTITIONS=4 KAFKA_LOAD_BATCHES=3000 bun run test:cluster
+```
+
+The nightly handoff job runs 900 rounds per Platformatic protocol. The KafkaJS job
+restarts a broker 160 times after the initial restart and checks network isolation.
+The first few rounds warm the process. Every 25 rounds and at the end, the test
+checks a 24 MiB post-GC heap growth budget per scenario. Record history uses
+preallocated storage. The separate `bun run perf:workers` checks concurrent
+stream terminals, fiber cancellation and queue cleanup with 8 MiB budgets.
+These budgets detect large retained-heap regressions. They exclude native memory
+and cannot rule out slower growth.
+
+The cluster job runs KafkaJS and Platformatic in separate groups on the same
+replicated topic. It stops the leader of partition zero, then the leader of the
+sole consumer-offsets partition, waiting for replication to recover between
+failures. Proxies then cut both consumers off while a direct producer and admin
+verify broker progress. Each stage checks record order and committed offsets
+independently for every partition. At-least-once delivery allows replays.
+
+By default, a stopped broker refuses new connections. To reproduce a proxy
+that keeps accepting connections and resetting them while its broker is down,
+prepend `KAFKA_RESET_PROXY=1` to the cluster command. This is a separate fault
+from the brief network cut affecting all consumers at the end of every run.
+
+Choose a positive partition count that divides the 100 records in each batch.
+The default is one. The nightly run stripes 300,000 records across four partitions
+and sets worker concurrency to four. Every hundredth record per partition pauses
+for 10 ms, increased to 40 ms on partition zero in multi-partition runs.
+
+Compare per-partition p99 latency to see how a slow handler affects its peers.
+Latency runs from the start of the batch send to handler completion. Both groups
+share a publisher that waits whenever either trails by at least 2,000 records
+(up to 99 more in the last batch). Throughput includes this wait, reported as
+`throttledMs`. The checkpoint time also includes polling for broker commits.
+Initial and peak heap and RSS are sampled in bytes in the shared Node process
+after warmup and after each send. Compare runs on the same machine and workload.
+
+## TypeScript consumer cost
+
+Run `bun run build:packages` and then `bun run perf:types`. The compiler checks
+the Kafka consumer fixture against emitted declarations. The report includes
+type instantiations, declaration bytes and TypeScript completion latency for
+topics, workers, policies and apps. Each probe checks that the expected method
+is discoverable. Timings include the compiler API round trip and exclude editor
+rendering. Use repeated runs on the same host for comparisons.

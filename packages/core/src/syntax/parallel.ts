@@ -10,12 +10,6 @@ declare module "../eff.js" {
       f: (a: A, b: B) => C,
     ): Eff<C, S1 | S2>;
 
-    parMap<A, S1, B, S2, C>(
-      this: Eff<A, S1>,
-      that: Eff<B, S2>,
-      f: (a: A, b: B) => C,
-    ): Eff<C, S1 | S2>;
-
     parFlatMap<A, S1, B, S2, C, S3>(
       this: Eff<A, S1>,
       that: Eff<B, S2>,
@@ -39,9 +33,6 @@ Suspend.prototype.parZipWith = function (
     ([a, b]) => f(a, b),
   );
 } as Suspend["parZipWith"];
-
-// parMap: alias for parZipWith (Scala naming)
-Suspend.prototype.parMap = Suspend.prototype.parZipWith;
 
 // parFlatMap: run both in parallel, then flatMap the combined result
 Suspend.prototype.parFlatMap = function (

@@ -3,7 +3,7 @@ import { resolveMs, type DurationInput } from "../duration.js";
 import type { Eff, Throws } from "../eff.js";
 import type { AdaptiveConcurrency } from "./adaptive-concurrency.js";
 import type { Sinkable } from "./contracts.js";
-import type { RetryPolicy } from "../retry-policy.js";
+import type { Retry } from "../retry-policy.js";
 import { workerInterval } from "./worker-settings.js";
 import {
   withWorkerPolicy,
@@ -48,14 +48,14 @@ export class WorkerPlan<
     private readonly target: Target<T, S, C>,
     private readonly applyPolicy: <H>(
       handler: Handler<T, C, H>,
-      policy?: RetryPolicy,
+      policy?: Retry,
     ) => Handler<T, C, H | PolicyError>,
-    private readonly policy?: RetryPolicy,
+    private readonly policy?: Retry,
     private readonly controller?: AdaptiveConcurrency,
   ) {}
 
   /** Retry the current delivery. The handler can run more than once. */
-  retry(policy: RetryPolicy): WorkerPlan<T, S, C, PolicyError> {
+  retry(policy: Retry): WorkerPlan<T, S, C, PolicyError> {
     return new WorkerPlan(this.target, this.applyPolicy, policy, this.controller);
   }
 

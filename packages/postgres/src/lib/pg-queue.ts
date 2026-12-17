@@ -27,7 +27,7 @@
 import type { Tx, Transactor } from "@spilne/perfect-core";
 import type { PgTx } from "./pg-transactor.js";
 import { sql } from "drizzle-orm";
-import { fail, fromPromise, succeed, suspend, type Eff, type Throws } from "@spilne/perfect-core";
+import { fail, tryPromise, succeed, suspend, type Eff, type Throws } from "@spilne/perfect-core";
 import {
   workerInteger,
   workerInterval,
@@ -220,7 +220,7 @@ export class PgQueue<T>
     value: T,
     params?: { delay?: number; headers?: Record<string, string> },
   ): Eff<void, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       async () => {
         const payload = JSON.stringify(this.codec.encode(value));
         const headers = params?.headers ? JSON.stringify(params.headers) : null;
@@ -263,7 +263,6 @@ export class PgQueue<T>
   // ---------------------------------------------------------------------------
 
   worker(options: { concurrency?: number; visibilityTimeoutSeconds?: number } = {}) {
-    const concurrency = options.concurrency ?? 1;
     const vt = options.visibilityTimeoutSeconds ?? this.defaultVtSeconds;
     workerInteger("visibilityTimeoutSeconds", vt, { max: 2147483647 });
     return queueWorker({
@@ -279,7 +278,7 @@ export class PgQueue<T>
           oldestAgeMs: row?.age == null ? null : Number(row.age),
         };
       },
-      concurrency,
+      concurrency: options.concurrency,
       source: (slots) => this.deliveries(vt, slots, true),
       context: (delivery) => delivery.metadata,
     });
@@ -299,12 +298,12 @@ export class PgQueue<T>
         this.decode(row.payload).map((value): PgQueueEnvelope<T> => ({
           value,
           ack: () =>
-            fromPromise(
+            tryPromise(
               () => this.ack(row.id, row.lockToken, requireOwner),
               (cause) => toPostgresError("queue.ack", cause),
             ),
           nack: () =>
-            fromPromise(
+            tryPromise(
               () => this.nack(row.id, row.lockToken),
               (cause) => toPostgresError("queue.nack", cause),
             ),

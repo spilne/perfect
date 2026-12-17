@@ -32,9 +32,9 @@ test("worker failure releases unacknowledged leases and stops polling", async ()
       }));
     },
   });
+  expect(() => q.worker({ concurrency: 0 })).toThrow("concurrency");
   const exit = await q
-    .worker()
-    .parallel(2)
+    .worker({ concurrency: 2 })
     .handle(() => fail("offline"))
     .runExit();
   expect(exit._tag).toBe("Failure");

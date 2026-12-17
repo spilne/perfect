@@ -1,5 +1,5 @@
-// Frozen consumer contract. Compile against the baseline before adding a new assertion.
-import { service, succeed, fail, RetryPolicy, type Eff, type Throws } from "@spilne/perfect-core";
+// Type-check consumer code against the published declarations.
+import { service, succeed, fail, Retry, type Eff, type Throws } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import type { KafkaTopic, KafkaError } from "@spilne/perfect-kafka";
 import type { PgQueue, PostgresError } from "@spilne/perfect-postgres";
@@ -18,7 +18,7 @@ type _Total = Check<Equal<typeof total, Eff<number, never>>>;
 // @ts-expect-error the service is still required
 Tax.get.run();
 const lookup = (id: string) => (id ? succeed(id) : fail({ _tag: "Missing" as const, id }));
-const retried = lookup("1").retry(RetryPolicy.exponential(100).withMaxRetries(2));
+const retried = lookup("1").retry(Retry.exponential(100).limit(2));
 type _Lookup = Check<Equal<typeof retried, Eff<string, Throws<{ _tag: "Missing"; id: string }>>>>;
 const recovered = retried.catchTag("Missing", (e) => succeed(e.id));
 type _Recovered = Check<Equal<typeof recovered, Eff<string, never>>>;
@@ -41,3 +41,16 @@ const graph = StreamTopology.source(orders)
   .map((row) => ({ id: row.key, amount: row.count }))
   .to(jobs);
 type _Graph = Check<Equal<typeof graph, BuiltTopology>>;
+
+type Core = typeof import("@spilne/perfect-core");
+type _CanonicalExports = Check<
+  Equal<
+    Extract<
+      keyof Core,
+      "RetryPolicy" | "raceAll" | "raceFirst" | "fromPromise" | "QueueShutdown" | "BunScheduler"
+    >,
+    never
+  >
+>;
+type _CanonicalStream = Check<Equal<Extract<keyof typeof Stream, "repeatWith">, never>>;
+type _CanonicalRetry = Check<Equal<Extract<keyof Retry, "withMaxRetries">, never>>;

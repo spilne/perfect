@@ -89,8 +89,7 @@ A failure that settles first wins too:
 `race([sleep(1).flatMap(() => fail("E")), sleep(5).map(() => "ok")])` fails
 with `"E"`. A failure raised while a loser is torn down, such as a finalizer
 that fails, fails the race even when the winner succeeded (see
-[Structured teardown](#structured-teardown)). `raceFirst` is a deprecated
-alias of `race`.
+[Structured teardown](#structured-teardown)).
 
 `raceSuccess(effects[])` is the variant where a failure doesn't end the race:
 the first effect to **succeed** wins, and it fails only when every effect has

@@ -199,7 +199,6 @@ export class DistributedRunner {
         return {
           itemsProcessed: allMetrics.reduce((s, m) => s + m.itemsProcessed, 0),
           itemsPerSecond: allMetrics.reduce((s, m) => s + m.itemsPerSecond, 0),
-          bufferStats: allMetrics.flatMap((m) => m.bufferStats),
           dedupeSize: allMetrics.reduce((s, m) => s + m.dedupeSize, 0),
           activeWindows: allMetrics.reduce((s, m) => s + m.activeWindows, 0),
           joinBufferSize: allMetrics.reduce((s, m) => s + m.joinBufferSize, 0),

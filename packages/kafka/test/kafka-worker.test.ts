@@ -13,7 +13,15 @@ import {
 
 const topic = TopicName("orders");
 const transient = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
-function setup(failures: number, failCommit = false, live = false) {
+function setup(
+  failures: number,
+  options: {
+    startupFailure?: Error;
+    failCommit?: boolean;
+    live?: boolean;
+    closeFailure?: Error;
+  } = {},
+) {
   const restartSettings: (boolean | undefined)[] = [];
   const events: string[] = [];
   const disconnected = Promise.withResolvers<void>();
@@ -24,23 +32,24 @@ function setup(failures: number, failCommit = false, live = false) {
     producer() {
       throw new Error("consumer only");
     },
-    consumer(options): KafkaConsumer {
-      restartSettings.push(options.restartOnCrash);
+    consumer(config): KafkaConsumer {
+      restartSettings.push(config.restartOnCrash);
       return {
         async connect() {
           events.push("open");
-          if (failures-- > 0) throw transient;
+          if (failures-- > 0) throw options.startupFailure ?? transient;
         },
         async disconnect() {
           events.push("close");
           disconnected.resolve();
+          if (options.closeFailure && events.length === 2) throw options.closeFailure;
         },
         async subscribe(params) {
           expect(params.fromBeginning).toBe(true);
         },
         async commitOffsets(rows) {
           events.push("commit " + rows[0]!.offset);
-          if (failCommit) throw transient;
+          if (options.failCommit) throw transient;
         },
         async *stream() {
           yield {
@@ -48,7 +57,7 @@ function setup(failures: number, failCommit = false, live = false) {
             partition: PartitionId(0),
             message: { key: null, value: '{"id":42}', offset: KafkaOffset("5"), timestamp: "0" },
           };
-          if (live) await disconnected.promise;
+          if (options.live) await disconnected.promise;
         },
       };
     },
@@ -153,7 +162,7 @@ test("draining waits for the in-flight write before the last offset flush", asyn
 });
 
 test("drain reports a failed final offset flush", async () => {
-  const { worker, events } = setup(0, true, true);
+  const { worker, events } = setup(0, { failCommit: true, live: true });
   const samples: KafkaWorkerHealth[] = [];
   worker.monitor({
     onSample: (sample) => {
@@ -203,4 +212,40 @@ test("the lifecycle handle retains final broker and delivery counters", async ()
   await handle.exit;
   expect(handle.health()).toEqual({ state: "succeeded", status: "stopped" });
   expect(handle.metrics()).toMatchObject({ kind: "worker", closed: true, commits: 1, handled: 1 });
+});
+
+test("recovery checks both the original fault and the failed unsubscribe", async () => {
+  for (const error of [transient, new Error("invalid credentials")]) {
+    const { worker, events } = setup(1, { closeFailure: error });
+    const result = await runExit(
+      worker.recover({ times: 1, initialDelayMs: 1 }).handle(() => sync(() => {})),
+    );
+    expect(result._tag).toBe(error === transient ? "Success" : "Failure");
+    expect(events.filter((e) => e === "open")).toHaveLength(error === transient ? 2 : 1);
+  }
+});
+
+test("retry exhausted driver operations only when their underlying faults are transient", async () => {
+  const aggregate = (...errors: Error[]) =>
+    Object.assign(new AggregateError(errors, "fetch failed"), { code: "PLT_KFK_MULTIPLE" });
+  const timeout = Object.assign(new Error("request timed out"), { canRetry: true });
+  const userError = (message: string) =>
+    Object.assign(new Error(message), { code: "PLT_KFK_USER", canRetry: false });
+  const missingBroker = userError("Cannot find broker with node id 2");
+  for (const [startupFailure, retry] of [
+    [aggregate(timeout, missingBroker), true],
+    [aggregate(missingBroker, userError("Invalid group")), false],
+    [new Error(missingBroker.message), false],
+    [aggregate(timeout, aggregate(timeout)), true],
+    [aggregate(timeout, new Error("unauthorized")), false],
+    [aggregate(), false],
+    [new Error("Broker not connected"), true],
+    [new Error("Invalid metadata"), false],
+  ] as const) {
+    const { worker } = setup(1, { startupFailure });
+    const result = await runExit(
+      worker.recover({ times: 1, initialDelayMs: 1 }).handle(() => sync(() => {})),
+    );
+    expect(result._tag).toBe(retry ? "Success" : "Failure");
+  }
 });

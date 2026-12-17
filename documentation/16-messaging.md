@@ -383,6 +383,29 @@ be represented as a safe integer.
 
 ### Diagnose Kafka stalls
 
+Pass `diagnoseKafka(sample)` a live monitor sample to get current findings.
+Log the topic, group and partition alongside each suggested action. A historical
+commit failure alone does not mean the worker is still stalled.
+
+```ts
+import { diagnoseKafka } from "@spilne/perfect-kafka";
+
+const monitored = orders.worker().monitor({
+  stallAfterMs: 60_000,
+  onSample(sample) {
+    for (const { reason, action, partition } of diagnoseKafka(sample)) {
+      console.warn({ topic: sample.topic, group: sample.group,
+        partition: partition?.partition, reason, action });
+    }
+  },
+});
+```
+
+For Grafana, import `examples/observability/kafka-workers.json` from the repository.
+Select a Prometheus datasource that receives the OpenTelemetry worker metrics
+with dots translated to underscores. Check sampling failures before relying on
+the last reported lag.
+
 Inspect `sample.recentEvents` for the last 32 ownership changes, rebalance
 signals, heartbeat faults and failed commits in this subscription. Each entry
 includes a wall-clock time and the gap since the last observed heartbeat.
@@ -436,15 +459,12 @@ interface Order {
   amount: number;
 }
 
-const orders = kafkaConfig<Order>()
-  .client(
-    createKafkajsClient({
-      brokers: ["localhost:9092"],
-      clientId: "billing-service",
-    }),
-  )
-  .topic("orders")
-  .group("billing")
+const orders = kafkaConfig<Order>({
+  client: createKafkajsClient("localhost:9092"),
+  topic: "orders",
+  group: "billing",
+})
+  .onMissingOffset("earliest")
   .consumer({ sessionTimeout: 30_000 })
   .build();
 
@@ -467,7 +487,7 @@ try {
 brands their identifiers. `batchEmit(true)` preserves callback-driver fetch
 batches as native Stream chunks.
 
-For a validated topic, supply a schema with `safeParse`. A Zod object schema
+The type parameter checks application code at compile time. For runtime validation, supply a schema with `safeParse`. A Zod object schema
 works directly. TypeScript infers the handler input and checks published values.
 
 ```ts
@@ -518,7 +538,9 @@ await billing.orDie().run();
 
 `persistOrder` returns a Perfect effect. The worker acknowledges a record
 when that effect succeeds. Recovery retries qualifying subscription and
-commit failures with bounded exponential backoff and jitter. Put retries
+commit failures with bounded exponential backoff and jitter. If the final
+flush fails during recovery, every failure must qualify for a retry. A
+standalone shutdown error is reported to the caller. Put retries
 for business operations inside the handler. Monitoring reports per-partition
 lag, assignment, commit counts and latency, rebalance events, and the last
 heartbeat signal the driver exposed. An idle partition with zero lag does
@@ -526,8 +548,7 @@ not trigger a stall. See the [worker options](../packages/kafka/README.md#run-a-
 for sampling costs, defaults, and retry rules.
 
 Use `.consumer({ rebalanceTimeout: 60_000 })` for the time to rejoin a group
-with KafkaJS or classic Platformatic groups. The legacy `maxPollInterval`
-option maps to that same setting. Neither option sets a handler deadline.
+with KafkaJS or classic Platformatic groups. This setting does not set a handler deadline.
 Platformatic's `consumer` protocol bypasses these classic group overrides.
 Check handler latency, heartbeat gaps and group membership changes together
 before changing timeouts.
@@ -539,12 +560,12 @@ same partition. A worker can process separate partitions concurrently while
 keeping each partition sequential.
 
 ```ts
-import { fromPromise } from "@spilne/perfect-core";
+import { tryPromise } from "@spilne/perfect-core";
 
 const worker = orders.processPartitioned(
   { concurrency: 8, maxInFlight: 128, commitIntervalMs: 1_000 },
   (order, { topic, partition, offset }) =>
-    fromPromise(
+    tryPromise(
       () => saveOrderAsync(order, { idempotencyKey: `${topic}/${partition}/${offset}` }),
       (cause) => cause,
     ),

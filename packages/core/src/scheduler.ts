@@ -97,9 +97,6 @@ export class AsyncScheduler implements Scheduler {
   }
 }
 
-/** @deprecated Old name of {@link AsyncScheduler}. */
-export const BunScheduler = AsyncScheduler;
-
 export class SyncScheduler implements Scheduler {
   private queue: Array<() => void> = [];
   // Position of the next task to run. It's a field (not a local variable)

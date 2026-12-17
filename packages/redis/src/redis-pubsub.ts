@@ -1,5 +1,5 @@
 import { Queue as QueueNS, fail, runSync, succeed, sync } from "@spilne/perfect-core";
-import type { Eff, PubSub, Queue, QueueClosed, Throws } from "@spilne/perfect-core";
+import type { Eff, PubSub, Queue, Throws } from "@spilne/perfect-core";
 import type { Codec } from "@spilne/perfect-core/connect";
 import { JsonCodec } from "@spilne/perfect-core/connect";
 import { Stream } from "@spilne/perfect-core/stream";
@@ -82,20 +82,18 @@ export class RedisPubSub<A> implements PubSub<A, Throws<RedisError>> {
     );
   }
 
-  get subscribe(): Eff<Stream<A, Throws<RedisError> | Throws<QueueClosed>>, Throws<RedisError>> {
+  get subscribe(): Eff<Stream<A, Throws<RedisError>>, Throws<RedisError>> {
     return this.createSubscription({ target: this.channel, pattern: false });
   }
 
-  subscribePattern(
-    pattern: string,
-  ): Eff<Stream<A, Throws<RedisError> | Throws<QueueClosed>>, Throws<RedisError>> {
+  subscribePattern(pattern: string): Eff<Stream<A, Throws<RedisError>>, Throws<RedisError>> {
     return this.createSubscription({ target: pattern, pattern: true });
   }
 
   private createSubscription(params: {
     target: string;
     pattern: boolean;
-  }): Eff<Stream<A, Throws<RedisError> | Throws<QueueClosed>>, Throws<RedisError>> {
+  }): Eff<Stream<A, Throws<RedisError>>, Throws<RedisError>> {
     return QueueNS.bounded<SubscriptionEvent<A>>(this.bufferCapacity).flatMap((queue) => {
       const buffer: SubscriptionBuffer<A> = {
         queue,

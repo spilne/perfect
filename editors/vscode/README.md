@@ -10,7 +10,7 @@ needed. Works alongside the default TypeScript support.
 - Highlights `eff(($) => …)`, `$(…)` bind, and for-comprehension binds (inside
   valid-TS blocks)
 - Effect constructors: `succeed`, `fail`, `fork`, `forkDaemon`, `uninterruptible`,
-  `race`, `raceAll`, `timeout`, `timeoutFail`, `onExit`, `acquireRelease`, etc.
+  `race`, `allSettled`, `timeout`, `timeoutFail`, `onExit`, `acquireRelease`, etc.
 - Fluent methods: `.flatMap`, `.catch`, `.orDie`, `.option`, `.tapError`, `.ensuring`,
   `.onExit`, `.timeout`, and the rest of the algebra
 - Types: `Eff`, `Throws`, `Needs`, `Exit`, `Cause`, `Stream`, `Chunk`, `Pipe`, `Fiber`

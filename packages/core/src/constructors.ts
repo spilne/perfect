@@ -13,7 +13,7 @@ import {
 import { Fiber } from "./fiber.js";
 import type { Clock } from "./clock.js";
 import { type Exit, Exit as ExitNS } from "./exit.js";
-import { RetryPolicy, runRetry as runRetryUnified } from "./retry-policy.js";
+import { Retry, runRetry as runRetryUnified } from "./retry-policy.js";
 
 export function succeed<A>(value: A): Eff<A, never> {
   return new Suspend(Op.Succeed, value, null) as Eff<A, never>;
@@ -71,11 +71,8 @@ export function async<A, E = never>(
   return new Suspend(Op.Async, register, waitLabel) as Eff<A, WithError<never, E>>;
 }
 
-// alias: fromPromise — same as tryPromise (matches the "from*" naming family).
-export const fromPromise: typeof tryPromise = (...args) => tryPromise(...args);
-
 /**
- * The promise behind each effect made by tryPromise/fromPromise, so the
+ * The promise behind each effect made by tryPromise, so the
  * thenable shim can detect "this is just a Promise wrapper" and skip the
  * fiber spawn — directly awaiting the underlying Promise instead.
  */
@@ -288,16 +285,9 @@ export function raceSuccess<E extends Eff<unknown, unknown>[]>(
 
 const NEVER: Eff<never, never> = new Suspend(Op.Async, () => {}, null) as Eff<never, never>;
 
-/** @deprecated Same as {@link race}. Use `race`. */
-export function raceFirst<E extends Eff<unknown, unknown>[]>(
-  effects: [...E],
-): Eff<InferValue<E[number]>, InferEffects<E[number]>> {
-  return race(effects);
-}
-
 // Race two effects and wrap the winner in Either — tells you who won.
 // Accepts either positional args or a [left, right] tuple for consistency
-// with the array form used by race / raceFirst / raceAll.
+// with the array form used by race and allSettled.
 export function raceEither<A, S1, B, S2>(
   effects: [Eff<A, S1>, Eff<B, S2>],
 ): Eff<{ _tag: "Left"; left: A } | { _tag: "Right"; right: B }, S1 | S2>;
@@ -316,7 +306,7 @@ export function raceEither(...args: unknown[]): Eff<unknown, unknown> {
   ]);
 }
 
-export { allSettled, raceAll } from "./combinators.js";
+export { allSettled } from "./combinators.js";
 
 export function timeoutOption<A, S>(eff: Eff<A, S>, ms: DurationInput): Eff<A | undefined, S> {
   return race([
@@ -399,7 +389,7 @@ export interface RetryConfig<E = unknown> {
    * Defaults to always-true (retry all typed errors).
    * Defects and interrupts never retry — they indicate something
    * unexpected (bug, OOM) or a deliberate cancellation. Use
-   * `retryAllCause` (or `RetryPolicy.whenCause`) if you explicitly
+   * `retryAllCause` (or `Retry.whenCause`) if you explicitly
    * want defect-aware retry.
    */
   when?: (error: E) => boolean;
@@ -413,17 +403,17 @@ export interface RetryConfig<E = unknown> {
 }
 
 // Two spellings, one implementation: the declarative config dict is
-// translated by RetryPolicy.fromConfig and run by the same applier as a
+// translated by Retry.fromConfig and run by the same applier as a
 // hand-built policy.
-export function retry<A, S>(eff: Eff<A, S>, policy: RetryPolicy): Eff<A, S>;
+export function retry<A, S>(eff: Eff<A, S>, policy: Retry): Eff<A, S>;
 // RetryConfig<ErrorsOf<S>> so `when` receives the effect's real error type.
 export function retry<A, S>(eff: Eff<A, S>, config: RetryConfig<ErrorsOf<S>>): Eff<A, S>;
 export function retry<A, S>(
   eff: Eff<A, S>,
-  policyOrConfig: RetryConfig<ErrorsOf<S>> | RetryPolicy,
+  policyOrConfig: RetryConfig<ErrorsOf<S>> | Retry,
 ): Eff<A, S> {
   return runRetryUnified(
     eff,
-    policyOrConfig instanceof RetryPolicy ? policyOrConfig : RetryPolicy.fromConfig(policyOrConfig),
+    policyOrConfig instanceof Retry ? policyOrConfig : Retry.fromConfig(policyOrConfig),
   );
 }

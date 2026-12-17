@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Cause, RetryPolicy, Stream, TaggedError, run, runExit, sync } from "../src";
+import { Cause, Retry, Stream, TaggedError, run, runExit, sync } from "../src";
 
 class RetrySourceError extends TaggedError("RetrySourceError")<{
   readonly attempt: number;
@@ -20,7 +20,7 @@ describe("Stream.retryFrom", () => {
             finalizers++;
           }),
         );
-      }, RetryPolicy.recurs(4))
+      }, Retry.recurs(4))
         .toArray()
         .orDie(),
     );
@@ -46,7 +46,7 @@ describe("Stream.retryFrom", () => {
             finalizers++;
           }),
         );
-      }, RetryPolicy.recurs(2))
+      }, Retry.recurs(2))
         .toArray()
         .orDie(),
     );
@@ -67,7 +67,7 @@ describe("Stream.retryFrom", () => {
             finalizers++;
           }),
         );
-      }, RetryPolicy.recurs(2)).toArray(),
+      }, Retry.recurs(2)).toArray(),
     );
 
     expect(builds).toBe(3);
@@ -88,7 +88,7 @@ describe("Stream.retryFrom", () => {
               finalizers++;
             }),
           ),
-        RetryPolicy.recurs(2),
+        Retry.recurs(2),
       )
         .take(1)
         .toArray(),
@@ -104,7 +104,7 @@ describe("Stream.retryFrom", () => {
       Stream.retryFrom(() => {
         builds++;
         throw new Error("defect");
-      }, RetryPolicy.recurs(3)).toArray(),
+      }, Retry.recurs(3)).toArray(),
     );
 
     expect(builds).toBe(1);

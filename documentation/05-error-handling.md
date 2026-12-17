@@ -207,7 +207,7 @@ or `onExit`, not in `.catchAllCause`.
 | You want `retry` to retry it | You don't want `retry` to retry it |
 
 `retry` only retries `Throws<E>` failures by default. Defects don't retry —
-use `.retryAllBy(...)` or a `RetryPolicy.whenCause(...)` policy to opt in.
+use `.retryAllBy(...)` or a `Retry.recurs(3).whenCause(...)` policy to opt in.
 
 ## API summary
 
