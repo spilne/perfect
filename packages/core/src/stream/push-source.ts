@@ -42,10 +42,36 @@ export function pushOptions(arg: number | PushOptions | undefined): Required<Pus
   return { bufferSize, overflow: options.overflow ?? "backpressure" };
 }
 
+interface PushMode<A, T> {
+  readonly empty?: (item: T) => boolean;
+  readonly single: (item: T) => Chunk<A>;
+  readonly take: (buffer: Deque<T>) => Chunk<A>;
+  readonly restore: (buffer: Deque<T>, chunk: Chunk<A>) => void;
+}
+
+// A value source batches the buffered values on demand. A chunk source
+// preserves the producer's boundaries, including on interrupted handoffs.
+export const valuesMode = {
+  single: <A>(value: A) => Chunk.single(value),
+  take: <A>(buffer: Deque<A>) => Chunk.fromArray(buffer.drain()),
+  restore<A>(buffer: Deque<A>, chunk: Chunk<A>) {
+    const rest = buffer.drain();
+    for (const value of chunk) buffer.push(value);
+    for (const item of rest) buffer.push(item);
+  },
+};
+
+export const chunksMode = {
+  empty: <A>(chunk: Chunk<A>) => chunk.isEmpty,
+  single: <A>(chunk: Chunk<A>) => chunk,
+  take: <A>(buffer: Deque<Chunk<A>>) => buffer.shift()!,
+  restore<A>(buffer: Deque<Chunk<A>>, chunk: Chunk<A>) {
+    buffer.insert(0, chunk);
+  },
+};
+
 export function pushStream<A, T, S>(params: {
-  // true: emit() takes a whole Chunk, and each chunk becomes one step.
-  // false: emit() takes one value, and a pull takes everything buffered.
-  readonly chunked: boolean;
+  readonly mode: PushMode<A, T>;
   readonly options: Required<PushOptions>;
   readonly register: (
     emit: (item: T) => EmitResult,
@@ -53,7 +79,7 @@ export function pushStream<A, T, S>(params: {
     failStream: (error: unknown) => void,
   ) => Eff<(() => void) | void, S>;
 }): Stream<A, S> {
-  const { chunked, register } = params;
+  const { mode, register } = params;
   const { bufferSize, overflow } = params.options;
 
   // Stream.suspend gives every run its own buffer and its own cleanup.
@@ -95,14 +121,6 @@ export function pushStream<A, T, S>(params: {
       if (cleanup) cleanup();
     };
 
-    const asChunk = (item: T): Chunk<A> =>
-      chunked ? (item as unknown as Chunk<A>) : Chunk.single(item as unknown as A);
-
-    const takeChunk = (): Chunk<A> =>
-      chunked
-        ? (buffer.shift() as unknown as Chunk<A>)
-        : Chunk.fromArray(buffer.drain() as unknown as A[]);
-
     // Hand a chunk to the waiting pull. If that pull's fiber is interrupted
     // before it uses the chunk, the chunk comes back here (giveBack).
     const deliver = (chunk: Chunk<A>): void => {
@@ -117,20 +135,14 @@ export function pushStream<A, T, S>(params: {
         deliver(chunk);
         return;
       }
-      if (chunked) {
-        buffer.insert(0, chunk as unknown as T);
-        return;
-      }
-      const rest = buffer.drain();
-      for (const value of chunk) buffer.push(value as unknown as T);
-      for (const item of rest) buffer.push(item);
+      mode.restore(buffer, chunk);
     };
 
     const pushEmit = (item: T): EmitResult => {
       if (closed) return;
-      if (chunked && (item as unknown as Chunk<A>).isEmpty) return;
+      if (mode.empty?.(item)) return;
       if (waiter !== null) {
-        deliver(asChunk(item));
+        deliver(mode.single(item));
         return;
       }
       if (buffer.length >= bufferSize) {
@@ -170,7 +182,7 @@ export function pushStream<A, T, S>(params: {
           Op.Async,
           (resume: (eff: Eff<Step<A>, unknown>, onDiscard?: () => void) => void) => {
             if (buffer.length > 0) {
-              const chunk = takeChunk();
+              const chunk = mode.take(buffer);
               if (buffer.length < bufferSize) wakeProducers();
               resume(succeed(emit(chunk, next())), () => giveBack(chunk));
               return;

@@ -148,13 +148,12 @@ the experimental `for { ... } yield` syntax.
 
 | Function        | When to use                                                   |
 | --------------- | ------------------------------------------------------------- |
-| `runSync(eff)`  | Sync only — throws if the effect suspends.                    |
-| `run(eff)`      | Returns `Promise<A>`, rejects with squashed cause on failure. |
-| `runExit(eff)`  | Returns `Promise<Exit<unknown, A>>` — preserves the full failure cause.                 |
-| `runFiber(eff)` | Returns a `Fiber` you can join, interrupt, race.               |
+| `app.runSync()`  | Sync only — throws if the effect suspends.                    |
+| `app.run()`      | Returns `Promise<A>`, rejects with squashed cause on failure. |
+| `app.runExit()`  | Returns `Promise<Exit<unknown, A>>` — preserves the full failure cause.                 |
+| `app.runFiber()` | Returns a `Fiber` you can join, interrupt, race.               |
 
-Each runner is also available as a fluent method, so a chain can close on
-itself instead of wrapping in a call:
+Finish a chain with the runner that fits the application boundary.
 
 ```ts
 const value = await succeed(21)
@@ -162,8 +161,8 @@ const value = await succeed(21)
   .run(); // → 42
 ```
 
-`eff.run()`, `.runSync()`, `.runExit()`, and `.runFiber()` are exactly equivalent
-to the free functions — pick whichever reads better at the call site.
+`app.run(options)` delegates to the standalone helper `run(app, options)`.
+Use `app.run({ signal })` to interrupt work when a request or process stops.
 
 ### `await` on an effect (opt-in)
 

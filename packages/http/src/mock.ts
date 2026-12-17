@@ -237,10 +237,18 @@ export class MockHttpClient extends AbstractHttpClient {
     });
   }
 
-  getResponse<T = ReadableStream<Uint8Array>, _E = string>(
+  getResponse(
     path: string | URL,
-    options?: RequestOptions<_E> & { decoder?: ResponseDecoder<T> },
-  ): Eff<HttpResponse<T>, Throws<HttpClientError>> {
+    options?: RequestOptions<unknown> & { decoder?: undefined },
+  ): Eff<HttpResponse<ReadableStream<Uint8Array>>, Throws<HttpClientError>>;
+  getResponse<T, E = string>(
+    path: string | URL,
+    options: RequestOptions<E> & { decoder: ResponseDecoder<T> },
+  ): Eff<HttpResponse<T>, Throws<HttpClientError>>;
+  getResponse<E>(
+    path: string | URL,
+    options?: RequestOptions<E> & { decoder?: ResponseDecoder<unknown> },
+  ): Eff<HttpResponse<unknown>, Throws<HttpClientError>> {
     return suspend(() => {
       const p = typeof path === "string" ? path : path.toString();
       this.recordCall({
@@ -253,7 +261,7 @@ export class MockHttpClient extends AbstractHttpClient {
       const raw = entry
         ? this.resolveEntry(entry, this.calls[this.calls.length - 1]!)
         : this.defaultResponse;
-      if (isHttpClientError(raw)) return fail(raw) as Eff<HttpResponse<T>, Throws<HttpClientError>>;
+      if (isHttpClientError(raw)) return fail(raw);
       // Build a real response and run the decoder on it, like the real
       // client, so the body has the type the caller asked for (a byte stream
       // by default, or whatever the decoder returns).
@@ -263,8 +271,8 @@ export class MockHttpClient extends AbstractHttpClient {
         status: 200,
         headers: { "content-type": contentType },
       });
-      const decoder = (options?.decoder ?? binaryDecoder) as ResponseDecoder<T>;
-      return decodeResponse(response, decoder).map((body): HttpResponse<T> => ({
+      const decoder = options?.decoder ?? binaryDecoder;
+      return decodeResponse(response, decoder).map((body): HttpResponse<unknown> => ({
         status: 200,
         headers: response.headers,
         contentType,

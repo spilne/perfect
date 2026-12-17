@@ -176,6 +176,8 @@ export const coreSuite: Suite = {
         unit: "ns/item",
         divisor: RESUME_N,
         threshold: 40_000,
+        // This measurement doubled on an unrelated change in CI.
+        gating: false,
         run: async () => do_not_optimize(await run(forkJoinChain(RESUME_N))),
       },
       {

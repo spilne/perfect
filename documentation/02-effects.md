@@ -42,15 +42,15 @@ const e = tryPromise((signal) => fetch("/api/users", { signal }), (e) => e);
 
 | Runner | When to use |
 |---|---|
-| `runSync(eff)` | synchronous-only programs (throws if the effect suspends) |
-| `run(eff)` | returns `Promise<A>`, rejects with squashed cause on failure |
-| `runExit(eff)` | returns `Promise<Exit<unknown, A>>` — preserves the full failure cause; you switch on the exit |
-| `runFiber(eff)` | returns a `Fiber` you can join, interrupt, race externally |
+| `app.runSync()` | synchronous-only programs (throws if the effect suspends) |
+| `app.run()` | returns `Promise<A>`, rejects with squashed cause on failure |
+| `app.runExit()` | returns `Promise<Exit<unknown, A>>` — preserves the full failure cause; you switch on the exit |
+| `app.runFiber()` | returns a `Fiber` you can join, interrupt, race externally |
 
-Use `runExit` when you need to inspect the failure structure (typed error,
+Use `app.runExit()` when you need to inspect the failure structure (typed error,
 defect, interrupt) instead of catching squashed exceptions.
 
-`run` and `runExit` take `{ signal }`: aborting the signal interrupts the
+`app.run()` and `app.runExit()` take `{ signal }`: aborting the signal interrupts the
 effect, and its finalizers run. `run` then rejects with an `Error`
 "Interrupted", and `runExit` returns a failure whose cause is `Interrupt`.
 This connects an effect to whatever already cancels work with an
@@ -58,7 +58,7 @@ AbortSignal, such as a request handler:
 
 ```ts
 // Stop the work when the client goes away.
-const report = await run(buildReport(id), { signal: request.signal });
+const report = await buildReport(id).run({ signal: request.signal });
 ```
 
 ## Effect tags
@@ -67,7 +67,7 @@ The `S` channel is a union of opaque marker types — Perfect peels them off as
 you handle them.
 
 ```ts
-import { fail, provide, run, service, succeed } from "@spilne/perfect-core";
+import { fail, provide, service, succeed } from "@spilne/perfect-core";
 
 interface User { name: string }
 interface Db { user: User }
@@ -82,7 +82,7 @@ const fetchUser = (id: number) => Db.get.flatMap((db) =>
 const safe = fetchUser(1).catch(() => succeed({ name: "anonymous" }));
 // Supply the named dependency; the result is Eff<User, never>.
 const wired = provide(safe, Db, { user: { name: "Ada" } });
-await run(wired);
+await wired.run();
 ```
 
 Calling `run` on an effect that still has unhandled `Throws` or `Needs`
@@ -156,8 +156,8 @@ the fiber, so any thrown exception becomes a defect (`Cause.Die`).
 const lazy = sync(() => Math.random());
 
 // Two runs → two different values
-runSync(lazy); // e.g. 0.42
-runSync(lazy); // e.g. 0.91
+lazy.runSync(); // e.g. 0.42
+lazy.runSync(); // e.g. 0.91
 ```
 
 ## Pitfalls

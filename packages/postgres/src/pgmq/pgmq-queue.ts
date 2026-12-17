@@ -16,7 +16,7 @@ import {
   type Tx,
 } from "@spilne/perfect-core";
 import { Stream, type SchemaParser } from "@spilne/perfect-core/stream";
-import { JsonCodec } from "@spilne/perfect-core/connect";
+import { JsonCodec, queueWorker } from "@spilne/perfect-core/connect";
 import type {
   Streamable,
   Sinkable,
@@ -122,11 +122,25 @@ export interface PgmqQueueConfig<T> {
   onSchemaError?: PgmqOnSchemaError;
 }
 
+export interface PgmqWorkerOptions {
+  readonly concurrency?: number;
+  readonly visibilityTimeoutSeconds?: number;
+  readonly pollIntervalMs?: number;
+  readonly ackMode?: AckMode;
+}
+
+export type PgmqMetadata = Pick<PgmqRecord, "msgId" | "readCt" | "enqueuedAt" | "headers"> & {
+  readonly topic: string;
+  readonly partition: 0;
+  readonly offset: string;
+};
+
 export interface PgmqEnvelope<T> extends TransactionalEnvelope<
   T,
   Throws<PgmqQueueError>,
   DrizzleDb
 > {
+  readonly metadata: PgmqMetadata;
   extendVisibility(vtSeconds: number): Eff<void, Throws<PgmqQueueError>>;
 }
 
@@ -180,11 +194,15 @@ export class PgmqQueue<T>
    * `onSchemaError`.
    */
   private decodeAndValidate(raw: unknown): { ok: true; value: T } | { ok: false; error: unknown } {
-    const decoded = this.codec.decode(raw);
-    if (!this.schema) return { ok: true, value: decoded };
-    const result = this.schema.safeParse(decoded);
-    if (result.success) return { ok: true, value: result.data };
-    return { ok: false, error: result.error };
+    try {
+      const decoded = this.codec.decode(raw);
+      if (!this.schema) return { ok: true, value: decoded };
+      const result = this.schema.safeParse(decoded);
+      if (result.success) return { ok: true, value: result.data };
+      return { ok: false, error: result.error };
+    } catch (error) {
+      return { ok: false, error };
+    }
   }
 
   /**
@@ -332,6 +350,25 @@ export class PgmqQueue<T>
   // Acknowledgeable<T> — subscribe with manual ack/nack
   // ---------------------------------------------------------------------------
 
+  worker(options: PgmqWorkerOptions = {}) {
+    const concurrency = options.concurrency ?? 1;
+    const vt = options.visibilityTimeoutSeconds ?? this.defaultVt;
+    const pollIntervalMs = options.pollIntervalMs ?? this.defaultPollIntervalMs;
+    if (!Number.isSafeInteger(vt) || vt < 1)
+      throw new RangeError("visibilityTimeoutSeconds must be a positive integer");
+    if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 0)
+      throw new RangeError("pollIntervalMs must be a non-negative integer");
+    return queueWorker({
+      concurrency,
+      source: this.subscribeAck({
+        readMode: { _tag: this.fifo ? "grouped-head" : "standard", vt, qty: concurrency },
+        pollIntervalMs,
+        ackMode: options.ackMode,
+      }),
+      context: ({ metadata, extendVisibility }) => ({ ...metadata, extendVisibility }),
+    });
+  }
+
   subscribeAck(params?: {
     group?: ConsumerGroup;
     readMode?: ReadMode;
@@ -349,11 +386,17 @@ export class PgmqQueue<T>
         : { _tag: "standard", vt: this.defaultVt, qty: this.defaultQty });
 
     const ack = async (target: DrizzleDb, msgId: number): Promise<void> => {
-      if (ackMode === "archive") {
-        await pgmq.archive(target, queue, msgId);
-      } else {
-        await pgmq.deleteMessage(target, queue, msgId);
-      }
+      const acknowledged =
+        ackMode === "archive"
+          ? await pgmq.archive(target, queue, msgId)
+          : await pgmq.deleteMessage(target, queue, msgId);
+      if (!acknowledged) throw new Error("PGMQ could not acknowledge message " + msgId);
+    };
+
+    const setVisibility = async (id: number, seconds: number) => {
+      const updated = await pgmq.setVt(db, queue, id, seconds);
+      if (!updated || updated.msgId !== id)
+        throw new Error("PGMQ could not update visibility for message " + id);
     };
 
     const envelopeFor = (record: PgmqRecord<unknown>, value: T): PgmqEnvelope<T> => ({
@@ -367,12 +410,12 @@ export class PgmqQueue<T>
       ackInTransaction: (transaction) => ack(transaction, record.msgId),
       nack: () =>
         fromPromise(
-          () => pgmq.setVt(db, queue, record.msgId, 1).then(() => {}),
+          () => setVisibility(record.msgId, 1),
           (cause) => toPgmqQueueError("pgmq.nack", cause),
         ),
       extendVisibility: (vtSeconds) =>
         fromPromise(
-          () => pgmq.setVt(db, queue, record.msgId, vtSeconds).then(() => {}),
+          () => setVisibility(record.msgId, vtSeconds),
           (cause) => toPgmqQueueError("pgmq.extendVisibility", cause),
         ),
       metadata: {

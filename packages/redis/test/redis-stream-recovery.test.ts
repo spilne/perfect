@@ -1,3 +1,4 @@
+import { run } from "@spilne/perfect-core";
 import { describe, expect, test } from "bun:test";
 import { RedisStream } from "../src/redis-stream";
 import type { RedisClient } from "../src/redis-client";
@@ -59,4 +60,55 @@ describe("RedisStream recovery", () => {
     expect(result.entries).toHaveLength(5);
     expect(fake.maxPendingInFlight()).toBe(5);
   });
+});
+
+test("empty claim pages don't block recovery on a quiet stream", async () => {
+  const starts: string[] = [];
+  const redis = fakeRedis(1).redis;
+  Object.assign(redis, {
+    duplicate: () => redis,
+    disconnect: () => {},
+    xreadgroup: async () => {
+      throw Error("blocked before finishing scan");
+    },
+    xautoclaim: async (_s: string, _g: string, _c: string, _idle: number, start: string) => {
+      starts.push(start);
+      return start === "0-0" ? ["2-0", []] : ["0-0", [["2-0", ["data", "42"]]]];
+    },
+  });
+  const stream = RedisStream.make<number>({
+    redis,
+    stream: "jobs",
+    group: "workers",
+    consumer: "me",
+    blockMs: 0,
+    recovery: { minIdleMs: 100 },
+  });
+  expect(
+    await run(
+      stream
+        .subscribeAck()
+        .take(1)
+        .map((e) => e.value)
+        .toArray()
+        .orDie(),
+    ),
+  ).toEqual([42]);
+  expect(starts).toEqual(["0-0", "2-0"]);
+});
+
+test("XPENDING fallback advances past fresh entries without losing ID precision", async () => {
+  const redis = fakeRedis(0).redis;
+  Object.assign(redis, {
+    xautoclaim: undefined,
+    xpending: async () => [["123-9007199254740993", "worker", 5, 1]],
+  });
+  const stream = RedisStream.make<number>({
+    redis,
+    stream: "jobs",
+    group: "workers",
+    consumer: "me",
+  });
+  const page = await run(stream.recoverPending({ minIdleMs: 100, count: 1 }).orDie());
+  expect(page.nextStart).toBe("123-9007199254740994");
 });

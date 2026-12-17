@@ -4,7 +4,6 @@ import {
   all,
   FiberDiagnostics,
   Deferred,
-  runFiber,
   awaitFiber,
   Stream,
   TestClock,
@@ -40,7 +39,7 @@ assertEq(await warehouse.get.commit().run(), 1);
 // >>> example: inspect-waits
 const signal = await Deferred.make<void>().run();
 const monitor = FiberDiagnostics.start();
-const worker = runFiber(all([signal.await, signal.await]));
+const worker = all([signal.await, signal.await]).runFiber();
 try {
   await new Promise((resolve) => setTimeout(resolve, 0));
   const blocked = monitor.snapshot().filter((row) => row.wait === "Deferred.await");

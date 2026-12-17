@@ -24,14 +24,15 @@ declare global {
   }
 }
 
+type AdapterConsumerOptions<T> = T extends unknown
+  ? Omit<T, "bootstrapBrokers" | "clientId" | "groupId">
+  : never;
+
 export interface PlatformaticAdapterConfig {
   readonly bootstrapBrokers: string[];
   readonly clientId?: string;
   readonly producerOptions?: Omit<BinaryProducerOptions, "bootstrapBrokers" | "clientId">;
-  readonly consumerOptions?: Omit<
-    BinaryConsumerOptions,
-    "bootstrapBrokers" | "clientId" | "groupId"
-  >;
+  readonly consumerOptions?: AdapterConsumerOptions<BinaryConsumerOptions>;
   readonly adminOptions?: Omit<AdminOptions, "bootstrapBrokers" | "clientId">;
   readonly streamBufferCapacity?: number;
 }
@@ -99,24 +100,41 @@ export function createPlatformaticClient(
                   : undefined) ??
                 3_000,
               rebalanceTimeout:
-                config.maxPollInterval ?? configuredConsumer.rebalanceTimeout ?? 60_000,
+                config.rebalanceTimeout ??
+                config.maxPollInterval ??
+                configuredConsumer.rebalanceTimeout ??
+                60_000,
             }),
       } as BinaryConsumerOptions);
 
       let subscribedTopic = "";
-      let fromBeginning = false;
+      let mode: "committed" | "earliest" | "latest" = "committed";
+      let fallbackMode: "earliest" | "latest" = "latest";
       let stopped = false;
-      let activeStream: MessagesStream<Buffer, Buffer, Buffer, Buffer> | null = null;
+      // Iterator cancellation and disconnect race during shutdown. The group
+      // must remain joined until both paths have awaited the same native close.
+      let closeStream: (() => Promise<void>) | undefined;
       const offsets = new Map<number, bigint>();
       const tracker = new AssignmentTracker();
 
-      consumer.on("consumer:group:join", (payload) => {
-        tracker.assignAll(
-          (payload.assignments ?? []).map((a) => [a.topic, a.partitions] as const),
-          payload.generationId,
+      // With the consumer protocol the rebalance event precedes the new
+      // assignment. The follow-up heartbeat sees the installed partitions.
+      let snapshot: typeof consumer.assignments;
+      let owned = new Set<number>();
+      const refreshOwnership = () => {
+        if (stopped || snapshot === consumer.assignments) return;
+        snapshot = consumer.assignments;
+        const partitions = snapshot?.find((a) => a.topic === subscribedTopic)?.partitions ?? [];
+        owned = new Set(partitions);
+        tracker.reconcile(
+          subscribedTopic,
+          partitions,
+          usesConsumerGroupProtocol ? undefined : consumer.generationId,
         );
-      });
-      consumer.on("consumer:group:rebalance", () => tracker.revokeAll());
+      };
+
+      consumer.on("consumer:group:join", refreshOwnership);
+      if (usesConsumerGroupProtocol) consumer.on("consumer:heartbeat:start", refreshOwnership);
 
       return {
         connect: async () => {},
@@ -129,10 +147,8 @@ export function createPlatformaticClient(
           } catch (cause) {
             failure = cause;
           }
-          const stream = activeStream;
-          activeStream = null;
           try {
-            if (stream?.isActive()) await stream.close();
+            await closeStream?.();
           } catch (cause) {
             if (failure === undefined) failure = cause;
           }
@@ -145,7 +161,7 @@ export function createPlatformaticClient(
         },
         subscribe: async (params) => {
           subscribedTopic = params.topic;
-          fromBeginning = params.fromBeginning ?? false;
+          fallbackMode = params.fromBeginning ? "earliest" : "latest";
         },
         async *stream(): AsyncIterable<KafkaMessage> {
           const stream = await consumer.consume(
@@ -162,22 +178,33 @@ export function createPlatformaticClient(
                 }
               : {
                   topics: [subscribedTopic],
-                  mode: fromBeginning ? "earliest" : "latest",
+                  // Only committed mode restores group offsets on start and rejoin.
+                  mode,
+                  fallbackMode,
                   autocommit: false,
                 },
           );
-          activeStream = stream;
+          let closing: Promise<void> | undefined;
+          const close = () => (closing ??= stream.close());
+          closeStream = close;
 
           try {
+            if (stopped) return;
             for await (const message of eventIterable(stream, streamBufferCapacity)) {
               if (stopped) break;
+              refreshOwnership();
+              if (!owned.has(message.partition)) continue;
               const wait = tracker.ensureAssigned(message.topic, message.partition);
-              if (wait) await wait;
+              if (wait) {
+                await wait;
+                refreshOwnership();
+                if (!owned.has(message.partition)) continue;
+              }
               yield toKafkaMessage(message);
             }
           } finally {
-            if (activeStream === stream) activeStream = null;
-            if (stream.isActive()) await stream.close();
+            await close();
+            if (closeStream === close) closeStream = undefined;
           }
         },
         commitOffsets: async (commits) => {
@@ -192,14 +219,30 @@ export function createPlatformaticClient(
         },
         seek: (params) => {
           if (params.offset === "-2") {
-            fromBeginning = true;
+            mode = "earliest";
             offsets.delete(params.partition);
           } else if (params.offset === "-1") {
-            fromBeginning = false;
+            mode = "latest";
             offsets.delete(params.partition);
           } else {
             offsets.set(params.partition, BigInt(params.offset));
           }
+        },
+        onSignal(listener) {
+          const ok = () => listener("ok");
+          const error = () => listener("error");
+          const stalled = () => listener("stalled");
+          const rebalance = () => listener("rebalance");
+          consumer.on("consumer:heartbeat:end", ok);
+          consumer.on("consumer:heartbeat:error", error);
+          consumer.on("consumer:heartbeat:stalled", stalled);
+          consumer.on("consumer:group:rebalance", rebalance);
+          return () => {
+            consumer.off("consumer:heartbeat:end", ok);
+            consumer.off("consumer:heartbeat:error", error);
+            consumer.off("consumer:heartbeat:stalled", stalled);
+            consumer.off("consumer:group:rebalance", rebalance);
+          };
         },
         onPartitionsAssigned: (listener) => tracker.onAssigned(listener),
         onPartitionsRevoked: (listener) => tracker.onRevoked(listener),

@@ -121,9 +121,13 @@ export interface HttpClient {
   ): Eff<string, Throws<HttpClientError>>;
 
   /** Get response + metadata. Decoder defaults to `binaryDecoder`. */
-  getResponse<T = ReadableStream<Uint8Array>, E = string>(
+  getResponse(
     path: string | URL,
-    options?: RequestOptions<E> & { decoder?: ResponseDecoder<T> },
+    options?: RequestOptions<unknown> & { decoder?: undefined },
+  ): Eff<HttpResponse<ReadableStream<Uint8Array>>, Throws<HttpClientError>>;
+  getResponse<T, E = string>(
+    path: string | URL,
+    options: RequestOptions<E> & { decoder: ResponseDecoder<T> },
   ): Eff<HttpResponse<T>, Throws<HttpClientError>>;
 
   /** Low-level: pass the full params — everything else delegates here. */
@@ -326,9 +330,13 @@ export abstract class AbstractHttpClient implements HttpClient {
     options?: RequestOptions<E>,
   ): Eff<string, Throws<HttpClientError>>;
 
-  abstract getResponse<T = ReadableStream<Uint8Array>, E = string>(
+  abstract getResponse(
     path: string | URL,
-    options?: RequestOptions<E> & { decoder?: ResponseDecoder<T> },
+    options?: RequestOptions<unknown> & { decoder?: undefined },
+  ): Eff<HttpResponse<ReadableStream<Uint8Array>>, Throws<HttpClientError>>;
+  abstract getResponse<T, E = string>(
+    path: string | URL,
+    options: RequestOptions<E> & { decoder: ResponseDecoder<T> },
   ): Eff<HttpResponse<T>, Throws<HttpClientError>>;
 
   abstract request<T, E = string>(params: HttpRequestParams<T, E>): Eff<T, Throws<HttpClientError>>;
@@ -408,11 +416,19 @@ export class DefaultHttpClient extends AbstractHttpClient {
     );
   }
 
-  getResponse<T = ReadableStream<Uint8Array>, E = string>(
+  getResponse(
     path: string | URL,
-    options?: RequestOptions<E> & { decoder?: ResponseDecoder<T> },
-  ): Eff<HttpResponse<T>, Throws<HttpClientError>> {
-    const decoder = options?.decoder ?? (binaryDecoder as unknown as ResponseDecoder<T>);
+    options?: RequestOptions<unknown> & { decoder?: undefined },
+  ): Eff<HttpResponse<ReadableStream<Uint8Array>>, Throws<HttpClientError>>;
+  getResponse<T, E = string>(
+    path: string | URL,
+    options: RequestOptions<E> & { decoder: ResponseDecoder<T> },
+  ): Eff<HttpResponse<T>, Throws<HttpClientError>>;
+  getResponse<E>(
+    path: string | URL,
+    options?: RequestOptions<E> & { decoder?: ResponseDecoder<unknown> },
+  ): Eff<HttpResponse<unknown>, Throws<HttpClientError>> {
+    const decoder = options?.decoder ?? binaryDecoder;
     const url = this.resolveUrl(path);
     const context: HttpRequestContext = { method: "GET", url, tag: options?.tag };
     const inner = (runContext: HttpRequestContext) =>
@@ -438,19 +454,10 @@ export class DefaultHttpClient extends AbstractHttpClient {
             return l === null ? null : Number(l);
           })(),
           response,
-        })).flatMap((meta) =>
-          // Decoder returns a Promise — bridge via tryPromise
-          succeed(null).flatMap(() => {
-            return decodeResponse(meta.response, decoder).map((body: T): HttpResponse<T> => ({
-              status: meta.status,
-              headers: meta.headers,
-              contentType: meta.contentType,
-              contentLength: meta.contentLength,
-              body,
-            }));
-          }),
+        })).flatMap(({ response, ...meta }) =>
+          decodeResponse(response, decoder).map((body) => ({ ...meta, body })),
         ),
-      ) as Eff<HttpResponse<T>, Throws<HttpClientError>>;
+      );
     return this.instrument(context, inner);
   }
 

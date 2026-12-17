@@ -21,17 +21,12 @@ import type { TopicName, GroupId, PartitionId, KafkaOffset } from "./brands.js";
 // Client — entry point for creating producers, consumers, admins
 // ---------------------------------------------------------------------------
 
-/**
- * Consumer config. Beyond `groupId`, the timeout knobs guard the
- * slow-handler → rebalance-loop failure mode: if a message handler runs longer
- * than `maxPollInterval`, the broker considers the consumer dead and
- * rebalances → the message redelivers → you can get a reprocess loop that
- * never commits. Raise these when handlers do slow I/O (or bound the handler).
- * Fields are optional; drivers ignore knobs they don't support.
- */
+/** Consumer group timing in milliseconds. Drivers may ignore unsupported options. */
 export interface KafkaConsumerOptions {
   groupId: GroupId;
-  /** Max time (ms) a handler may run before the broker rebalances the group. */
+  /** Time allowed to rejoin during a group rebalance. */
+  rebalanceTimeout?: number;
+  /** @deprecated Use rebalanceTimeout. Both bundled adapters map this to the rebalance timeout. */
   maxPollInterval?: number;
   /** Group session timeout (ms). */
   sessionTimeout?: number;
@@ -43,6 +38,12 @@ export interface KafkaClient {
   producer(): KafkaProducer;
   consumer(config: KafkaConsumerOptions): KafkaConsumer;
   admin(): KafkaAdmin;
+  /** For drivers that require a separate admin operation on inactive groups. */
+  setGroupOffsets?(params: {
+    groupId: GroupId;
+    topic: TopicName;
+    partitions: KafkaPartitionOffset[];
+  }): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -68,7 +69,10 @@ export interface KafkaOutgoingMessage {
 // Consumer
 // ---------------------------------------------------------------------------
 
+export type KafkaConsumerSignal = "ok" | "error" | "stalled" | "rebalance";
+
 export interface KafkaConsumer {
+  onSignal?(listener: (signal: KafkaConsumerSignal) => void): () => void;
   /** Connect to the broker. No-op if already connected or auto-connecting. */
   connect(): Promise<void>;
   /** Disconnect from the broker. */
@@ -135,6 +139,8 @@ export interface KafkaPartitionAssignment {
   readonly topic: TopicName;
   readonly partitions: readonly PartitionId[];
   readonly generation?: number;
+  /** Ownership has already changed. A final broker commit would be stale. */
+  readonly lost?: boolean;
 }
 
 // ---------------------------------------------------------------------------

@@ -6,6 +6,8 @@
 
 import { describe, it, expect } from "bun:test";
 import { Chunk, fromPromise, run } from "@spilne/perfect-core";
+import { ChannelName, JsonCodec } from "@spilne/perfect-core/connect";
+import { KafkaShuffleTransport } from "../src/kafka-shuffle-transport";
 import { KafkaTopic } from "../src/kafka-topic";
 import type {
   KafkaAdmin,
@@ -428,10 +430,10 @@ describe("KafkaTopic — subscribeAck", () => {
 
     const envelopes = await run(topic.subscribeAck().take(2).toArray().orDie());
     expect(envelopes.map((e) => e.value.n)).toEqual([1, 2]);
-    expect(envelopes[0]!.metadata.offset).toBe("0");
-    expect(envelopes[1]!.metadata.offset).toBe("1");
-    expect(envelopes[0]!.metadata.topic).toBe("orders");
-    expect(envelopes[0]!.metadata.partition).toBe(0);
+    expect(envelopes[0]!.metadata.offset).toBe(KafkaOffset("0"));
+    expect(envelopes[1]!.metadata.offset).toBe(KafkaOffset("1"));
+    expect(envelopes[0]!.metadata.topic).toBe(TopicName("orders"));
+    expect(envelopes[0]!.metadata.partition).toBe(PartitionId(0));
     expect(dispatchedVia.current).toBe("eachMessage");
   });
 
@@ -548,4 +550,163 @@ describe("KafkaTopic — stream-mode driver", () => {
     const values = await run(topic.subscribe().take(3).toArray().orDie());
     expect(values.map((v) => v.n)).toEqual([1, 2, 3]);
   });
+});
+
+it("releases the shuffle admin when creating the topic fails", async () => {
+  const { client } = makeFakeKafka({ topic: TopicName("orders"), batches: [] });
+  let closed = 0;
+  const admin = client.admin();
+  admin.createTopics = async () => {
+    throw new Error("denied");
+  };
+  admin.disconnect = async () => {
+    closed++;
+  };
+  const shuffle = new KafkaShuffleTransport({ kafka: { ...client, admin: () => admin } });
+  await expect(
+    shuffle.getOrCreateRepartitionChannel({
+      name: ChannelName("shuffle"),
+      group: GroupId("projector"),
+      codec: JsonCodec,
+    }),
+  ).rejects.toThrow("denied");
+  expect(closed).toBe(1);
+});
+
+describe("partition processing", () => {
+  const topic = TopicName("events");
+  const groupId = GroupId("projector");
+  const batches = [
+    [
+      { value: 1, offset: "0" },
+      { value: 2, offset: "4" },
+    ],
+    [{ value: 3, offset: "8" }],
+  ];
+
+  it("allows another partition to progress while the first is blocked", async () => {
+    const { client, committed } = makeFakeKafka({ topic, batches });
+    const events = new KafkaTopic<number>({ kafka: client, topic, groupId, batchEmit: true });
+    const gate = Promise.withResolvers<void>();
+    const starts: number[] = [];
+    const results = await run(
+      events
+        .processPartitioned({ concurrency: 2 }, (value, { partition }) =>
+          fromPromise(async () => {
+            starts.push(value);
+            if (value === 1) await gate.promise;
+            if (partition === 1) gate.resolve();
+            return value * 10;
+          }, String),
+        )
+        .take(3)
+        .toArray()
+        .orDie(),
+    );
+    expect(starts).toEqual([1, 3, 2]);
+    expect(results.sort()).toEqual([10, 20, 30]);
+    expect(committed).toEqual([
+      [
+        { topic, partition: PartitionId(0), offset: KafkaOffset("5") },
+        { topic, partition: PartitionId(1), offset: KafkaOffset("9") },
+      ],
+    ]);
+  });
+
+  it("stops the failed partition before later work and commits only successes", async () => {
+    const { client, committed } = makeFakeKafka({
+      topic,
+      batches: [[...batches[0]!, { value: 3, offset: "5" }]],
+    });
+    const events = new KafkaTopic<number>({ kafka: client, topic, groupId });
+    const starts: number[] = [];
+    const effect = events
+      .processPartitioned({ concurrency: 2 }, (value) =>
+        fromPromise(async () => {
+          starts.push(value);
+          if (value === 2) throw new Error("handler failed");
+        }, String),
+      )
+      .drain()
+      .orDie();
+    await expect(run(effect)).rejects.toBe("Error: handler failed");
+    expect(starts).toEqual([1, 2]);
+    expect(committed).toEqual([[{ topic, partition: PartitionId(0), offset: KafkaOffset("1") }]]);
+  });
+
+  for (const batchEmit of [true, false]) {
+    it("filters unselected partitions with batchEmit=" + batchEmit, async () => {
+      const { client } = makeFakeKafka({ topic, batches });
+      const events = new KafkaTopic<number>({ kafka: client, topic, groupId, batchEmit });
+      expect(
+        await run(
+          events
+            .subscribe({ partitions: [PartitionId(1)] })
+            .take(1)
+            .toArray()
+            .orDie(),
+        ),
+      ).toEqual([3]);
+    });
+  }
+});
+
+it("allocates a fresh consumer for each sequential run of subscribeAck", async () => {
+  const topic = TopicName("work");
+  let opened = 0;
+  let closed = 0;
+  const { client } = makeFakeKafka({ topic, batches: [] });
+  client.consumer = () => {
+    const { consumer } = makeFakeKafka({ topic, batches: [[{ value: ++opened, offset: "0" }]] });
+    consumer.disconnect = async () => {
+      closed++;
+    };
+    return consumer;
+  };
+  const stream = new KafkaTopic<number>({
+    kafka: client,
+    topic,
+    groupId: GroupId("g"),
+  }).subscribeAck();
+  expect(opened).toBe(0);
+  for (const expected of [1, 2]) {
+    expect(
+      await run(
+        stream
+          .take(1)
+          .map((e) => e.value)
+          .toArray()
+          .orDie(),
+      ),
+    ).toEqual([expected]);
+    expect(closed).toBe(expected);
+  }
+});
+
+it("closing during connect prevents a late group join", async () => {
+  const { client, consumer, subscriptions } = makeFakeKafka({
+    topic: TopicName("orders"),
+    batches: [],
+  });
+  const connected = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  consumer.connect = () => {
+    started.resolve();
+    return connected.promise;
+  };
+  const topic = new KafkaTopic<number>({
+    kafka: client,
+    topic: TopicName("orders"),
+    groupId: GroupId("g"),
+  });
+  const handle = topic.subscribeAckWithHandle({ autoCommit: false });
+  const stop = new AbortController();
+  const read = run(handle.stream.drain().orDie(), { signal: stop.signal }).catch(() => {});
+  await started.promise;
+  await handle.close();
+  connected.resolve();
+  await Promise.resolve();
+  stop.abort();
+  await read;
+  expect(subscriptions).toHaveLength(0);
 });

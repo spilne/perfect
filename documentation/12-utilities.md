@@ -262,7 +262,7 @@ in one go.
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#config -->
 
 ```ts
-import { provide, run, all, Config, ConfigProvider, TestConfigProvider } from "@spilne/perfect-core";
+import { provide, all, Config, ConfigProvider, TestConfigProvider } from "@spilne/perfect-core";
 
 // Read settings as typed values. Config.all reports every missing or invalid
 // setting at once. In tests, provide a TestConfigProvider instead of the
@@ -325,7 +325,7 @@ tests.
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#file-system -->
 
 ```ts
-import { eff, provide, run, sync, FileSystem, TestFileSystem } from "@spilne/perfect-core";
+import { eff, provide, sync, FileSystem, TestFileSystem } from "@spilne/perfect-core";
 
 // Code reads files through the FileSystem service. In tests, provide a
 // TestFileSystem that keeps everything in memory.
@@ -407,7 +407,7 @@ process is asked to exit:
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#graceful-shutdown -->
 
 ```ts
-import { run, createGracefulShutdown } from "@spilne/perfect-core";
+import { createGracefulShutdown } from "@spilne/perfect-core";
 
 // One object to stop everything: streams stop on `signal`, other resources
 // register a teardown with `onShutdown`. run() aborts the signal and waits

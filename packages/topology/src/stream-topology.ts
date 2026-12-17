@@ -182,6 +182,8 @@ export class KeyedTopology<K extends string, T> {
 
   /** Stateful per-key processing. Each key has its own state instance. */
   process<S, U>(spec: ProcessSpec<S, T, U>, options: StepOptions = {}): StreamTopology<U> {
+    if (spec.ttlMs !== undefined && (!Number.isSafeInteger(spec.ttlMs) || spec.ttlMs <= 0))
+      throw new RangeError("process ttlMs must be a positive safe integer");
     return new StreamTopology({
       type: "process",
       parent: this.node,

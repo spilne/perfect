@@ -2,7 +2,7 @@
 
 Platformatic Kafka driver adapter for `@spilne/perfect-kafka`. The native message stream is bridged into Perfect through a bounded `data`/`error`/`end` event queue with pause/resume backpressure.
 
-`@platformatic/kafka` 2.12 requires Node 22.22+ or Node 24.6+. Its consumer is not supported on Bun; use `@spilne/perfect-kafka-kafkajs` for a Bun-native Kafka client.
+`@platformatic/kafka` 2.14 requires Node 22.22+ or Node 24.6+. Its consumer is not supported on Bun; use `@spilne/perfect-kafka-kafkajs` for a Bun-native Kafka client.
 
 ## Install
 
@@ -32,5 +32,26 @@ const orders = kafkaConfig<unknown>()
 The adapter also accepts a broker string or array. Configure native producer,
 consumer, and admin options through `PlatformaticAdapterConfig`; group IDs are
 owned by `KafkaTopic` and injected per subscription.
+
+## Restarting a worker
+
+Keep the same group ID and omit `offset` and `fromBeginning` on normal starts.
+The adapter restores each partition's committed next offset. Partitions with
+no checkpoint start at the end of the log. To replay from the beginning,
+use `offset: { type: "earliest" }` explicitly. Repeating that setting on
+every start replays records even if the group already committed them.
+
+Use `processPartitioned` for ordered writes or `subscribeAck` for manual
+acknowledgements. Plain `subscribe` does not commit Platformatic offsets.
+Running a `subscribeAck` stream again creates a fresh consumer. A
+`subscribeAckWithHandle` subscription owns one consumer for its lifetime.
+Close that handle in `finally` and acquire a new handle for the next run.
+
+On a handoff, the old worker discards pending offsets for lost partitions.
+The new owner may replay uncommitted writes. Make writes idempotent and
+monitor worker exits as well as group lag. If an older client skipped a
+backlog and subsequently committed later records, upgrading alone cannot
+recover the skipped range. Check the group's offsets against durable output
+before choosing a replay point.
 
 See [Messaging contracts and Kafka](../../documentation/16-messaging.md).

@@ -16,6 +16,8 @@ export {
 export {
   PgmqQueue,
   type PgmqQueueConfig,
+  type PgmqMetadata,
+  type PgmqWorkerOptions,
   type PgmqQueueError,
   type PgmqEnvelope,
   type PgmqOnSchemaError,
@@ -44,3 +46,5 @@ export {
   disableNotify,
   createFifoIndex,
 } from "./pgmq.js";
+
+export { pgmqConfig, PgmqConfigBuilder } from "./config.js";

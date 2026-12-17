@@ -126,7 +126,7 @@ export function httpFetchOk<E = string>(
  * Full pipeline: fetch → status check → JSON parse → `schema.safeParse`.
  *
  *   const getUser = httpRequest({ url: "/u/1", schema: UserSchema });
- *   const user = await run(getUser);
+ *   const user = await getUser.orDie().run();
  */
 export function httpRequest<T, E = string>(
   options: HttpRequestOptions &

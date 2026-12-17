@@ -13,6 +13,17 @@ in one go. It has a `TestClock`, a `TestRandom` (seed 42 unless `seed`), a
 and a `TestConfigProvider` (`config`). The test checks them afterwards as
 `t.clock`, `t.logger`, `t.console` and so on.
 
+Use `TestRuntime.make({ failOnFiberLeak: true })` to catch a forgotten
+`forkDaemon`. When the root finishes, the runtime interrupts live detached
+workers on that run’s scheduler. A successful run with a leak fails the
+test. An existing failure keeps its original cause. Independently started
+fibers are outside the check. Keep the default when a test deliberately
+returns a running daemon to its caller.
+
+When `runAdvancing` hits its time limit, it requests interruption of the root
+and gives finalizers a chance to run. Masked or blocked cleanup may outlive
+the timeout.
+
 <!-- @embed packages/core/examples/12-testing.ts#test-runtime -->
 
 ```ts
@@ -38,7 +49,7 @@ console.log(t.logger.atLevel("warn").map((entry) => entry.message)); // → ["at
 
 | | |
 | --- | --- |
-| `t.run(eff)` / `t.runExit(eff)` | run with the test services; the clock moves only when the test moves it |
+| `t.app.run()` / `t.app.runExit()` | run with the test services; the clock moves only when the test moves it |
 | `t.runAdvancing(eff, { maxMs?, maxIdleMs? })` | run, moving the clock to each next sleep's end until done |
 | `t.advance(ms)` | let fibers reach their sleeps, move the clock, let them react |
 | `t.provide(eff)` | `eff` with all the test services, to run any other way |
@@ -56,7 +67,7 @@ the sleep. Run with `provide(eff, Clock, testClock)`.
 <!-- @embed packages/core/examples/12-testing.ts#test-clock -->
 
 ```ts
-import { eff, sleep, provide, run, Clock, TestClock } from "@spilne/perfect-core";
+import { eff, sleep, provide, Clock, TestClock } from "@spilne/perfect-core";
 
 // TestClock gives virtual time — `sleep` doesn't wait, you advance manually.
 const clock = new TestClock();
@@ -66,7 +77,7 @@ const program = eff(function* () {
   return clock.now() - start;
 });
 
-const result = run(provide(program, Clock, clock)); // a Promise, started now
+const result = provide(program, Clock, clock).run(); // a Promise, started now
 await tick(); // let the program reach its sleep
 clock.advance(1000); // fire the sleep
 // 1000ms elapsed in virtual time, ~0ms real
@@ -97,7 +108,7 @@ Seeded PRNG for reproducibility:
 <!-- @embed packages/core/examples/12-testing.ts#test-random -->
 
 ```ts
-import { eff, provide, run, Random, TestRandom } from "@spilne/perfect-core";
+import { eff, provide, Random, TestRandom } from "@spilne/perfect-core";
 
 // TestRandom — seeded for reproducibility.
 const seeded = new TestRandom(42);
@@ -141,7 +152,7 @@ Captures `log` / `warn` / `error` calls instead of writing to stdout:
 <!-- @embed packages/core/examples/12-testing.ts#test-console -->
 
 ```ts
-import { eff, provide, run, Console, TestConsole } from "@spilne/perfect-core";
+import { eff, provide, Console, TestConsole } from "@spilne/perfect-core";
 
 // TestConsole captures log output instead of writing to stdout.
 const captured = new TestConsole();
@@ -193,26 +204,23 @@ exactly when each step happens:
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#sync-scheduler -->
 
 ```ts
-import { join, run, runFiber, sync, SyncScheduler } from "@spilne/perfect-core";
+import { join, sync, SyncScheduler } from "@spilne/perfect-core";
 
 // SyncScheduler runs fibers only when you call flush(), which makes the
 // order of steps in a test fully predictable.
 const scheduler = new SyncScheduler();
 const steps: string[] = [];
-const fiber = runFiber(
-  sync(() => steps.push("ran")),
-  scheduler,
-);
+const fiber = sync(() => steps.push("ran")).runFiber(scheduler);
 // nothing yet
 console.log(steps); // → []
 scheduler.flush();
 console.log(steps); // → ["ran"]
-console.log(await run(join(fiber))); // → 1
+console.log(await join(fiber).run()); // → 1
 ```
 
 <!-- @end -->
 
-Pass the scheduler to `runFiber(eff, scheduler)` or `run(eff, scheduler)`
+Pass the scheduler to `app.runFiber(scheduler)` or `app.run(scheduler)`
 for one effect. `setDefaultScheduler(scheduler)` changes it for everything
 that doesn't pass one; set it back when the test ends.
 
@@ -263,8 +271,27 @@ A passing run returns `undefined`.
 
 `forAll` shares the same random source between the generator and the
 predicate. The predicate can return a boolean or an effect that reads
-`Random`. Omit `provide` for the default source. To reproduce a failure,
-run the property again with a fresh `TestRandom` and the same seed.
+`Random`. By default each run chooses a seed and records it on failure.
+Pass it back with the same generator and deterministic predicate to repeat
+the draws up to the failing attempt, including shrinking.
+
+```ts
+const valid = (n: number) => n < 7;
+const numbers = Gen.int(0, 100);
+const result = await forAll(numbers, 100, valid).either().run();
+if (result._tag === "Left") {
+  const { seed, attempt, value } = result.left;
+  console.log({ seed, attempt, value });
+  if (seed !== undefined) {
+    await forAll(numbers, attempt, valid, { seed }).either().run();
+  }
+}
+```
+
+An explicit seed starts a fresh `TestRandom` each time. A provided
+`TestRandom` otherwise contributes its current generator state. A custom
+source or a queue of forced draws may have no replay seed. Use the reduced
+`value` as a regression case in that situation.
 
 When sampling directly, supply `Random` to `.generate`:
 

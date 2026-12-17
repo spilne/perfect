@@ -12,7 +12,7 @@
 // Multiplexer and the Recorder like any other.
 //
 // The WebSocket API can't pause the other side, so received messages are
-// buffered however fast they come; read them promptly. Sending waits while
+// bounded by highWaterMark. Overflow fails the connection. Sending waits while
 // more than `maxBufferedBytes` are queued in the socket.
 
 import {
@@ -116,7 +116,7 @@ function connectionOver<M>(
   const { codec } = options;
   const maxMessageBytes = options.maxMessageBytes ?? DEFAULT_MAX_FRAME_BYTES;
   const maxBufferedBytes = options.maxBufferedBytes ?? 1024 * 1024;
-  // The socket can't be paused, so the inbox never asks it to.
+  const highWaterMark = options.highWaterMark ?? 1024;
   const inbox = new Inbox<M, NetError>(
     Infinity,
     () => {},
@@ -134,6 +134,11 @@ function connectionOver<M>(
           ? new Uint8Array(data)
           : undefined;
     if (bytes === undefined) return;
+    if (inbox.size >= highWaterMark) {
+      inbox.fail(broken("unread message limit exceeded"));
+      socket.close(4009, "slow reader");
+      return;
+    }
     if (bytes.length > maxMessageBytes) {
       inbox.fail(
         new MessageError({
@@ -141,7 +146,7 @@ function connectionOver<M>(
           message: `a message of ${bytes.length} bytes is over the limit of ${maxMessageBytes}`,
         }),
       );
-      socket.close(1009, "message too big");
+      socket.close(4009, "message too big");
       return;
     }
     try {
@@ -195,7 +200,11 @@ function connectionOver<M>(
           }),
         );
       }
-      socket.send(options.text ? fromUtf8.decode(bytes) : sendable(bytes));
+      try {
+        socket.send(options.text ? fromUtf8.decode(bytes) : sendable(bytes));
+      } catch (cause) {
+        return fail(broken("couldn't send message", cause));
+      }
       return socket.bufferedAmount > maxBufferedBytes ? room : succeed(undefined);
     });
 

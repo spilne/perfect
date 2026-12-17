@@ -394,7 +394,7 @@ at the same time each see their own.
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#fiber-local -->
 
 ```ts
-import { provide, run, FiberLocal, Log, Logger, TestLogger, all, sleep } from "@spilne/perfect-core";
+import { provide, FiberLocal, Log, Logger, TestLogger, all, sleep } from "@spilne/perfect-core";
 
 // A FiberLocal carries a value through everything a request runs, including
 // fibers it forks, without passing it as an argument. logAs also puts it on

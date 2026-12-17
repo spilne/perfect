@@ -45,13 +45,14 @@ export function createGracefulShutdown(): GracefulShutdown {
       // Idempotent — repeated SIGTERM/SIGINT collapse onto the first run.
       if (ran) return ran;
       shuttingDown = true;
-      controller.abort();
       // Wrap each closer so a *synchronous* throw becomes a rejected promise
       // (caught by allSettled) rather than escaping before `ran` is set —
       // which would break idempotency and skip the remaining closers.
       ran = Promise.allSettled(closers.map((close) => Promise.resolve().then(close))).then(
         () => undefined,
       );
+      // Abort listeners can re-enter run synchronously.
+      controller.abort();
       return ran;
     },
   };

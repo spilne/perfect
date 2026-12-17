@@ -1,6 +1,6 @@
 import { setField } from "./internal/record.js";
 import type { Eff, Needs, Throws } from "./eff.js";
-import { currentRandom, Random } from "./random.js";
+import { currentRandom, Random, realRandom, TestRandom } from "./random.js";
 import { toward, removals, type Shrink } from "./internal/shrink.js";
 import { fail, succeed, suspend, ensuring, sync } from "./constructors.js";
 import { provide } from "./service.js";
@@ -236,12 +236,16 @@ export const Gen = {
 export interface PropertyFailure<A> {
   readonly value: A;
   readonly attempt: number;
+  /** Supply this seed to forAll to repeat the same draws. */
+  readonly seed?: number;
   readonly reason: string;
   readonly originalValue?: A;
   readonly shrinkAttempts?: number;
 }
 
 export interface PropertyOptions {
+  /** A fresh, isolated generator is created on every execution. */
+  readonly seed?: number;
   /** Defaults to 100 for boolean checks and 0 for effectful checks. */
   readonly maxShrinks?: number;
 }
@@ -253,12 +257,14 @@ function counterexample<A>(
   smaller: Shrink<A> | undefined,
   maxShrinks: number | undefined,
   effectful: boolean,
+  seed: number | undefined,
 ): Eff<never, Needs<Random, "Random"> | Throws<PropertyFailure<A>>> {
   let best = value;
   let tried = 0;
   const finish = () =>
     fail({
       value: best,
+      ...(seed === undefined ? {} : { seed }),
       attempt,
       reason: `property failed for ${attemptStringify(best)}`,
       ...(tried ? { originalValue: value, shrinkAttempts: tried } : {}),
@@ -300,12 +306,19 @@ export function forAll<A>(
   options: PropertyOptions = {},
 ): Eff<void, Throws<PropertyFailure<A>>> {
   checkCount(count, "forAll count");
-  const { maxShrinks } = options;
+  const { maxShrinks, seed: requested } = options;
+  if (requested !== undefined && !Number.isSafeInteger(requested))
+    throw new RangeError("forAll seed must be a safe integer");
   if (maxShrinks !== undefined) checkCount(maxShrinks, "maxShrinks");
   const done = succeed(undefined);
   if (!count) return done;
 
-  return currentRandom.flatMap((random) => {
+  return currentRandom.flatMap((ambient) => {
+    const seed =
+      requested ??
+      (ambient === realRandom ? Math.floor(Math.random() * 0xffffffff) + 1 : undefined);
+    const random = seed === undefined ? ambient : new TestRandom(seed);
+    const replaySeed = seed ?? (random instanceof TestRandom ? random.replaySeed : undefined);
     // Each execution owns its counter and reuses one draw node across attempts.
     let attempt = 0;
     const draw: Eff<void, Needs<Random, "Random"> | Throws<PropertyFailure<A>>> =
@@ -321,6 +334,7 @@ export function forAll<A>(
             shrinker(gen),
             maxShrinks,
             typeof result !== "boolean",
+            replaySeed,
           );
         };
         return typeof result === "boolean" ? check(result) : result.flatMap(check);

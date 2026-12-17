@@ -45,9 +45,9 @@ the status code is recorded, and `error.type` carries the typed error tag
 ## Redaction
 
 URL queries are stripped from `url.full` by default (`includeQuery: true`
-opts back in). Paths, fragments, and error messages are not sanitized, so this
-is not a guarantee that spans contain no sensitive data. The middleware does
-not currently record headers. Apply `redactHeaders` explicitly when custom
+opts back in). Default URL attributes omit credentials and fragments.
+Exceptions and span status use the error tag. Paths, route tags and custom
+span names can still contain sensitive data. The middleware omits headers. Apply `redactHeaders` explicitly when custom
 instrumentation records them:
 
 ```ts

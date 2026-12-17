@@ -100,7 +100,7 @@ is the AST-based `@spilne/perfect-swc-plugin`; `@spilne/perfect-transform` suppl
 preload/source-text fallback.
 
 ```ts
-import { eff, succeed, run } from "@spilne/perfect-core";
+import { eff, succeed } from "@spilne/perfect-core";
 
 const program = eff(($) => {
   const a = $(succeed(21));
@@ -144,7 +144,7 @@ All three produce `Eff<A, S>` values, so they compose freely:
 ```ts
 const one = succeed(1).flatMap((a) => succeed(a + 1));
 const two = eff(function* () { return (yield* one) * 10; });
-runSync(two); // 20
+two.runSync(); // 20
 ```
 
 ## Pitfalls

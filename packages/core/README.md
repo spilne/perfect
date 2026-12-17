@@ -76,14 +76,14 @@ const c = eff(($) => {
 
 ## Running
 
-| Function        | When to use                                                             |
-| --------------- | ----------------------------------------------------------------------- |
-| `runSync(eff)`  | Sync only — throws if the effect suspends.                              |
-| `run(eff)`      | Returns `Promise<A>`, rejects with squashed cause on failure.           |
-| `runExit(eff)`  | Returns `Promise<Exit<unknown, A>>` — preserves the full failure cause. |
-| `runFiber(eff)` | Returns a `Fiber` you can join, interrupt, race.                        |
+| Function         | When to use                                                             |
+| ---------------- | ----------------------------------------------------------------------- |
+| `app.runSync()`  | Sync only — throws if the effect suspends.                              |
+| `app.run()`      | Returns `Promise<A>`, rejects with squashed cause on failure.           |
+| `app.runExit()`  | Returns `Promise<Exit<unknown, A>>` — preserves the full failure cause. |
+| `app.runFiber()` | Returns a `Fiber` you can join, interrupt, race.                        |
 
-Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.runFiber()`.
+The standalone runners remain available. `app.run(options)` calls `run(app, options)` with the same type checks.
 
 ## What's in the box
 
@@ -119,7 +119,7 @@ Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.run
 - **Observability** — `Logger`, `Tracer` / `withSpan`, `Metrics` (`Counter`,
   `Gauge`, `Histogram`) — bridge to OpenTelemetry via `@spilne/perfect-otel`
 - **Testing** — `TestClock`, `TestRandom`, `TestConsole`, `TestLogger`,
-  `TestTracer`, property testing and counterexample shrinking with `Gen` / `forAll`
+  `TestTracer`, property testing, seeded replay and counterexample shrinking with `Gen` / `forAll`
 - **Utilities** — `Duration`, typeclasses (`Eq`, `Ord`, `Show`, `Monoid`)
 
 ## Subpath exports
@@ -132,7 +132,7 @@ Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.run
 | `@spilne/perfect-core/connect`  | Queue-agnostic endpoint contracts (`Streamable`, `Sinkable`, `Envelope`, `Codec`, `OffsetTracker`, …) — implemented by `@spilne/perfect-kafka`, consumed by `@spilne/perfect-topology` |
 | `@spilne/perfect-core/syntax`   | The `eff` comprehension entry point                                                                                                                                                    |
 | `@spilne/perfect-core/worker`   | `WorkerPool`                                                                                                                                                                           |
-| `@spilne/perfect-core/thenable` | Import once to make `await eff` run the effect. Off by default: without it, use `run(eff)` or `eff.run()`                                                                              |
+| `@spilne/perfect-core/thenable` | Import once to make `await eff` run the effect. Off by default: without it, use `app.run()`                                                                                            |
 
 ## Links
 

@@ -79,6 +79,9 @@ imports the rewritten code needs, and skips files in `node_modules`.
 
 ## Limitations
 
+- Regular expressions in common expression positions such as `check(/[};]/)`
+  are masked. The rewriter uses a lexical heuristic for slash versus division.
+  Move ambiguous expressions into a helper when using the text transform.
 - Guards (`if cond` inside `for {}`) are not supported — they'd need a
   type-specific `filter`/`fail`. Use `.filter()` on the monad, or the
   SWC-compiled `eff($)` form

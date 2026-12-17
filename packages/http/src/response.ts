@@ -23,7 +23,12 @@ export interface HttpResponse<T> {
 
 /** Returns the raw body stream — no buffering, no copying. */
 export const binaryDecoder: ResponseDecoder<ReadableStream<Uint8Array>> = async (response) =>
-  response.body!;
+  response.body ??
+  new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.close();
+    },
+  });
 
 /** Reads the full body as a UTF-8 string. */
 export const textDecoder: ResponseDecoder<string> = (response) => response.text();

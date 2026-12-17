@@ -7,6 +7,7 @@ const packages = [
     dir: "packages/core",
     imports: [
       "dist/stream/index.js",
+      "dist/connect/index.js",
       "dist/retry/index.js",
       "dist/index.js",
       "dist/worker/index.js",
@@ -57,6 +58,11 @@ const packages = [
     }
   }
 }
+
+const coreManifest = JSON.parse(await readFile("packages/core/package.json", "utf8")) as {
+  exports: Record<string, unknown>;
+};
+const coreSubpaths = Object.keys(coreManifest.exports);
 
 for (const pkg of packages) {
   const packageJsonPath = join(pkg.dir, "package.json");
@@ -119,6 +125,21 @@ async function assertExplicitExtensions(packageDir: string, packageName: string)
   for (const file of await listFiles(distDir)) {
     if (!file.endsWith(".js") && !file.endsWith(".d.ts")) continue;
     const source = await readFile(file, "utf8");
+    // Inferred return types can leak private core paths even when all JS imports resolve.
+    if (file.endsWith(".d.ts")) {
+      for (const match of source.matchAll(
+        /(?:from\s+|import\(\s*)["']@spilne\/perfect-core(\/[^"']+)["']/g,
+      )) {
+        const subpath = "." + match[1];
+        if (
+          !coreSubpaths.some((key) =>
+            key.endsWith("*") ? subpath.startsWith(key.slice(0, -1)) : key === subpath,
+          )
+        ) {
+          throw new Error(`${file} references an unexported core type path: ${subpath}`);
+        }
+      }
+    }
     for (const match of source.matchAll(specifier)) {
       const path = match[2]!;
       if (/\.(js|mjs|cjs|json|wasm|node)$/.test(path)) continue;

@@ -256,7 +256,7 @@ threads instead, so they use other CPU cores.
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#worker-pool -->
 
 ```ts
-import { eff, run, WorkerPool } from "@spilne/perfect-core";
+import { eff, WorkerPool } from "@spilne/perfect-core";
 
 // The function is sent to the worker as source text, so it can only use its
 // argument: no variables or imports from outside the function.
@@ -472,11 +472,11 @@ on the same signal.
 <!-- @embed packages/core/examples/19-debugging-and-stm.ts#inspect-waits -->
 
 ```ts
-import { all, FiberDiagnostics, Deferred, runFiber, awaitFiber } from "@spilne/perfect-core";
+import { all, FiberDiagnostics, Deferred, awaitFiber } from "@spilne/perfect-core";
 
 const signal = await Deferred.make<void>().run();
 const monitor = FiberDiagnostics.start();
-const worker = runFiber(all([signal.await, signal.await]));
+const worker = all([signal.await, signal.await]).runFiber();
 try {
   await new Promise((resolve) => setTimeout(resolve, 0));
   const blocked = monitor.snapshot().filter((row) => row.wait === "Deferred.await");

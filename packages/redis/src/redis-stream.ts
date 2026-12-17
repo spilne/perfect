@@ -11,11 +11,25 @@ import type {
   Replayable,
   Streamable,
 } from "@spilne/perfect-core/connect";
-import { JsonCodec } from "@spilne/perfect-core/connect";
+import { JsonCodec, queueWorker } from "@spilne/perfect-core/connect";
 import { Stream } from "@spilne/perfect-core/stream";
 import { decode, encode, redisEff } from "./internal.js";
 import { closeRedisClient, type RedisClient } from "./redis-client.js";
 import { RedisError, toRedisError } from "./redis-error.js";
+
+export type RedisStreamMetadata = {
+  readonly topic: string;
+  readonly partition: 0;
+  readonly offset: string;
+  readonly id: string;
+  readonly stream: string;
+  readonly group: string;
+  readonly consumer: string;
+  readonly key: string | undefined;
+};
+export interface RedisStreamEnvelope<T> extends Envelope<T, Throws<RedisError>> {
+  readonly metadata: RedisStreamMetadata;
+}
 
 export interface RedisStreamConfig<T> {
   redis: RedisClient;
@@ -142,9 +156,21 @@ export class RedisStream<T>
     return this.createReadStream({ group: params.group, offset: params.offset, autoAck: true });
   }
 
-  subscribeAck(
-    params?: AcknowledgeOptions,
-  ): Stream<Envelope<T, Throws<RedisError>>, Throws<RedisError>> {
+  worker(options: AcknowledgeOptions & { concurrency?: number } = {}) {
+    const concurrency = options.concurrency ?? 1;
+    return queueWorker({
+      concurrency,
+      source: this.createReadStream({
+        group: options.group,
+        offset: options.offset,
+        autoAck: false,
+        count: concurrency,
+      }),
+      context: (delivery) => delivery.metadata,
+    });
+  }
+
+  subscribeAck(params?: AcknowledgeOptions): Stream<RedisStreamEnvelope<T>, Throws<RedisError>> {
     return this.createReadStream({ group: params?.group, offset: params?.offset, autoAck: false });
   }
 
@@ -214,95 +240,102 @@ export class RedisStream<T>
   private createReadStream(params: {
     group?: ConsumerGroup;
     offset?: Offset;
+    count?: number;
     autoAck: false;
-  }): Stream<Envelope<T, Throws<RedisError>>, Throws<RedisError>>;
+  }): Stream<RedisStreamEnvelope<T>, Throws<RedisError>>;
   private createReadStream(params: {
     group?: ConsumerGroup;
     offset?: Offset;
+    count?: number;
     autoAck: boolean;
-  }): Stream<T | Envelope<T, Throws<RedisError>>, Throws<RedisError>> {
+  }): Stream<T | RedisStreamEnvelope<T>, Throws<RedisError>> {
     const group = params.group ?? this.group;
-    let activeClient: RedisClient | undefined;
-    let recoveryCursor = "0-0";
-    const acquire = asyncEff<RedisClient, RedisError>((resume) => {
-      let canceled = false;
+    const count = params.count ?? this.count;
+    const recovery =
+      this.recovery && params.count !== undefined
+        ? { ...this.recovery, count: Math.min(this.recovery.count ?? count, count) }
+        : this.recovery;
+    return Stream.suspend(() => {
+      let activeClient: RedisClient | undefined;
+      let recoveryCursor = "0-0";
+      const acquire = asyncEff<RedisClient, RedisError>((resume) => {
+        let canceled = false;
 
-      void (async () => {
-        await this.ensureGroupPromise({ group, offset: params.offset });
-        if (canceled) return;
-        const client = await this.redis.duplicate();
-        if (canceled) {
-          closeRedisClient(client);
-          return;
-        }
-        activeClient = client;
-        resume(succeed(client));
-      })().catch((cause) => {
-        if (!canceled) resume(fail(toRedisError("stream.subscribe", cause)));
+        void (async () => {
+          await this.ensureGroupPromise({ group, offset: params.offset });
+          if (canceled) return;
+          const client = await this.redis.duplicate();
+          if (canceled) {
+            closeRedisClient(client);
+            return;
+          }
+          activeClient = client;
+          resume(succeed(client));
+        })().catch((cause) => {
+          if (!canceled) resume(fail(toRedisError("stream.subscribe", cause)));
+        });
+
+        return () => {
+          canceled = true;
+          if (activeClient) {
+            closeRedisClient(activeClient);
+            activeClient = undefined;
+          }
+        };
       });
 
-      return () => {
-        canceled = true;
-        if (activeClient) {
+      const source = Stream.fromEffect(acquire).flatMap((client) => {
+        const read: Eff<Array<T | RedisStreamEnvelope<T>>, Throws<RedisError>> = redisEff(
+          "stream.read",
+          async () => {
+            let entries: RedisStreamEntry[] = [];
+            if (recovery) {
+              const recovered = await this.recoverPendingEntries(group, recoveryCursor, recovery);
+              recoveryCursor = recovered.nextStart;
+              // XAUTOCLAIM can scan a full page without finding an idle entry.
+              if (!recovered.entries.length && recoveryCursor !== "0-0") return [];
+              entries = recovered.entries.map(({ entry }) => entry);
+            }
+            if (entries.length === 0) {
+              const raw = await client.xreadgroup(
+                "GROUP",
+                group,
+                this.consumer,
+                "COUNT",
+                count,
+                "BLOCK",
+                recovery && this.blockMs === 0 ? 5000 : this.blockMs,
+                "STREAMS",
+                this.stream,
+                ">",
+              );
+              entries = this.parseRead(raw);
+            }
+            if (params.autoAck) {
+              const values = entries.map((entry) => this.decodeEntry(entry));
+              if (entries.length > 0) {
+                await this.redis.xack(this.stream, group, ...entries.map((entry) => entry.id));
+              }
+              return values;
+            }
+            return entries.map((entry) => this.toEnvelope(entry, group));
+          },
+        );
+
+        return Stream.repeat(read).flatMap((values) => Stream.fromArray(values));
+      });
+
+      return source.onFinalize(
+        sync(() => {
+          if (!activeClient) return;
           closeRedisClient(activeClient);
           activeClient = undefined;
-        }
-      };
-    });
-
-    const source = Stream.fromEffect(acquire).flatMap((client) => {
-      const read: Eff<Array<T | Envelope<T, Throws<RedisError>>>, Throws<RedisError>> = redisEff(
-        "stream.read",
-        async () => {
-          let entries: RedisStreamEntry[] = [];
-          if (this.recovery) {
-            const recovered = await this.recoverPendingEntries(
-              group,
-              recoveryCursor,
-              this.recovery,
-            );
-            recoveryCursor = recovered.nextStart;
-            entries = recovered.entries.map(({ entry }) => entry);
-          }
-          if (entries.length === 0) {
-            const raw = await client.xreadgroup(
-              "GROUP",
-              group,
-              this.consumer,
-              "COUNT",
-              this.count,
-              "BLOCK",
-              this.blockMs,
-              "STREAMS",
-              this.stream,
-              ">",
-            );
-            entries = this.parseRead(raw);
-          }
-          if (params.autoAck) {
-            const values = entries.map((entry) => this.decodeEntry(entry));
-            if (entries.length > 0) {
-              await this.redis.xack(this.stream, group, ...entries.map((entry) => entry.id));
-            }
-            return values;
-          }
-          return entries.map((entry) => this.toEnvelope(entry, group));
-        },
+        }),
       );
-
-      return Stream.repeat(read).flatMap((values) => Stream.fromArray(values));
     });
-
-    return source.onFinalize(
-      sync(() => {
-        if (!activeClient) return;
-        closeRedisClient(activeClient);
-        activeClient = undefined;
-      }),
-    );
   }
 
-  private toEnvelope(entry: RedisStreamEntry, group: string): Envelope<T, Throws<RedisError>> {
+  private toEnvelope(entry: RedisStreamEntry, group: string): RedisStreamEnvelope<T> {
     return {
       value: this.decodeEntry(entry),
       ack: () =>
@@ -378,8 +411,24 @@ export class RedisStream<T>
       nextStart = String(raw[0] ?? "0-0");
       entries = this.parseClaimed(raw[1]);
     } else {
-      const pending = await this.redis.xpending(this.stream, group, "-", "+", count);
+      const pending = await this.redis.xpending(
+        this.stream,
+        group,
+        start === "0-0" ? "-" : start,
+        "+",
+        count,
+      );
       if (!Array.isArray(pending)) return { nextStart, entries: [], deadLetteredIds: [] };
+      // Older servers only accept inclusive lower bounds.
+      const last = pending.at(-1);
+      if (pending.length === count && Array.isArray(last)) {
+        const [ms, seq] = String(last[0]).split("-");
+        const max = 0xffff_ffff_ffff_ffffn;
+        if (ms && seq) {
+          if (BigInt(seq) < max) nextStart = ms + "-" + (BigInt(seq) + 1n);
+          else if (BigInt(ms) < max) nextStart = BigInt(ms) + 1n + "-0";
+        }
+      }
       const ids = pending
         .filter((entry) => Array.isArray(entry) && Number(entry[2]) >= config.minIdleMs)
         .map((entry) => String(entry[0]));

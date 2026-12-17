@@ -84,8 +84,29 @@ function countOccurrences(text: string, needle: string): number {
 // Same-length copy of the source with string-literal and comment contents
 // replaced by spaces. Template-literal interpolations are blanked too —
 // a comprehension inside `${…}` is not supported (documented limitation).
-// Regex literals are not recognized (the `/` division ambiguity needs a
-// parser); a `for {` inside a regex would be misdetected — vanishingly rare.
+// Only treat a slash as a regex in expression-start positions. A slash
+// after an operand is division, even if another slash follows on the line.
+function regexEnd(source: string, start: number): number {
+  let prev = start - 1;
+  while (prev >= 0 && /\s/.test(source[prev]!)) prev--;
+  if (
+    prev >= 0 &&
+    !"=(:,[!&|?{;".includes(source[prev]!) &&
+    !source.endsWith("=>", prev + 1) &&
+    !/\breturn$/.test(source.slice(Math.max(0, prev - 6), prev + 1))
+  )
+    return start;
+  let inClass = false;
+  for (let i = start + 1; i < source.length; i++) {
+    const c = source[i];
+    if (c === "\n" || c === "\r") break;
+    if (c === "\\") i++;
+    else if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) return i + 1;
+  }
+  return start;
+}
 
 function maskCode(source: string): string {
   const out = source.split("");
@@ -113,6 +134,14 @@ function maskCode(source: string): string {
         i += 2;
       }
       continue;
+    }
+    if (ch === "/") {
+      const end = regexEnd(source, i);
+      if (end > i) {
+        out.fill(" ", i, end);
+        i = end;
+        continue;
+      }
     }
     if (ch === '"' || ch === "'" || ch === "`") {
       const end = skipString(source, i);

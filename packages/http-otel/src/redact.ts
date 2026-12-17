@@ -51,8 +51,9 @@ export function redactHeaders(
   return out;
 }
 
-/** Redact a URL — strips query string entirely (conservative default). */
-export function redactUrl(url: string): string {
-  const qi = url.indexOf("?");
-  return qi === -1 ? url : url.slice(0, qi);
+/** Credentials and fragments are never trace attributes. */
+export function redactUrl(url: string, includeQuery = false): string {
+  const end = url.search(includeQuery ? /#/ : /[?#]/);
+  const visible = end === -1 ? url : url.slice(0, end);
+  return visible.replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/]*@/i, "$1");
 }

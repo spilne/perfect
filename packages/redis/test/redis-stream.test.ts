@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { run, succeed } from "@spilne/perfect-core";
+import { fail, run, succeed } from "@spilne/perfect-core";
 import type { Throws } from "@spilne/perfect-core";
 import type { Stream } from "@spilne/perfect-core/stream";
 import { RedisError } from "../src/redis-error";
@@ -150,4 +150,12 @@ describe("RedisStream", () => {
     expect(error).toBeInstanceOf(RedisError);
     expect(error).toMatchObject({ operation: "stream.read", cause: driverFailure });
   });
+});
+
+test("workers only acknowledge completed handlers and keep the failing entry pending", async () => {
+  const { client, state } = fakeStreamClient([[{ id: "1-0", data: 1 }], [{ id: "2-0", data: 2 }]]);
+  const events = RedisStream.make<number>({ redis: client, stream: "events", group: "indexer" });
+  const app = events.worker().handle((value, { id }) => (value === 1 ? succeed(id) : fail(id)));
+  expect(await app.either().run()).toEqual({ _tag: "Left", left: "2-0" });
+  expect(state.acknowledgements).toEqual([["1-0"]]);
 });

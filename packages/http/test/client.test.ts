@@ -173,6 +173,16 @@ describe("DefaultHttpClient — method coverage", () => {
 });
 
 describe("DefaultHttpClient — getResponse + decoders", () => {
+  test("a 204 response supplies a readable empty body", async () => {
+    const client = new DefaultHttpClient({
+      transport: new RecordingTransport(() => new Response(null, { status: 204 })),
+    });
+    const result = await run(client.getResponse("/empty").orDie());
+    expect((await result.body.getReader().read()).done).toBe(true);
+    // @ts-expect-error A custom body type requires a decoder.
+    client.getResponse<string>("/empty");
+  });
+
   test("defaults to binaryDecoder + populates metadata", async () => {
     const t = new RecordingTransport(
       () =>

@@ -20,6 +20,8 @@ export { RedisCircuitBreaker, type RedisCircuitBreakerConfig } from "./redis-cir
 export {
   RedisStream,
   type RedisStreamConfig,
+  type RedisStreamMetadata,
+  type RedisStreamEnvelope,
   type RedisStreamInfo,
   type RedisClaimedMessage,
   type RedisRecoveredMessage,

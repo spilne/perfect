@@ -7,6 +7,39 @@ coordination primitives, and durable topology state.
 bun add @spilne/perfect-postgres drizzle-orm postgres
 ```
 
+## Run an order worker
+
+With the PGMQ extension installed, provision the queue once with `await config.create()`.
+For a queue that already exists, the worker can start directly from the configuration.
+
+```ts
+import { sync } from "@spilne/perfect-core";
+import { createPostgresDb } from "@spilne/perfect-postgres";
+import { pgmqConfig } from "@spilne/perfect-postgres/pgmq";
+
+const db = createPostgresDb(process.env.DATABASE_URL!);
+const config = pgmqConfig<{ orderId: string }>({ db, queue: "order_jobs" }).consumer({
+  visibilityTimeoutSeconds: 60,
+  ackMode: "archive",
+});
+
+const app = config
+  .worker({ concurrency: 4 })
+  .handle((job, { msgId, readCt }) => sync(() => console.log(job.orderId, msgId, readCt)));
+
+await app.orDie().run();
+```
+
+The handler must return the effect that completes the work. Only successful
+handlers trigger acknowledgement. A failed handler stops the worker and its
+job becomes visible again when the timeout expires. Use `config.build()` for
+a publisher, or `config.fifo().create()` to provision a FIFO queue. Each
+builder call returns a new configuration.
+
+For plain PostgreSQL, `PgQueue` offers the same `.worker().handle()` syntax.
+See the [runnable PGMQ example](./examples/01-pgmq-worker.ts) for signal handling
+and database cleanup.
+
 ## Transactions
 
 `PgTransactor` runs effects inside one Postgres transaction. Store calls that

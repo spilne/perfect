@@ -18,5 +18,5 @@
       "@spilne/perfect-core/*": ["../core/src/*"]
     }
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "examples"]
 }

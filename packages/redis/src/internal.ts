@@ -90,19 +90,27 @@ export function redisBlocking<A>(
 
     void borrowConnection(redis).then(
       async (borrowed) => {
+        if (canceled) {
+          closeRedisClient(borrowed);
+          return;
+        }
         client = borrowed;
         let reusable = false;
         try {
           const value = await run(borrowed);
           // The command finished normally, so the connection is free again.
-          reusable = !canceled;
+          reusable = true;
           if (canceled) giveBack?.(value);
           else resume(succeed(value), giveBack && (() => giveBack(value)));
         } catch (cause) {
           if (!canceled) resume(fail(toRedisError(operation, cause)));
         } finally {
-          if (reusable) returnConnection(redis, borrowed);
-          else closeRedisClient(borrowed);
+          // An interruption already closed the in-flight client.
+          client = null;
+          if (!canceled) {
+            if (reusable) returnConnection(redis, borrowed);
+            else closeRedisClient(borrowed);
+          }
         }
       },
       (cause) => {

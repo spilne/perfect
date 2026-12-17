@@ -200,10 +200,10 @@ it. You can also use it directly with `repeat(eff, schedule)` — useful for
 periodic jobs:
 
 ```ts
-import { repeat, run, Schedule, sync } from "@spilne/perfect-core";
+import { repeat, Schedule, sync } from "@spilne/perfect-core";
 
 const heartbeat = sync(() => console.log("alive"));
-await run(repeat(heartbeat, Schedule.spaced(1000)));
+await repeat(heartbeat, Schedule.spaced(1000)).run();
 ```
 
 | Schedule | Delays |
@@ -234,7 +234,7 @@ use, so a `TestClock` drives them in tests.
 <!-- @embed packages/core/examples/09-retry-schedule.ts#cron -->
 
 ```ts
-import { sync, Clock, Cron, Schedule, TestClock, provide, repeat, runFiber } from "@spilne/perfect-core";
+import { sync, Clock, Cron, Schedule, TestClock, provide, repeat } from "@spilne/perfect-core";
 
 // A job on a cron expression: here every 15 minutes, in UTC. `repeat` runs
 // it once right away, then at each matching time. (A TestClock stands in
@@ -242,16 +242,14 @@ import { sync, Clock, Cron, Schedule, TestClock, provide, repeat, runFiber } fro
 const clock = new TestClock(Date.parse("2026-01-01T10:07:00Z"));
 const ranAt: string[] = [];
 const report = sync(() => void ranAt.push(new Date(clock.now()).toISOString().slice(11, 16)));
-const reports = runFiber(
-  provide(
-    repeat(
-      report,
-      Schedule.intersect(Schedule.cron("*/15 * * * *", { utc: true }), Schedule.recurs(3)),
-    ),
-    Clock,
-    clock,
+const reports = provide(
+  repeat(
+    report,
+    Schedule.intersect(Schedule.cron("*/15 * * * *", { utc: true }), Schedule.recurs(3)),
   ),
-);
+  Clock,
+  clock,
+).runFiber();
 // Move the clock to 10:15, 10:30 and 10:45.
 for (const minutes of [8, 15, 15]) {
   await new Promise((resolve) => setTimeout(resolve, 1));

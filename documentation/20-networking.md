@@ -148,8 +148,10 @@ console.log(ticks); // → [ { symbol: "ACME", price: 101 }, { symbol: "ACME", p
   reason"). The client closes with 1000 when its scope ends.
 - **Backpressure:** `send` waits while more than `maxBufferedBytes`
   (default 1 MiB) wait to go out. The WebSocket API can't pause the other
-  side, so received messages are buffered however fast they come; read
-  them promptly.
+  side. When a message would exceed `highWaterMark` (1024 unread messages
+  by default), the client closes with code 4009. Readers drain the buffered
+  messages and then receive a `ConnectionError`. Reconnecting requires an
+  application replay strategy if missed messages matter.
 - **Reconnecting:** `Resilient.connect(WebSocketClient.connect(url, opts))`.
 
 ## Codecs

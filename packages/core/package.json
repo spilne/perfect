@@ -28,6 +28,8 @@
   ],
   "type": "module",
   "sideEffects": [
+    "./src/thenable.ts",
+    "./dist/thenable.js",
     "./src/syntax/**/*.ts",
     "./dist/syntax/**/*.js"
   ],

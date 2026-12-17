@@ -56,17 +56,24 @@ const handle = await TopologyRunner.run(topology, {
   maxBufferSize: 1_024,
 });
 
-const shutdown = () => void handle.shutdown();
+const shutdown = () => {
+  void handle.shutdown().catch((error) => console.error("Shutdown failed", error));
+};
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
 const exits = await handle.awaitExit();
 await handle.shutdown();
 ```
 
-`awaitExit()` exposes every branch exit, including typed sink,
-acknowledgement, and checkpoint failures. A failing branch interrupts its
-siblings. For an unbounded source it waits until shutdown or failure; the
-second `shutdown()` above is an idempotent cleanup after `awaitExit()`.
+`awaitExit()` preserves typed failures from sinks and acknowledgements as
+`Cause.Fail`. Inspect them with `Cause.failures(exit.cause)` after narrowing
+to a failure. Branches can use different backends, so their shared error
+type is `unknown`. Defects remain `Cause.Die`. A failed stage also stops
+other stages waiting on shuffle channels.
+For an unbounded source the runner waits until shutdown or failure. The
+second `shutdown()` above awaits the same cleanup after `awaitExit()`. A
+managed close or final commit failure rejects that promise. Report the
+failure before the process exits.
 The example assumes Kafka is running on `localhost:9092` and the two topics
 exist (or broker-side topic auto-creation is enabled).
 
@@ -153,6 +160,31 @@ const averages = StreamTopology.source(readings)
   })
   .to(output);
 ```
+
+### Retire idle keys
+
+For session counters, delete the state on logout and expire inactive sessions
+after 30 minutes. A delete can still emit the final count.
+
+```ts
+const sessions = StreamTopology.source(events)
+  .keyBy(event => event.sessionId)
+  .process({
+    ttlMs: 30 * 60_000,
+    init: () => 0,
+    process: (count: number, event) =>
+      event.logout ? { delete: true, emit: count } : { state: count + 1 },
+  }, { name: "sessions" })
+  .to(counts);
+```
+
+Each write refreshes that key’s lifetime. The next record reaching the step
+in that partition removes all expired keys, including keys other than its own.
+An idle partition has no background timer. The runner saves last-write times
+with state, so downtime counts toward expiry. Existing keys without timestamps
+start aging on their first restore with TTL enabled. The clock uses processing
+time in epoch milliseconds. Supply `stateClock` to the runner for deterministic
+tests. Omit `ttlMs` for unlimited retention.
 
 ### Name your stateful steps
 

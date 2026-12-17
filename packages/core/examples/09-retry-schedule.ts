@@ -16,7 +16,6 @@ import {
   TestClock,
   provide,
   repeat,
-  runFiber,
   type Eff,
   type Throws,
 } from "../src";
@@ -113,16 +112,14 @@ assertEq(recovered, "ok");
 const clock = new TestClock(Date.parse("2026-01-01T10:07:00Z"));
 const ranAt: string[] = [];
 const report = sync(() => void ranAt.push(new Date(clock.now()).toISOString().slice(11, 16)));
-const reports = runFiber(
-  provide(
-    repeat(
-      report,
-      Schedule.intersect(Schedule.cron("*/15 * * * *", { utc: true }), Schedule.recurs(3)),
-    ),
-    Clock,
-    clock,
+const reports = provide(
+  repeat(
+    report,
+    Schedule.intersect(Schedule.cron("*/15 * * * *", { utc: true }), Schedule.recurs(3)),
   ),
-);
+  Clock,
+  clock,
+).runFiber();
 // Move the clock to 10:15, 10:30 and 10:45.
 for (const minutes of [8, 15, 15]) {
   await new Promise((resolve) => setTimeout(resolve, 1));

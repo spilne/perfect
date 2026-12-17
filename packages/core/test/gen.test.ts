@@ -223,6 +223,34 @@ describe("forAll", () => {
 });
 
 describe("shrinking", () => {
+  test("a default failure records a seed that replays the full run", () => {
+    const property = (seed?: number) => {
+      const seen: number[] = [];
+      const check = forAll(
+        Gen.int(0, 1000),
+        5,
+        (n) => {
+          seen.push(n);
+          return seen.length < 3;
+        },
+        { seed },
+      );
+      const result = runSync(check.either());
+      if (result._tag !== "Left") throw new Error("expected a counterexample");
+      return { seen, failure: result.left };
+    };
+    const first = property();
+    expect(typeof first.failure.seed).toBe("number");
+    expect(property(first.failure.seed)).toEqual(first);
+    expect(() => forAll(Gen.bool, 1, () => true, { seed: NaN })).toThrow(RangeError);
+  });
+  test("a provided random with forced values never advertises an invalid seed", () => {
+    const random = new TestRandom();
+    random.setNextValues([0.7]);
+    const result = runSync(provide(forAll(Gen.bool, 1, () => false).either(), Random, random));
+    expect(result._tag).toBe("Left");
+    if (result._tag === "Left") expect(result.left.seed).toBeUndefined();
+  });
   test("minimizes a failing integer while retaining the sample and attempt", () => {
     const random = new TestRandom();
     random.setNextValues([0.02, 0.91, 0.99]);

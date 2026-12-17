@@ -90,3 +90,19 @@ describe("GracefulShutdown + Stream.interruptOn pairing", () => {
     expect(produced).toBe(after); // source stopped
   });
 });
+
+test("an abort listener can re-enter shutdown without running closers twice", async () => {
+  const shutdown = createGracefulShutdown();
+  let calls = 0;
+  let nested: Promise<void> | undefined;
+  shutdown.onShutdown(async () => {
+    calls++;
+  });
+  shutdown.signal.addEventListener("abort", () => {
+    nested = shutdown.run();
+  });
+  const first = shutdown.run();
+  await Promise.all([first, nested]);
+  expect(calls).toBe(1);
+  expect(nested).toBe(first);
+});

@@ -51,18 +51,21 @@ export class KafkaShuffleTransport implements ShuffleTransport<unknown, Throws<K
     // Ensure topic exists
     const admin = this.kafka.admin();
     await admin.connect();
-    if (admin.createTopics) {
-      await admin.createTopics({
-        topics: [
-          {
-            topic: topicName,
-            numPartitions: this.partitions,
-            replicationFactor: 1,
-          },
-        ],
-      });
+    try {
+      if (admin.createTopics) {
+        await admin.createTopics({
+          topics: [
+            {
+              topic: topicName,
+              numPartitions: this.partitions,
+              replicationFactor: 1,
+            },
+          ],
+        });
+      }
+    } finally {
+      await admin.disconnect();
     }
-    await admin.disconnect();
 
     // Create KafkaTopic for this repartition channel
     const kt = new KafkaTopic<T>({

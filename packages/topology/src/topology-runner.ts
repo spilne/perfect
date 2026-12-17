@@ -13,7 +13,6 @@ import {
   join,
   Queue,
   runExit,
-  runFiber,
   succeed,
   suspend,
   sync,
@@ -36,7 +35,6 @@ import {
   isTransactionalSinkable,
   type Acknowledgeable,
   type Envelope,
-  type ManagedAcknowledgementSubscription,
   type PartitionedStateBackend,
   type PartitionStateCommit,
   type PartitionStateSnapshot,
@@ -175,17 +173,16 @@ class TopologyRunnerInstance {
   private readonly operatorCounts = new Map<string, number>();
   // Ids of stateful steps without a name (see warnAboutUnnamedSteps).
   private readonly unnamedSteps: string[] = [];
-  private readonly managedSubscriptions: ManagedAcknowledgementSubscription<unknown, unknown>[] =
-    [];
 
   private running = true;
   private stopping = false;
   private checkpointInterval: ReturnType<typeof setInterval> | null = null;
   private leaseInterval: ReturnType<typeof setInterval> | null = null;
-  private fibers: Fiber<void>[] = [];
+  private readonly stopDrains = new AbortController();
   private drainPromise: Promise<readonly ExitT<unknown, void>[]> = Promise.resolve([]);
   private checkpointInFlight: Promise<void> | null = null;
   private checkpointFailure: unknown;
+  private readonly closeFailures: unknown[] = [];
   private shutdownPromise: Promise<void> | null = null;
   private checkpointSequence = 0;
 
@@ -275,14 +272,11 @@ class TopologyRunnerInstance {
     }
 
     this.warnAboutUnnamedSteps();
-    this.fibers = drains.map((drain) => runFiber((drain as Eff<void, Throws<unknown>>).orDie()));
-    const exits = this.fibers.map((fiber, index) =>
-      fiber.await().then((exit) => {
+    const exits = drains.map((drain) =>
+      runExit(drain, { signal: this.stopDrains.signal }).then((exit) => {
         if (!this.stopping && exit._tag === "Failure" && !Cause.isInterruptedOnly(exit.cause)) {
           this.running = false;
-          for (let i = 0; i < this.fibers.length; i++) {
-            if (i !== index) this.fibers[i]!.interrupt();
-          }
+          this.stopDrains.abort();
         }
         return exit;
       }),
@@ -390,20 +384,22 @@ class TopologyRunnerInstance {
           await Promise.all(
             partitions.map(async (partition) => {
               const context = this.partitionLifecycle.contexts.get(partition);
-              if (context && !closing) await this.commitBatch(context);
+              if (context) await this.commitBatch(context);
               await this.partitionLifecycle.revoke(partition, { waitForInflight: !closing });
             }),
           );
         },
       });
-      this.managedSubscriptions.push(
-        subscription as ManagedAcknowledgementSubscription<unknown, unknown>,
-      );
       envelopes = subscription.stream.onFinalize(
         fromPromise(
-          () => {
+          async () => {
             closing = true;
-            return subscription.close();
+            try {
+              await subscription.close();
+            } catch (cause) {
+              this.closeFailures.push(cause);
+              throw cause;
+            }
           },
           (error) => error,
         ),
@@ -549,21 +545,72 @@ class TopologyRunnerInstance {
   ): Stream<TopologyRecord, unknown> {
     const keyFn = this.findKeyBy(node.parent).keyFn;
     const operatorId = this.operatorId(node, "process");
-    const legacyIndex = Number(operatorId.split(":")[1]);
+    const legacyKey = `process-map:${operatorId.split(":")[1]}`;
+    const migrated = `${operatorId}:migrated`;
+    const prefix = `${operatorId}:key:`;
+    const touched = `${operatorId}:touched:`;
+    const { ttlMs } = node.spec;
+    const clock = this.config.stateClock ?? Date.now;
+
+    const migrate = (record: TopologyRecord, legacy: unknown[]) => {
+      const { values } = record.completion.context;
+      for (const entry of legacy) {
+        if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
+        const key = prefix + encodeURIComponent(entry[0]);
+        if (!values.has(key)) this.putMutation(record, key, entry[1]);
+      }
+      // A legacy unpartitioned checkpoint can still exist after deleting its partitioned copy.
+      this.deleteMutation(record, legacyKey);
+      this.putMutation(record, migrated, true);
+    };
 
     const step = (record: TopologyRecord): TopologyRecord => {
       const context = record.completion.context;
-      const key = keyFn(record.value);
-      const stateKey = `${operatorId}:key:${encodeURIComponent(key)}`;
-      let current = context.values.get(stateKey);
-      if (current === undefined) {
-        const legacy = context.values.get(`process-map:${legacyIndex}`);
-        if (Array.isArray(legacy)) {
-          current = (legacy as [string, unknown][]).find(([candidate]) => candidate === key)?.[1];
+      const key = encodeURIComponent(keyFn(record.value));
+      const stateKey = prefix + key;
+      const legacy = context.values.get(legacyKey);
+      if (Array.isArray(legacy) && !context.values.has(migrated)) migrate(record, legacy);
+
+      const remove = (id: string) => {
+        this.deleteMutation(record, prefix + id);
+        if (context.values.has(touched + id)) this.deleteMutation(record, touched + id);
+      };
+      let expiry: ProcessExpiry | undefined;
+      if (ttlMs !== undefined) {
+        const now = clock();
+        if (!Number.isSafeInteger(now))
+          throw new RangeError("stateClock must return integer milliseconds");
+        const cached = context.operatorCaches.get(operatorId);
+        if (cached instanceof ProcessExpiry) expiry = cached;
+        else {
+          const entries: [string, number][] = [];
+          for (const savedKey of context.values.keys()) {
+            if (!savedKey.startsWith(prefix)) continue;
+            const id = savedKey.slice(prefix.length);
+            const time = context.values.get(touched + id);
+            if (typeof time === "number") entries.push([id, time]);
+            else {
+              entries.push([id, now]);
+              this.putMutation(record, touched + id, now);
+            }
+          }
+          expiry = new ProcessExpiry(entries);
+          context.operatorCaches.set(operatorId, expiry);
         }
+        expiry.expire(now, ttlMs, remove);
       }
-      const result = node.spec.process(current ?? node.spec.init(), record.value);
-      this.putMutation(record, stateKey, result.state);
+      const current = context.values.has(stateKey)
+        ? context.values.get(stateKey)
+        : node.spec.init();
+      const result = node.spec.process(current, record.value);
+      if (result.delete) {
+        expiry?.forget(key);
+        remove(key);
+      } else {
+        this.putMutation(record, stateKey, result.state);
+        if (expiry) this.putMutation(record, touched + key, expiry.refresh(key));
+        else if (context.values.has(touched + key)) this.deleteMutation(record, touched + key);
+      }
       return result.emit === undefined ? this.skipped(record) : this.withValue(record, result.emit);
     };
     return this.compile(node.parent).map((record) =>
@@ -1144,7 +1191,7 @@ class TopologyRunnerInstance {
     if (this.checkpointFailure !== undefined) return;
     this.checkpointFailure = error;
     this.running = false;
-    for (const fiber of this.fibers) fiber.interrupt();
+    this.stopDrains.abort();
   }
 
   private async awaitExit(): Promise<readonly ExitT<unknown, void>[]> {
@@ -1163,7 +1210,7 @@ class TopologyRunnerInstance {
       if (this.leaseInterval) clearInterval(this.leaseInterval);
       this.checkpointInterval = null;
       this.leaseInterval = null;
-      for (const fiber of this.fibers) fiber.interrupt();
+      this.stopDrains.abort();
       await this.drainPromise;
       // Records waiting in a batch were fully processed (and published), so
       // save them before giving the partitions up.
@@ -1174,6 +1221,9 @@ class TopologyRunnerInstance {
       // never finish; don't wait for them.
       for (const partition of this.partitionLifecycle.contexts.keys())
         await this.partitionLifecycle.revoke(partition, { waitForInflight: false });
+      if (this.closeFailures.length === 1) throw this.closeFailures[0];
+      if (this.closeFailures.length > 1)
+        throw new AggregateError(this.closeFailures, "Failed to close subscriptions");
     })();
     return this.shutdownPromise;
   }
@@ -1564,4 +1614,35 @@ class LegacyPartitionedStateBackend implements PartitionedStateBackend<unknown> 
 function partitionOf(envelope: Envelope<unknown, unknown>): Partition {
   const raw = envelope.metadata.partition;
   return Partition(typeof raw === "number" && Number.isInteger(raw) ? raw : 0);
+}
+
+// One entry per live key, oldest first. Only restore needs a sort.
+class ProcessExpiry {
+  private readonly times: Map<string, number>;
+  private now: number;
+
+  constructor(entries: [string, number][]) {
+    entries.sort((a, b) => a[1] - b[1]);
+    this.times = new Map(entries);
+    this.now = entries.at(-1)?.[1] ?? -Infinity;
+  }
+
+  expire(now: number, ttlMs: number, remove: (key: string) => void): void {
+    this.now = Math.max(this.now, now);
+    for (const [key, time] of this.times) {
+      if (this.now - time < ttlMs) break;
+      this.times.delete(key);
+      remove(key);
+    }
+  }
+
+  forget(key: string): void {
+    this.times.delete(key);
+  }
+
+  refresh(key: string): number {
+    this.times.delete(key);
+    this.times.set(key, this.now);
+    return this.now;
+  }
 }

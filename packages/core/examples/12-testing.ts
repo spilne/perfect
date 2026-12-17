@@ -7,7 +7,6 @@ import {
   eff,
   sleep,
   provide,
-  run,
   Clock,
   TestClock,
   Random,
@@ -36,7 +35,7 @@ const program = eff(function* () {
   return clock.now() - start;
 });
 
-const result = run(provide(program, Clock, clock)); // a Promise, started now
+const result = provide(program, Clock, clock).run(); // a Promise, started now
 await tick(); // let the program reach its sleep
 clock.advance(1000); // fire the sleep
 assertEq(await result, 1000); // 1000ms elapsed in virtual time, ~0ms real

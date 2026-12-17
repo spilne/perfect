@@ -22,7 +22,7 @@ bun add @spilne/perfect-otel @opentelemetry/api
 
 ```ts
 import { trace } from "@opentelemetry/api";
-import { provide, run, succeed, withSpan, Tracer } from "@spilne/perfect-core";
+import { provide, succeed, withSpan, Tracer } from "@spilne/perfect-core";
 import { OtelTracer } from "@spilne/perfect-otel";
 
 const program = withSpan(
@@ -32,7 +32,7 @@ const program = withSpan(
 );
 
 const tracer = new OtelTracer(trace.getTracer("my-app"));
-await run(provide(program, Tracer, tracer));
+await provide(program, Tracer, tracer).run();
 ```
 
 Span parentage carries over: core's `withSpan` passes the enclosing Perfect

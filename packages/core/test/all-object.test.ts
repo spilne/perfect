@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { all, succeed, fail, sleep, run, runSync, type Eff, type Throws } from "../src";
+import { all, succeed, fail, Barrier, run, runSync, type Eff, type Throws } from "../src";
 import { runUnchecked } from "./run-unchecked";
 
 describe("all() — object form", () => {
@@ -25,17 +25,11 @@ describe("all() — object form", () => {
     expect(posts).toEqual([{ id: 1 }, { id: 2 }]);
   });
 
-  test("runs in parallel — all sleeps overlap", async () => {
-    const start = Date.now();
-    await run(
-      all({
-        a: sleep(30).flatMap(() => succeed(1)),
-        b: sleep(30).flatMap(() => succeed(2)),
-        c: sleep(30).flatMap(() => succeed(3)),
-      }),
-    );
-    const elapsed = Date.now() - start;
-    expect(elapsed).toBeLessThan(100); // not 90ms — must run in parallel
+  test("all branches can reach the same barrier", async () => {
+    const gate = await run(Barrier.make({ parties: 3 }));
+    const tasks = all({ a: gate.await, b: gate.await, c: gate.await });
+    await run(tasks, { signal: AbortSignal.timeout(2000) });
+    expect(await run(gate.arrived)).toBe(3);
   });
 
   test("any failure interrupts the rest", async () => {

@@ -36,7 +36,7 @@ const handle = await TopologyRunner.run(topology, {
 
 console.log(handle.metrics().itemsProcessed);
 const exits = await handle.awaitExit();
-await handle.shutdown();
+await handle.shutdown(); // rejects if a managed subscription fails its final commit
 ```
 
 Durable identities use distinct constructors (`TopologyId`, `StageId`,

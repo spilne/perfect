@@ -73,3 +73,4 @@ export {
   committedSourceIds,
 } from "./partitioned-state-backend.js";
 export { AckError, autoCommitBatchWithin } from "./auto-commit.js";
+export { queueWorker, type QueueWorker } from "./queue-worker.js";

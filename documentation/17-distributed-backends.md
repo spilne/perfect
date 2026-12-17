@@ -61,8 +61,31 @@ Multi-key primitives derive related keys with a shared Redis Cluster hash tag.
 
 Pub/Sub buffers are bounded (default 1,024). A slow subscriber fails with a
 typed `RedisError` for `pubsub.overflow` rather than growing memory without
-bound. Redis Stream consumption is at-least-once; apply `Stream.retry`
-explicitly when reconnect behavior is appropriate.
+bound.
+
+For jobs that must survive a crash, use a consumer group and enable recovery.
+This example assumes the group already exists. New groups start at the end
+unless you supply an offset when provisioning them.
+
+```ts
+import { sync } from "@spilne/perfect-core";
+import { RedisStream } from "@spilne/perfect-redis";
+
+const events = RedisStream.make<{ orderId: string }>({
+  redis, stream: "orders", group: "indexer",
+  recovery: { minIdleMs: 60_000, maxDeliveries: 5, deadLetterStream: "orders-dlq" },
+});
+const app = events.worker({ concurrency: 4 })
+  .handle((order, { id }) => sync(() => console.log(id, order.orderId)));
+
+await app.orDie().run();
+```
+
+Set `minIdleMs` above normal processing time. Another consumer may reclaim
+an entry once it is idle that long. A failed worker exits and leaves the
+entry pending for recovery. Plain `subscribe()` acknowledges the whole read
+batch before processing. For manual recovery, keep following `nextStart`
+through empty pages until `"0-0"` marks the end of the scan.
 
 ## PostgreSQL
 
@@ -90,9 +113,85 @@ the public `DrizzleDb` type also accepts other Drizzle PostgreSQL drivers.
 Driver failures stay typed as `Throws<PostgresError>`. Table/schema creation
 helpers are exported for applications that manage migrations explicitly.
 
+### Work queues without an extension
+
+Use `PgQueue` for independent jobs in plain PostgreSQL. Each delivery carries
+a lock token so a stale acknowledgement cannot delete a newer claim.
+
+```ts
+import { sync } from "@spilne/perfect-core";
+import { PgQueue } from "@spilne/perfect-postgres";
+
+const jobs = await PgQueue.create<{ orderId: string }>(db, "orders");
+const app = jobs.worker({ concurrency: 4, visibilityTimeoutSeconds: 60 })
+  .handle((job, { msgId, attemptCount }) =>
+    sync(() => console.log(msgId, job.orderId, attemptCount)),
+  );
+
+await app.orDie().run();
+```
+
+### Replaying changes
+
+`PgChangeStream` pairs each LISTEN notification with at most one equal poll
+result. Two rows with the same payload both count. The matching window holds
+10,000 unmatched events by default. Set `dedupeWindow: 0` to receive both
+paths and deduplicate by event ID yourself. Include a unique event ID in the
+payload when possible. Late commits behind the polling cursor can be missed.
+Use a transactional queue when every committed event must be recoverable.
+
 ### PGMQ
 
-PGMQ lives under a separate export:
+For an order worker that archives each completed message, install the PGMQ
+extension, set `DATABASE_URL`, then run `bun packages/postgres/examples/01-pgmq-worker.ts`.
+The example publishes one order and keeps processing until SIGINT or SIGTERM.
+
+<!-- @embed packages/postgres/examples/01-pgmq-worker.ts#pgmq-worker -->
+
+```ts
+import { Cause, sync } from "@spilne/perfect-core";
+import { pgmqConfig } from "@spilne/perfect-postgres/pgmq";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+
+const sql = postgres(process.env.DATABASE_URL!);
+const stop = new AbortController();
+process.once("SIGTERM", () => stop.abort());
+process.once("SIGINT", () => stop.abort());
+
+try {
+  const jobs = await pgmqConfig<{ orderId: string }>({ db: drizzle(sql), queue: "order_jobs" })
+    .consumer({ visibilityTimeoutSeconds: 60, ackMode: "archive" })
+    .create();
+
+  await jobs.publish({ orderId: "o-42" }).orDie().run();
+
+  const app = jobs
+    .worker({ concurrency: 4 })
+    .handle((job, { msgId, readCt }) =>
+      sync(() => console.log("Processing", job.orderId, { msgId, readCt })),
+    );
+
+  const exit = await app.runExit({ signal: stop.signal });
+  if (exit._tag === "Failure" && !Cause.isInterruptedOnly(exit.cause)) {
+    throw Cause.squash(exit.cause);
+  }
+} finally {
+  await sql.end();
+}
+```
+
+<!-- @end -->
+
+Choose `.create()` to provision the queue, `.build()` to wrap an existing
+queue, or `.worker(...)` directly on a configuration for an existing queue.
+Use `.fifo()` before creation and publish with a group key for ordered jobs.
+The handler also receives `extendVisibility(seconds)`, an effect you can
+sequence before a long step. There is no automatic lease renewal. PGMQ
+acknowledges by message ID, so make writes idempotent and leave time for the
+acknowledgement itself. A false delete or archive result fails the worker.
+
+For explicit acknowledgement and FIFO keys, use the lower-level queue API.
 
 ```ts
 import { createPostgresDb } from "@spilne/perfect-postgres";

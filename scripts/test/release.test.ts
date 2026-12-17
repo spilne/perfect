@@ -102,6 +102,7 @@ test("Nx prepares the first shared release, then defaults to patch, with a froze
     command({ cwd, args: ["bun", "scripts/release.ts"], version });
   const first = await release("0.1.0");
   expect(first.code, first.output).toBe(0);
+  expect(first.output).toContain("git push --atomic --no-follow-tags origin main v0.1.0");
   const next = await release();
   expect(next.code, next.output).toBe(0);
   const core = await Bun.file(join(cwd, "packages/core/package.json")).json();
@@ -158,3 +159,28 @@ test("dirty releases fail before mutation, while dry runs leave files and tags u
   expect((await Bun.file(join(cwd, "packages/core/package.json")).json()).version).toBe("0.1.0");
   expect((await command({ cwd, args: ["git", "tag", "--list"] })).output).toBe("");
 }, 30_000);
+
+test("release rejects missing and invalid credentials before installing dependencies", async () => {
+  const workflow = Bun.YAML.parse(
+    await readFile(join(root, ".github/workflows/release.yml"), "utf8"),
+  ) as {
+    jobs: { release: { steps: Array<{ run?: string }> } };
+  };
+  const steps = workflow.jobs.release.steps;
+  const check = steps.findIndex((step) => step.run?.includes("bun pm whoami"));
+  expect(check).toBeGreaterThanOrEqual(0);
+  expect(steps.findIndex((step) => step.run?.includes("bun install"))).toBeGreaterThan(check);
+  const script = steps[check]!.run!;
+  for (const token of ["", "expired", "valid"]) {
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-ec",
+        `bun() { [[ "$*" == "pm whoami" && "$NPM_CONFIG_TOKEN" == "valid" ]]; }
+${script}`,
+      ],
+      { env: { NPM_CONFIG_TOKEN: token } },
+    );
+    expect(result.exitCode).toBe(token === "valid" ? 0 : 1);
+  }
+});

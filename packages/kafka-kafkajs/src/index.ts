@@ -29,7 +29,7 @@ export function createKafkajsClient(
         groupId: config.groupId,
         sessionTimeout: config.sessionTimeout,
         heartbeatInterval: config.heartbeatInterval,
-        rebalanceTimeout: config.maxPollInterval,
+        rebalanceTimeout: config.rebalanceTimeout ?? config.maxPollInterval,
       });
       const tracker = new AssignmentTracker();
 
@@ -98,9 +98,27 @@ export function createKafkajsClient(
           }),
         commitOffsets: (offsets) => consumer.commitOffsets(offsets),
         seek: (params) => consumer.seek(params),
+        onSignal(listener) {
+          const heartbeat = consumer.on(consumer.events.HEARTBEAT, () => listener("ok"));
+          const rebalance = consumer.on(consumer.events.REBALANCING, () => listener("rebalance"));
+          return () => {
+            heartbeat();
+            rebalance();
+          };
+        },
         onPartitionsAssigned: (listener) => tracker.onAssigned(listener),
         onPartitionsRevoked: (listener) => tracker.onRevoked(listener),
       };
+    },
+
+    async setGroupOffsets(params) {
+      const admin = kafka.admin();
+      await admin.connect();
+      try {
+        await admin.setOffsets(params);
+      } finally {
+        await admin.disconnect();
+      }
     },
 
     admin(): KafkaAdmin {

@@ -129,14 +129,16 @@ describe("WebSocketClient", () => {
   });
 
   test("with Resilient.connect it reconnects after the server drops it", async () => {
+    const reconnected = Promise.withResolvers<void>();
     let connections = 0;
     const { url } = await serve((socket) => {
-      connections++;
+      const first = ++connections === 1;
+      if (!first) reconnected.resolve();
       socket.on("message", (data) => {
         const message = JSON.parse(data.toString()) as Message;
         socket.send(JSON.stringify({ n: message.n * 2 }));
-        // Answer one message per connection, then drop it.
-        socket.close(1001, "going away");
+        // Drop the first connection once the reply is queued.
+        if (first) socket.close(1001, "going away");
       });
     });
     const replies = await eff(function* () {
@@ -146,7 +148,7 @@ describe("WebSocketClient", () => {
       const reading = yield* fork(connection.messages.take(2).toArray());
       yield* connection.send({ n: 1 });
       yield* tryPromise(
-        () => new Promise((resolve) => setTimeout(resolve, 50)),
+        () => reconnected.promise,
         () => undefined,
       ).orDie();
       yield* connection.send({ n: 2 });
@@ -157,4 +159,26 @@ describe("WebSocketClient", () => {
     expect(replies).toEqual([{ n: 2 }, { n: 4 }]);
     expect(connections).toBe(2);
   });
+});
+
+test("WebSocket fails a slow reader when the inbox would exceed its limit", async () => {
+  const closed = Promise.withResolvers<void>();
+  const { url } = await serve((socket) => {
+    socket.once("close", () => closed.resolve());
+    socket.send('{"n":1}');
+    socket.send('{"n":2}');
+    socket.close();
+  });
+  const result = await WebSocketClient.connect(url, { codec, highWaterMark: 1 })
+    .use((c) =>
+      tryPromise(
+        () => closed.promise,
+        () => undefined,
+      )
+        .orDie()
+        .flatMap(() => c.messages.toArray()),
+    )
+    .either()
+    .run();
+  expect(result).toMatchObject({ _tag: "Left", left: { _tag: "ConnectionError" } });
 });

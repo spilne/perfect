@@ -11,7 +11,7 @@
 // checking for rows newer than the last seen timestamp.
 //
 // The same event usually arrives twice (once from LISTEN, once from the
-// poll), so the merged stream drops values it has seen recently. "Recently"
+// poll), so we pair equal values from opposite sources one for one. The cache
 // is a bounded window (`dedupeWindow`, default 10 000 events), so memory
 // stays flat on a long-running subscription.
 //
@@ -151,7 +151,10 @@ export class PgChangeStream<T>
     const window = this.dedupeWindow;
     return Stream.suspend(() => {
       const recent = new RecentKeys(window);
-      return listenStream.merge(pollStream).filter((v) => recent.add(JSON.stringify(v)));
+      if (window === 0) return listenStream.merge(pollStream);
+      return listenStream
+        .filter((value) => recent.add(JSON.stringify(value), "listen"))
+        .merge(pollStream.filter((value) => recent.add(JSON.stringify(value), "poll")));
     });
   }
 
@@ -321,23 +324,40 @@ interface PollCursor {
   readonly seq: unknown;
 }
 
-/**
- * Remembers the last `size` keys. add() returns true for a key it hasn't
- * seen (or has forgotten), false for a duplicate.
- */
+type Source = "listen" | "poll";
+
+// Each unmatched event occupies one slot, even when every payload is identical.
 class RecentKeys {
-  private readonly seen = new Set<string>();
+  private readonly pending = new Map<string, { source: Source; ids: Set<number> }>();
+  private readonly order = new Map<number, string>();
+  private next = 0;
 
   constructor(private readonly size: number) {}
 
-  add(key: string): boolean {
-    if (this.seen.has(key)) return false;
-    this.seen.add(key);
-    // A Set remembers insertion order, so the first key is the oldest.
-    if (this.seen.size > this.size) {
-      const oldest = this.seen.values().next().value as string;
-      this.seen.delete(oldest);
+  add(key: string, source: Source): boolean {
+    let group = this.pending.get(key);
+    if (group && group.source !== source) {
+      this.remove(group.ids.values().next().value!, key);
+      return false;
+    }
+    if (!group) {
+      group = { source, ids: new Set() };
+      this.pending.set(key, group);
+    }
+    const id = this.next++;
+    group.ids.add(id);
+    this.order.set(id, key);
+    if (this.order.size > this.size) {
+      const [oldest, oldKey] = this.order.entries().next().value!;
+      this.remove(oldest, oldKey);
     }
     return true;
+  }
+
+  private remove(id: number, key: string): void {
+    this.order.delete(id);
+    const group = this.pending.get(key)!;
+    group.ids.delete(id);
+    if (!group.ids.size) this.pending.delete(key);
   }
 }

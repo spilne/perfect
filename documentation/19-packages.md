@@ -50,7 +50,7 @@ part of this map.
 | `@spilne/perfect-core/syntax/*` | Single syntax modules, e.g. `@spilne/perfect-core/syntax/generator` |
 | `@spilne/perfect-core/thenable` | Import it once to make `await eff` run the effect (off by default; skips `run`'s check that every error is handled) |
 | `@spilne/perfect-core/worker` | Worker executors and `WorkerPool` |
-| `@spilne/perfect-postgres/pgmq` | Typed `PgmqQueue`, `publishIn` for transactional sends, plus low-level PGMQ queue, read, send, acknowledgement, metrics, notify, and FIFO helpers |
+| `@spilne/perfect-postgres/pgmq` | `pgmqConfig`, `PgmqQueue.worker().handle()`, `publishIn` for transactional sends, plus low-level PGMQ queue, read, send, acknowledgement, metrics, notify, and FIFO helpers |
 | `@spilne/perfect-transform` | `rewriteEffBlocks` / `RewriteError`, the rewriter on its own |
 | `@spilne/perfect-transform/preload` | Bun preload: both source syntaxes plus automatic imports |
 | `@spilne/perfect-transform/plugin` | The same Bun plugin, registered when imported |

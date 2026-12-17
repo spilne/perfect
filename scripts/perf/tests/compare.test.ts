@@ -150,7 +150,9 @@ describe("compare --pass screen", () => {
 
   it("still fails on an absolute threshold breach — a different mechanism", async () => {
     const dir = await mkdtemp(join(tmpdir(), "perf-compare-"));
-    const spec = (median: number): CaseSpec[] => [{ name: "steady", median, threshold: 102 }];
+    const spec = (median: number): CaseSpec[] => [
+      { name: "steady", median, gating: false, threshold: 102 },
+    ];
     const b = await rounds(dir, "baseline", [spec(100), spec(100), spec(100)], "baseline");
     const c = await rounds(dir, "current", [spec(105), spec(105), spec(105)], "current");
     const result = await run([
@@ -258,12 +260,28 @@ describe("collect --only", () => {
     const args = ["--suite", "core", "--samples", "1", "--warmup", "1", "--prime", "1"];
 
     const ok = Bun.spawn(
-      ["bun", collect, "--out", out, ...args, "--only", "core/all(succeed) x100 fast path"],
+      [
+        "bun",
+        collect,
+        "--out",
+        out,
+        ...args,
+        "--only",
+        "core/all(succeed) x100 fast path",
+        "--only",
+        "core/fork+join chain x1000",
+      ],
       { cwd: repoRoot, stdout: "ignore", stderr: "ignore" },
     );
     expect(await ok.exited).toBe(0);
     const results = JSON.parse(await readFile(out, "utf8")).results;
-    expect(results.map((r: { name: string }) => r.name)).toEqual(["all(succeed) x100 fast path"]);
+    expect(results).toHaveLength(2);
+    expect(results).toContainEqual(
+      expect.objectContaining({ name: "all(succeed) x100 fast path", gating: true }),
+    );
+    expect(results).toContainEqual(
+      expect.objectContaining({ name: "fork+join chain x1000", gating: false, threshold: 40_000 }),
+    );
 
     const typo = Bun.spawn(["bun", collect, "--out", out, ...args, "--only", "core/nope"], {
       cwd: repoRoot,

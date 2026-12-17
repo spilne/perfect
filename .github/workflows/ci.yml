@@ -112,6 +112,8 @@ jobs:
     timeout-minutes: 30
     env:
       PERFECT_INTEGRATION: "1"
+      KAFKA_FULL: "1"
+      KAFKA_CHAOS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v7
 

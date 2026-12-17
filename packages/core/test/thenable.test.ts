@@ -1,8 +1,21 @@
+import { spawnSync } from "node:child_process";
 import { describe, test, expect } from "bun:test";
 import { succeed, fail, sync, sleep, Clock, TestClock, provide, type Eff } from "../src";
 import "../src/thenable";
 
 describe("thenable is opt-in", () => {
+  test("a Node bundle retains the opt-in import during tree shaking", async () => {
+    const bundle = spawnSync("bun", [
+      "build",
+      "--target=node",
+      `${import.meta.dir}/fixtures/await-bundled.ts`,
+    ]);
+    expect(bundle.status).toBe(0);
+    const check = spawnSync("node", ["--input-type=module"], { input: bundle.stdout });
+    expect(check.status).toBe(0);
+    expect(check.stdout.toString().trim()).toBe("42");
+  });
+
   test("without the import, effects are not awaitable", () => {
     // A separate process: in this one the import above has already run.
     const check = Bun.spawnSync({

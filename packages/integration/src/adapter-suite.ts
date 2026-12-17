@@ -39,8 +39,6 @@ import {
   type KafkaError,
   type KafkaClient,
 } from "@spilne/perfect-kafka";
-// These tests await effects directly (await queue.publish(x)).
-import "@spilne/perfect-core/thenable";
 
 // ---------------------------------------------------------------------------
 // Capabilities — optional members of the port
@@ -149,7 +147,7 @@ export const adapterSuite: readonly SuiteCase[] = [
     name: "publishes and consumes a single message",
     run: (ctx) =>
       withTopic<{ orderId: string }, void>(ctx, { prefix: "single" }, async (kt) => {
-        await kt.publish({ orderId: "o-1" });
+        await run(kt.publish({ orderId: "o-1" }).orDie());
         const items = await run(
           kt
             .subscribeFrom({ offset: { type: "earliest" }, group: ConsumerGroup(uniqueName("g")) })
@@ -164,7 +162,9 @@ export const adapterSuite: readonly SuiteCase[] = [
     name: "publishBatch sends multiple messages",
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "batch" }, async (kt) => {
-        await kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }, { value: { v: 3 } }]);
+        await run(
+          kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }, { value: { v: 3 } }]).orDie(),
+        );
         const items = await run(
           kt
             .subscribeFrom({ offset: { type: "earliest" }, group: ConsumerGroup(uniqueName("g")) })
@@ -182,9 +182,9 @@ export const adapterSuite: readonly SuiteCase[] = [
     name: "keyed messages preserve partition ordering",
     run: (ctx) =>
       withTopic<{ seq: number }, void>(ctx, { prefix: "keyed", partitions: 3 }, async (kt) => {
-        await kt.publish({ seq: 1 }, { key: "u1" });
-        await kt.publish({ seq: 2 }, { key: "u1" });
-        await kt.publish({ seq: 3 }, { key: "u1" });
+        await run(kt.publish({ seq: 1 }, { key: "u1" }).orDie());
+        await run(kt.publish({ seq: 2 }, { key: "u1" }).orDie());
+        await run(kt.publish({ seq: 3 }, { key: "u1" }).orDie());
         const items = await run(
           kt
             .subscribeFrom({ offset: { type: "earliest" }, group: ConsumerGroup(uniqueName("g")) })
@@ -202,7 +202,7 @@ export const adapterSuite: readonly SuiteCase[] = [
     name: "separate consumer groups each receive every message",
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "groups" }, async (kt) => {
-        await kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }]);
+        await run(kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }]).orDie());
         const readAs = (group: string) =>
           run(
             kt
@@ -218,13 +218,41 @@ export const adapterSuite: readonly SuiteCase[] = [
       }),
   },
 
+  {
+    name: "resumes a partially committed backlog without waiting for new messages",
+    run: (ctx) =>
+      withTopic<number, void>(ctx, { prefix: "restart", partitions: 1 }, async (kt) => {
+        const group = GroupId(uniqueName("restart"));
+        const records = Array.from({ length: 1300 }, (_, value) => ({ value }));
+        await run(kt.publishBatch(records).orDie());
+        const read = (count: number, fromBeginning = false) =>
+          run(
+            kt
+              .subscribeAck({ group, fromBeginning, commitIntervalMs: 100 })
+              .take(count)
+              .evalMap((record) => record.ack().map(() => record.value))
+              .toArray()
+              .orDie(),
+            { signal: AbortSignal.timeout(30000) },
+          );
+        assert.deepEqual(
+          await read(1295, true),
+          records.slice(0, 1295).map((r) => r.value),
+        );
+        assert.equal(await kt.getCommittedOffset({ group }), "1295");
+        assert.deepEqual(await read(5), [1295, 1296, 1297, 1298, 1299]);
+        assert.equal(await kt.getCommittedOffset({ group }), "1300");
+      }),
+  },
   // -- replay / offsets -----------------------------------------------------
   {
     name: "rewinds a committed group to the earliest offset",
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "replay" }, async (kt) => {
         const group = GroupId(uniqueName("replay-group"));
-        await kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }, { value: { v: 3 } }]);
+        await run(
+          kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }, { value: { v: 3 } }]).orDie(),
+        );
 
         const subscription = kt.subscribeAckWithHandle({
           group,
@@ -264,7 +292,9 @@ export const adapterSuite: readonly SuiteCase[] = [
     requires: ["seek"],
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "specific" }, async (kt) => {
-        await kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }, { value: { v: 3 } }]);
+        await run(
+          kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }, { value: { v: 3 } }]).orDie(),
+        );
         const items = await run(
           kt
             .subscribeFrom({
@@ -287,7 +317,7 @@ export const adapterSuite: readonly SuiteCase[] = [
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "ts" }, async (kt) => {
         const before = Date.now() - 60_000;
-        await kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }]);
+        await run(kt.publishBatch([{ value: { v: 1 } }, { value: { v: 2 } }]).orDie());
         const items = await run(
           kt
             .subscribeFrom({
@@ -311,8 +341,10 @@ export const adapterSuite: readonly SuiteCase[] = [
     requires: ["eachBatch"],
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "batch-emit", batchEmit: true }, async (kt) => {
-        await kt.publishBatch(
-          Array.from({ length: 6 }, (_, index) => ({ value: { v: index + 1 } })),
+        await run(
+          kt
+            .publishBatch(Array.from({ length: 6 }, (_, index) => ({ value: { v: index + 1 } })))
+            .orDie(),
         );
         const chunkSizes: number[] = [];
         const values = await run(
@@ -343,7 +375,7 @@ export const adapterSuite: readonly SuiteCase[] = [
     requires: ["partitionLifecycle"],
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "lifecycle" }, async (kt) => {
-        await kt.publish({ v: 1 });
+        await run(kt.publish({ v: 1 }).orDie());
         const events: string[] = [];
         const subscription = kt.subscribeAckWithHandle({
           fromBeginning: true,
@@ -375,13 +407,47 @@ export const adapterSuite: readonly SuiteCase[] = [
       }),
   },
 
+  {
+    name: "processPartitioned commits successful handlers on close",
+    run: (ctx) =>
+      withTopic<number, void>(ctx, { prefix: "ordered", partitions: 2 }, async (kt) => {
+        const group = GroupId(uniqueName("g"));
+        const records = Array.from({ length: 32 }, (_, value) => ({ value, key: String(value) }));
+        await run(kt.publishBatch(records).orDie());
+        const next: Record<number, number> = {};
+        const values = await run(
+          kt
+            .processPartitioned(
+              { group, concurrency: 2, fromBeginning: true },
+              (value, { partition, offset }) =>
+                sync(() => {
+                  assert.equal(offset, String(next[partition] ?? 0));
+                  next[partition] = Number(offset) + 1;
+                  return value;
+                }),
+            )
+            .take(records.length)
+            .toArray()
+            .orDie(),
+        );
+        assert.deepEqual(
+          values.sort((a, b) => a - b),
+          records.map((record) => record.value),
+        );
+        assert.deepEqual(Object.keys(next), ["0", "1"]);
+        assert.deepEqual(await kt.getCommittedOffsets({ group }), {
+          0: String(next[0]),
+          1: String(next[1]),
+        });
+      }),
+  },
   // -- ack + commit flows ---------------------------------------------------
   {
     name: "subscribeAck + autoCommitBatchWithin commits the full watermark",
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "ack" }, async (kt) => {
         const group = GroupId(uniqueName("g"));
-        for (let i = 0; i < 10; i++) await kt.publish({ v: i });
+        for (let i = 0; i < 10; i++) await run(kt.publish({ v: i }).orDie());
 
         const values: { v: number }[] = await run(
           kt
@@ -408,7 +474,7 @@ export const adapterSuite: readonly SuiteCase[] = [
     name: "subscribeAck + commitBatchWithin writes batched offsets",
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "commit" }, async (kt, topic, client) => {
-        for (let i = 0; i < 10; i++) await kt.publish({ v: i });
+        for (let i = 0; i < 10; i++) await run(kt.publish({ v: i }).orDie());
 
         const commitGroup = GroupId(uniqueName("committer"));
         const subscription = kt.subscribeAckWithHandle({
@@ -467,7 +533,7 @@ export const adapterSuite: readonly SuiteCase[] = [
         ctx,
         { prefix: "adm-ts", partitions: 2 },
         async (kt, topic, client) => {
-          await kt.publish({ v: 1 }, { key: "a" });
+          await run(kt.publish({ v: 1 }, { key: "a" }).orDie());
           const admin = client.admin();
           await admin.connect();
           try {
@@ -515,7 +581,7 @@ export const adapterSuite: readonly SuiteCase[] = [
           { user: "alice", n: 2 },
           { user: "bob", n: 2 },
         ];
-        for (const event of events) await sink.publish(event, { key: event.user });
+        for (const event of events) await run(sink.publish(event, { key: event.user }).orDie());
 
         const envelopes = await run(
           (source as KafkaTopic<Ev>)
@@ -555,7 +621,7 @@ export const adapterSuite: readonly SuiteCase[] = [
     name: "disconnect is idempotent",
     run: (ctx) =>
       withTopic<{ v: number }, void>(ctx, { prefix: "disc" }, async (kt) => {
-        await kt.publish({ v: 1 });
+        await run(kt.publish({ v: 1 }).orDie());
         await kt.disconnect();
         await kt.disconnect();
       }),

@@ -10,7 +10,7 @@ import "@spilne/perfect-core/thenable";
 // Kafka operations (consumer group join, rebalancing, commits) need generous timeouts
 setDefaultTimeout(300_000);
 
-import { die, run, sync } from "@spilne/perfect-core";
+import { Cause, die, run, runExit, sync } from "@spilne/perfect-core";
 import {
   autoCommitBatchWithin,
   ChannelName,
@@ -26,7 +26,7 @@ import {
   GroupId,
   KafkaOffset,
   PartitionId,
-  type KafkaError,
+  KafkaError,
   type KafkaClient,
 } from "@spilne/perfect-kafka";
 import type { Throws } from "@spilne/perfect-core";
@@ -43,6 +43,40 @@ function adapterTests(
   makeClient: (broker: string) => KafkaClient,
 ) {
   describe(name, () => {
+    it("sets and reads a checkpoint on an inactive group", async () => {
+      const broker = getBroker();
+      const topic = TopicName(uniqueName("checkpoint"));
+      const group = GroupId(uniqueName("g"));
+      await createKafkajsTopic(broker, topic, 1);
+      const kt = new KafkaTopic<number>({ kafka: makeClient(broker), topic, groupId: group });
+      try {
+        await run(kt.publish(1).orDie());
+        await kt.commitOffset({ group, offset: "1" });
+        expect(await kt.getCommittedOffset({ group })).toBe("1");
+      } finally {
+        await kt.disconnect();
+      }
+    });
+
+    it("reports invalid JSON after consumer startup as a typed failure", async () => {
+      const broker = getBroker();
+      const topic = TopicName(uniqueName("invalid"));
+      await createKafkajsTopic(broker, topic, 1);
+      const kafka = makeClient(broker);
+      const producer = kafka.producer();
+      await producer.connect();
+      try {
+        await producer.send({ topic, messages: [{ value: "invalid JSON", key: null }] });
+        const kt = new KafkaTopic<number>({ kafka, topic, groupId: GroupId(uniqueName("g")) });
+        const exit = await runExit(kt.subscribeAck({ fromBeginning: true }).take(1).drain(), {
+          signal: AbortSignal.timeout(20000),
+        });
+        expect(exit._tag === "Failure" && Cause.failures(exit.cause)[0]).toBeInstanceOf(KafkaError);
+      } finally {
+        await producer.disconnect();
+      }
+    });
+
     it("publishes and consumes a single message", async () => {
       const broker = getBroker();
       const topic = TopicName(uniqueName("single"));

@@ -11,6 +11,8 @@ Requires a running Docker daemon. First run pulls images (may take minutes).
 
 ```bash
 bun test packages/integration        # from the repo root
+KAFKA_FULL=1 bun test packages/integration  # include Apache Kafka and Platformatic
+PERFECT_INTEGRATION=1 KAFKA_FULL=1 KAFKA_CHAOS=1 bun test packages/integration  # include restart and rebalance drills
 cd packages/integration && bun test  # or from the package
 ```
 
@@ -22,7 +24,7 @@ skip unless `PERFECT_INTEGRATION=1` is set — this package is opt-in.
 conformance suite against real Apache Kafka. That adapter negotiates a Metadata
 API version Redpanda does not advertise (`PLT_KFK_UNSUPPORTED_API`), and its
 consumer does not run on Bun at all, so the lane needs both the JVM broker and
-a Node subprocess — see below. The default Redpanda lane exercises the KafkaJS
+a Node subprocess — see below. CI sets both flags to exercise both adapters. The default local Redpanda lane exercises the KafkaJS
 adapter and needs neither.
 
 ## Adapter conformance suite
@@ -33,7 +35,7 @@ imports no test framework, because the adapters do not share a runtime:
 
 | Adapter        | Runtime          | Broker                        | Binding                             |
 | -------------- | ---------------- | ----------------------------- | ----------------------------------- |
-| `kafkajs`      | Bun, in-process  | Redpanda                      | `test/kafka-conformance.test.ts`    |
+| `kafkajs`      | Bun, in-process  | Redpanda and Apache Kafka     | `test/kafka-conformance.test.ts`    |
 | `platformatic` | Node, subprocess | Apache Kafka (`KAFKA_FULL=1`) | bundled via `src/run-suite-node.ts` |
 
 The Node lane bundles the same suite with the `bun build` CLI, runs it under
@@ -76,3 +78,12 @@ The Redis and PostgreSQL real-service tests live in
 `packages/postgres/test/integration.test.ts`, respectively. They are reported
 by the recursive repository test command and skip cleanly when Docker is not
 available.
+
+## Kafka failure drills
+
+Run `PERFECT_INTEGRATION=1 KAFKA_CHAOS=1 bun test packages/integration/test/kafka-chaos.test.ts`
+with Docker. Scheduled and manually dispatched CI runs enable these drills.
+The Platformatic test joins a second consumer during a backlog, slows the
+handlers, removes a consumer, and checks the remaining worker's progress
+under both group protocols. The KafkaJS test restarts a disposable Redpanda
+broker and verifies the next checkpoint. These tests use local containers.

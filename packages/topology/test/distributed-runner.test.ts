@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { Cause, fail, succeed, sync, type Throws } from "@spilne/perfect-core";
+import { async, Cause, fail, succeed, sync, type Throws } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import type {
   Streamable,
@@ -53,6 +53,7 @@ describe("DistributedRunner", () => {
       readonly _tag: "RemoteError";
     }
 
+    let closed = false;
     const error: RemoteError = { _tag: "RemoteError" };
     const transport: ShuffleTransport<unknown, Throws<RemoteError>> = {
       async getOrCreateRepartitionChannel({ codec }) {
@@ -60,7 +61,12 @@ describe("DistributedRunner", () => {
           source: {
             codec,
             subscribe: () => Stream.empty(),
-            subscribeAck: () => Stream.empty(),
+            subscribeAck: () =>
+              Stream.fromEffect(async<never>(() => {})).onFinalize(
+                sync(() => {
+                  closed = true;
+                }),
+              ),
           },
           sink: {
             codec,
@@ -82,9 +88,12 @@ describe("DistributedRunner", () => {
     const handle = await DistributedRunner.run(topology, config);
     const exits = await handle.awaitExit();
     await handle.shutdown();
-    expect(exits.map((exit) => exit._tag)).toEqual(["Failure", "Success"]);
+    expect(closed).toBe(true);
+    expect(exits.map((exit) => exit._tag)).toEqual(["Failure", "Failure"]);
+    const consumer = exits[1]!;
+    if (consumer._tag === "Failure") expect(Cause.isInterruptedOnly(consumer.cause)).toBe(true);
     const publisher = exits[0]!;
-    if (publisher._tag === "Failure") expect(Cause.squash(publisher.cause)).toBe(error);
+    if (publisher._tag === "Failure") expect(publisher.cause).toEqual(Cause.fail(error));
   });
 
   test("single stage (no shuffle) delegates to TopologyRunner", async () => {

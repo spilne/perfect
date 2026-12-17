@@ -18,18 +18,17 @@ used by the integration suite but is not bundled at runtime.
 ## Example
 
 ```ts
-import { run, succeed } from "@spilne/perfect-core";
+import { succeed } from "@spilne/perfect-core";
 import Redis from "ioredis";
 import { RedisRef, type RedisClient } from "@spilne/perfect-redis";
 
 const driver = new Redis("redis://localhost:6379");
 const redis = driver as unknown as RedisClient;
 
-const value = await run(
-  RedisRef.make({ redis, key: "counter", initial: 0 })
-    .flatMap((counter) => counter.updateAndGet((n) => n + 1))
-    .catchTag("RedisError", () => succeed(0)),
-);
+const value = await RedisRef.make({ redis, key: "counter", initial: 0 })
+  .flatMap((counter) => counter.updateAndGet((n) => n + 1))
+  .catchTag("RedisError", () => succeed(0))
+  .run();
 ```
 
 ## Implementations
@@ -58,7 +57,7 @@ interruption can close the blocked connection.
 ## Durable messaging
 
 ```ts
-import { run } from "@spilne/perfect-core";
+import { sync } from "@spilne/perfect-core";
 import { RedisStream } from "@spilne/perfect-redis";
 
 const events = RedisStream.make<{ id: string }>({
@@ -72,23 +71,32 @@ const events = RedisStream.make<{ id: string }>({
   },
 });
 
+await events
+  .ensureGroup({ offset: { type: "earliest" } })
+  .orDie()
+  .run();
 await events.publish({ id: "e-1" }, { key: "account-1" }).orDie().run();
 
-const envelopes = await run(
-  events
-    .subscribeAck({ offset: { type: "earliest" } })
-    .take(1)
-    .toArray()
-    .orDie(),
-);
-await envelopes[0]!.ack().orDie().run();
+const app = events
+  .worker({ concurrency: 4 })
+  .handle((event, { id }) => sync(() => console.log(id, event.id)));
+
+await app.orDie().run();
 ```
+
+Run the explicit earliest setup once when provisioning the demo group.
+Repeating a replay offset resets an existing group. The worker acknowledges
+each successful handler. For manual control, use `subscribeAck()`.
 
 `RedisStream.subscribe()` auto-acknowledges each Redis read batch. Use
 `subscribeAck()` for at-least-once processing. Configure `recovery` to reclaim abandoned
 deliveries with `XAUTOCLAIM`; messages that reach `maxDeliveries` are copied to the dead-letter
 stream and acknowledged in the source group. `recoverPending()` exposes the same mechanism for
-manual recovery. Stream and Pub/Sub subscription
+manual recovery. Follow `nextStart` until it returns `"0-0"`, even for empty
+pages. With recovery enabled, `blockMs: 0` wakes every five seconds on idle
+streams so abandoned messages can become eligible.
+
+Stream and Pub/Sub subscription
 failures surface as `RedisError`; apply `Stream.retry(...)` explicitly when reconnect or retry
 behavior is appropriate for the application.
 

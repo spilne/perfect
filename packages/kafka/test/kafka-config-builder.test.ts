@@ -5,16 +5,25 @@ import { kafkaConfig } from "../src/kafka-config-builder";
 const client = {} as KafkaClient;
 
 describe("KafkaConfigBuilder", () => {
-  it("builds a KafkaTopic from fluent configuration", () => {
-    const topic = kafkaConfig<{ id: string }>()
+  it("preserves worker timing and batch settings", () => {
+    const config = kafkaConfig<{ id: string }>()
       .client(client)
       .topic("events")
       .group("workers")
-      .consumer({ sessionTimeout: 30_000, heartbeatInterval: 3_000 })
+      .consumer({ sessionTimeout: 30_000, heartbeatInterval: 3_000, rebalanceTimeout: 60_000 })
       .batchEmit()
-      .build();
+      .toConfig();
 
-    expect(topic.partitions).toBe(1);
+    expect(config).toMatchObject({
+      topic: "events",
+      groupId: "workers",
+      batchEmit: true,
+      consumerOptions: {
+        sessionTimeout: 30_000,
+        heartbeatInterval: 3_000,
+        rebalanceTimeout: 60_000,
+      },
+    });
   });
 
   it("reports missing required settings", () => {

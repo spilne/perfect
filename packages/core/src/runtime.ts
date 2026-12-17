@@ -241,7 +241,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
             const value = cur;
             fiber.scope = oldScope;
             k = enterUninterruptible(fiber, k);
-            cur = succeedAfterFinalizer(scope.close() as unknown as Suspend, value);
+            cur = succeedAfterFinalizer(scope.close(), value);
             continue loop;
           }
         }
@@ -254,7 +254,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
       if (scope !== null && !scope.isClosed) {
         fiber.scope = null;
         k = enterUninterruptible(fiber, null);
-        cur = succeedAfterFinalizer(scope.close() as unknown as Suspend, cur);
+        cur = succeedAfterFinalizer(scope.close(), cur);
         continue loop;
       }
       fiber.complete({ ok: true, value: cur });
@@ -342,7 +342,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
             const { scope, oldScope } = frame.fn as { scope: Scope; oldScope: Scope | null };
             fiber.scope = oldScope;
             k = enterUninterruptible(fiber, k);
-            cur = failAfterFinalizer(scope.close() as unknown as Suspend, cause);
+            cur = failAfterFinalizer(scope.close(), cause);
             continue loop;
           }
         }
@@ -351,7 +351,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         if (scope !== null && !scope.isClosed) {
           fiber.scope = null;
           k = enterUninterruptible(fiber, null);
-          cur = failAfterFinalizer(scope.close() as unknown as Suspend, cause);
+          cur = failAfterFinalizer(scope.close(), cause);
           continue loop;
         }
         fiber.complete({ ok: false, cause });

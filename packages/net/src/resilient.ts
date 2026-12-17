@@ -23,7 +23,7 @@ import {
   scoped,
   succeed,
   suspend,
-  sync,
+  uninterruptibleMask,
   type Eff,
   type Throws,
 } from "@spilne/perfect-core";
@@ -92,109 +92,118 @@ export const Resilient = {
     open: Eff<Connection<M>, Throws<ConnectError>>,
     options: ResilientOptions = {},
   ): Eff<Connection<M>, Throws<ConnectError>> {
-    const policy = options.retry ?? defaultRetry;
-    const breaker = options.breaker;
-    let current: Held<M> | undefined;
-    // A reconnect in progress, shared by everyone who needs the connection.
-    let reconnecting: Eff<Held<M>, Throws<ConnectError>> | undefined;
-    let closed = false;
-    let remote = "";
+    return suspend(() => {
+      const policy = options.retry ?? defaultRetry;
+      const breaker = options.breaker;
+      let current: Held<M> | undefined;
+      // A reconnect in progress, shared by everyone who needs the connection.
+      let reconnecting: Eff<Held<M>, Throws<ConnectError>> | undefined;
+      let closed = false;
+      let remote = "";
 
-    const openOnce: Eff<Held<M>, Throws<ConnectError>> = breaker
-      ? breaker
-          .protect(hold(open))
-          .catchTag("CircuitOpen", () =>
-            fail(new ConnectError({ address: remote, message: "the circuit breaker is open" })),
-          )
-      : hold(open);
+      const openOnce: Eff<Held<M>, Throws<ConnectError>> = breaker
+        ? breaker
+            .protect(hold(open))
+            .catchTag("CircuitOpen", () =>
+              fail(new ConnectError({ address: remote, message: "the circuit breaker is open" })),
+            )
+        : hold(open);
 
-    const reconnect: Eff<Held<M>, Throws<ConnectError>> = suspend(() => {
-      if (reconnecting) return reconnecting;
-      const attempt = retry(openOnce, policy).map((held) => {
-        current = held;
-        remote = held.connection.remote;
-        return held;
-      });
-      // Every caller waits for the same attempt.
-      reconnecting = Deferred.make<Held<M>, ConnectError>().flatMap((result) =>
-        forkDaemon(
-          attempt
-            .flatMap((held) => result.succeed(held))
-            .catch((error) => result.fail(error))
-            .ensuring(sync(() => (reconnecting = undefined))),
-        ).flatMap(() => result.await),
+      const closedError = () =>
+        new ConnectError({ address: remote, message: "the connection is closed" });
+      const reconnect: Eff<Held<M>, Throws<ConnectError>> = uninterruptibleMask((restore) =>
+        Deferred.make<Held<M>, ConnectError>().flatMap((result) => {
+          if (closed) return fail(closedError());
+          if (current) return succeed(current);
+          if (reconnecting) return restore(reconnecting);
+
+          // Share the wait, not the cold effect that starts the daemon.
+          reconnecting = result.await;
+          const attempt = retry(openOnce, policy)
+            .flatMap((held) => {
+              reconnecting = undefined;
+              if (closed) return held.release.flatMap(() => result.fail(closedError()));
+              current = held;
+              remote = held.connection.remote;
+              return result.succeed(held);
+            })
+            .catch((error) => {
+              reconnecting = undefined;
+              return result.fail(error);
+            });
+          return forkDaemon(attempt).flatMap(() => restore(result.await));
+        }),
       );
-      return reconnecting;
-    });
 
-    const connection: Eff<Connection<M>, Throws<ConnectError>> = suspend(() =>
-      closed
-        ? fail(new ConnectError({ address: remote, message: "the connection is closed" }))
-        : current
-          ? succeed(current.connection)
-          : reconnect.map((held) => held.connection),
-    );
+      const connection: Eff<Connection<M>, Throws<ConnectError>> = suspend(() =>
+        closed
+          ? fail(closedError())
+          : current
+            ? succeed(current.connection)
+            : reconnect.map((held) => held.connection),
+      );
 
-    // Forget a broken connection (once), so the next use opens a new one.
-    const drop = (broken: Connection<M>): Eff<void, never> =>
-      suspend(() => {
-        if (current?.connection !== broken) return succeed(undefined);
-        const held = current;
-        current = undefined;
-        return held.release;
-      });
+      // Forget a broken connection (once), so the next use opens a new one.
+      const drop = (broken: Connection<M>): Eff<void, never> =>
+        suspend(() => {
+          if (current?.connection !== broken) return succeed(undefined);
+          const held = current;
+          current = undefined;
+          return held.release;
+        });
 
-    const asNetError = (error: ConnectError): NetError =>
-      new ConnectionError({ address: error.address, message: error.message, cause: error });
+      const asNetError = (error: ConnectError): NetError =>
+        new ConnectionError({ address: error.address, message: error.message, cause: error });
 
-    const send = (message: M): Eff<void, Throws<NetError>> =>
-      connection
-        .catch((error) => fail(asNetError(error)))
-        .flatMap((c) =>
-          c.send(message).catchTag("ConnectionError", () =>
-            // The connection broke: send once more on a new one.
-            drop(c).flatMap(() =>
-              connection
-                .catch((error) => fail(asNetError(error)))
-                .flatMap((fresh) => fresh.send(message)),
+      const send = (message: M): Eff<void, Throws<NetError>> =>
+        connection
+          .catch((error) => fail(asNetError(error)))
+          .flatMap((c) =>
+            c.send(message).catchTag("ConnectionError", () =>
+              // The connection broke: send once more on a new one.
+              drop(c).flatMap(() =>
+                connection
+                  .catch((error) => fail(asNetError(error)))
+                  .flatMap((fresh) => fresh.send(message)),
+              ),
             ),
-          ),
-        );
-
-    // The messages of one connection after another, until closed. A broken
-    // or closed connection is replaced; a message that can't be decoded still
-    // fails the stream.
-    const messagesFrom = (): Stream<M, Throws<NetError>> =>
-      closed
-        ? Stream.empty()
-        : Stream.fromEffect(connection.catch((error) => fail(asNetError(error)))).flatMap((c) =>
-            c.messages
-              .catch((error): Stream<M, Throws<NetError>> =>
-                error._tag === "ConnectionError" ? Stream.empty() : Stream.fail(error),
-              )
-              .concat(Stream.suspend(() => Stream.fromEffect(drop(c)).flatMap(messagesFrom))),
           );
 
-    const close: Eff<void, never> = suspend(() => {
-      closed = true;
-      const held = current;
-      current = undefined;
-      return held ? held.connection.close.flatMap(() => held.release) : succeed(undefined);
+      // The messages of one connection after another, until closed. A broken
+      // or closed connection is replaced; a message that can't be decoded still
+      // fails the stream.
+      const messagesFrom = (): Stream<M, Throws<NetError>> =>
+        closed
+          ? Stream.empty()
+          : Stream.fromEffect(connection.catch((error) => fail(asNetError(error)))).flatMap((c) =>
+              c.messages
+                .catch((error): Stream<M, Throws<NetError>> =>
+                  error._tag === "ConnectionError" ? Stream.empty() : Stream.fail(error),
+                )
+                .concat(Stream.suspend(() => Stream.fromEffect(drop(c)).flatMap(messagesFrom))),
+            );
+
+      const close: Eff<void, never> = suspend(() => {
+        closed = true;
+        const held = current;
+        current = undefined;
+        return held ? held.connection.close.flatMap(() => held.release) : succeed(undefined);
+      });
+
+      const resilient: Connection<M> = {
+        get remote() {
+          return remote;
+        },
+        send,
+        messages: Stream.suspend(messagesFrom),
+        close,
+      };
+
+      // Connect once now, so a bad address fails right away.
+      return acquireRelease(
+        reconnect.map(() => resilient),
+        (c) => c.close,
+      );
     });
-
-    const resilient: Connection<M> = {
-      get remote() {
-        return remote;
-      },
-      send,
-      messages: Stream.suspend(messagesFrom),
-      close,
-    };
-
-    // Connect once now, so a bad address fails right away.
-    return acquireRelease(
-      reconnect.map(() => resilient),
-      (c) => c.close,
-    );
   },
 } as const;

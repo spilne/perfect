@@ -73,13 +73,14 @@ export function tracingMiddleware(opts: TracingOptions = {}): HttpMiddleware {
   return {
     onRequest: (ctx) => {
       if (opts.disable?.(ctx)) return;
+      const url = redactUrl(ctx.url, opts.includeQuery);
       const span = tracer.startSpan(makeName(ctx), {
         kind: SpanKind.CLIENT,
         attributes: {
           "http.request.method": ctx.method,
           "http.method": ctx.method, // legacy semconv, kept for compatibility
-          "url.full": opts.includeQuery ? ctx.url : redactUrl(ctx.url),
-          "http.url": opts.includeQuery ? ctx.url : redactUrl(ctx.url),
+          "url.full": url,
+          "http.url": url,
           ...(ctx.tag !== undefined ? { "http.route": ctx.tag } : {}),
         },
       });
@@ -105,11 +106,11 @@ export function tracingMiddleware(opts: TracingOptions = {}): HttpMiddleware {
       span.setAttribute("error.type", error._tag);
       span.recordException({
         name: error._tag,
-        message: error.message ?? String(error),
+        message: error._tag,
       });
       span.setStatus({
         code: SpanStatusCode.ERROR as SpanStatusCodeT,
-        message: error.message ?? error._tag,
+        message: error._tag,
       });
       span.end();
       spanByContext.delete(ctx);

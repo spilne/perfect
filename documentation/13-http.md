@@ -155,6 +155,10 @@ and an optional `errorSchema`.
 | `getResponse(path, { decoder? })` | `{ status, headers, contentType, contentLength, body }`; the body is a byte stream unless you pass a decoder |
 | `request({ path, method, schema, ... })` | the general form the others use |
 
+With no decoder, `getResponse` always supplies a byte stream, including an
+empty stream for a 204 response. To get a string, pass
+`{ decoder: textDecoder }`. A custom response body type requires a decoder.
+
 Pass `identityParser` as the schema to skip checking the body (you get
 `unknown`). The decoders for `getResponse` are `textDecoder`, `jsonDecoder`,
 `arrayBufferDecoder`, `blobDecoder` and `binaryDecoder` (the stream, not

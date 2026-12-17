@@ -48,6 +48,17 @@ const program = eff(function* () {
 console.log(await provide(program, Db, testDb).run()); // Ada
 ```
 
+A message worker uses the same fluent style across Kafka, PGMQ, PostgreSQL
+queues and Redis Streams. With a configured source and an effectful handler,
+
+```ts
+const app = orders.worker({ concurrency: 4 }).handle(order => saveOrder(order));
+await app.orDie().run();
+```
+
+See [worker delivery semantics](./documentation/16-messaging.md#choose-a-worker)
+and the [PGMQ order worker](./documentation/17-distributed-backends.md#pgmq).
+
 ## Install
 
 ```bash

@@ -1,0 +1,110 @@
+import { test, expect } from "bun:test";
+import { SubscriptionMonitor, type KafkaHealth } from "../src/subscription-monitor";
+import {
+  PartitionId,
+  GroupId,
+  TopicName,
+  KafkaOffset,
+  type KafkaClient,
+  type KafkaConsumer,
+  type KafkaConsumerSignal,
+} from "../src";
+
+test("health distinguishes idle partitions, stuck lag, progress, and failed admin samples", async () => {
+  const topic = TopicName("orders");
+  const partition = PartitionId(0);
+  const samples: KafkaHealth[] = [];
+  let signal!: (event: KafkaConsumerSignal) => void;
+  let removed = false;
+  let failed = false;
+  let next = "9007199254740993";
+  let closed = 0;
+  const consumer: KafkaConsumer = {
+    async connect() {},
+    async disconnect() {},
+    async subscribe() {},
+    async commitOffsets() {},
+    onSignal(listener) {
+      signal = listener;
+      return () => {
+        removed = true;
+      };
+    },
+  };
+  const kafka: KafkaClient = {
+    consumer: () => consumer,
+    producer() {
+      throw new Error("unused");
+    },
+    admin: () => ({
+      async connect() {},
+      async disconnect() {
+        closed++;
+      },
+      async fetchOffsets() {
+        if (failed) throw new Error("admin down");
+        return [{ topic, partitions: [{ partition, offset: KafkaOffset(next) }] }];
+      },
+      async fetchTopicOffsetsByTimestamp(_, time) {
+        expect(time).toBe(-1);
+        return [{ partition, offset: KafkaOffset("9007199254740995") }];
+      },
+    }),
+  };
+  const monitor = new SubscriptionMonitor({
+    consumer,
+    kafka,
+    topic,
+    group: GroupId("billing"),
+    stallAfterMs: 100,
+    onSample: (sample) => {
+      samples.push(sample);
+    },
+  });
+  monitor.assigned(partition);
+  monitor.start();
+  try {
+    signal("ok");
+    signal("rebalance");
+    signal("stalled");
+    monitor.commit(14, true);
+    monitor.commit(16, false);
+    await monitor.sample(() => 0);
+    expect(samples[0]).toMatchObject({
+      rebalances: 1,
+      heartbeat: "stalled",
+      commits: 1,
+      commitFailures: 1,
+      lastCommitMs: 16,
+    });
+    expect(samples[0]!.partitions[0]).toMatchObject({ lag: "2", stalled: false });
+    await monitor.sample(() => 100);
+    expect(samples[1]!.partitions[0]?.stalled).toBe(true);
+    next = "9007199254740994";
+    await monitor.sample(() => 101);
+    expect(samples[2]!.partitions[0]).toMatchObject({ lag: "1", stalled: false });
+    next = "9007199254740995";
+    await monitor.sample(() => 300);
+    expect(samples[3]!.partitions[0]).toMatchObject({ lag: "0", stalled: false });
+    failed = true;
+    await monitor.sample(() => 400);
+    expect(samples[4]?.sampleError).toBeInstanceOf(Error);
+    expect(samples[4]!.partitions[0]?.lag).toBeNull();
+    expect(closed).toBe(5);
+    const delivered = KafkaOffset("9007199254740995");
+    monitor.delivered(partition, delivered);
+    await monitor.sample(() => Date.now() + 150);
+    expect(samples.at(-1)?.partitions[0]?.stalled).toBe(true);
+    monitor.acknowledged(partition, delivered);
+    await monitor.sample(() => Date.now() + 200);
+    expect(samples.at(-1)?.partitions[0]?.stalled).toBe(false);
+    monitor.revoked(partition);
+    await monitor.sample();
+    expect(samples.at(-1)?.partitions).toEqual([]);
+    expect(closed).toBe(7);
+  } finally {
+    monitor.close();
+  }
+  expect(removed).toBe(true);
+  expect(samples.at(-1)).toMatchObject({ closed: true, partitions: [], commitFailures: 1 });
+});

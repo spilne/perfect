@@ -199,6 +199,31 @@ describe("commitBatchWithin", () => {
     expect(committed).toEqual([[commit(0, "2")]]);
   });
 
+  it("bridges compaction gaps only after the preceding delivery succeeds", async () => {
+    const { consumer, committed } = makeFakeConsumer();
+    const records = [20, 10, 15].map((offset, i) => ({
+      ...envelope(offset, 0, offset),
+      metadata: { partition: 0, offset: String(offset), previousOffset: ["15", null, "10"][i] },
+    }));
+    const snapshots: string[][] = [];
+    await run(
+      Stream.fromIterable(records)
+        .through(
+          commitBatchWithin({
+            consumer,
+            topic: TopicName("t"),
+            startingOffsets,
+            maxBatchSize: 1,
+            maxWaitMs: 1000,
+          }),
+        )
+        .tap(() => snapshots.push(committed.map((batch) => batch[0]!.offset)))
+        .drain()
+        .orDie(),
+    );
+    expect(snapshots).toEqual([[], ["11"], ["11", "21"]]);
+  });
+
   it("commits per partition", async () => {
     const { consumer, committed } = makeFakeConsumer();
     const envelopes = [envelope("a", 0, 0), envelope("b", 1, 0), envelope("c", 0, 1)];

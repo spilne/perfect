@@ -49,7 +49,12 @@ export interface WindowOptions extends StepOptions {
 
 export interface ProcessSpec<S, T, U> {
   init: () => S;
-  process: (state: S, value: T) => { state: S; emit?: U };
+  /** Expire idle keys on the next processed record in this partition. */
+  readonly ttlMs?: number;
+  process: (
+    state: S,
+    value: T,
+  ) => { state: S; delete?: never; emit?: U } | { delete: true; state?: never; emit?: U };
 }
 
 export interface JoinConfig {
@@ -91,6 +96,8 @@ export interface DeadLetter {
 }
 
 export interface TopologyConfig {
+  /** Epoch milliseconds for process TTL. Defaults to Date.now. */
+  stateClock?: () => number;
   group: ConsumerGroup;
   /** Requires source, sink, and partition state to share one transaction domain. */
   deliveryGuarantee?: "at-least-once" | "exactly-once";

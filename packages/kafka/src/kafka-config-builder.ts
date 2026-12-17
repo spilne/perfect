@@ -1,3 +1,4 @@
+import type { KafkaWorkerBuilder, KafkaWorkerOptions } from "./kafka-worker.js";
 import type { Codec } from "@spilne/perfect-core/connect";
 import { GroupId, TopicName } from "./brands.js";
 import { KafkaTopic } from "./kafka-topic.js";
@@ -58,6 +59,10 @@ export class KafkaConfigBuilder<T> {
       batchEmit: this.emitBatches,
       consumerOptions: this.options,
     };
+  }
+
+  worker(options?: KafkaWorkerOptions): KafkaWorkerBuilder<T> {
+    return this.build().worker(options);
   }
 
   build(): KafkaTopic<T> {

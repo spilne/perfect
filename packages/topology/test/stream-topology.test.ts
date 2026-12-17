@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { fail, fromPromise, succeed, sync, type Throws } from "@spilne/perfect-core";
+import { Exit, fail, fromPromise, succeed, sync, type Throws } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import type { Streamable, Acknowledgeable, Sinkable, Codec } from "@spilne/perfect-core/connect";
 import {
@@ -61,7 +61,7 @@ function createTestSink<T>(): Sinkable<T> & { items: T[] } {
 // ---------------------------------------------------------------------------
 
 describe("StreamTopology builder — declarative processing DAG", () => {
-  test("accepts a sink with typed backend errors", () => {
+  test("preserves typed sink errors in awaitExit", async () => {
     interface RemoteError {
       readonly _tag: "RemoteError";
     }
@@ -73,7 +73,12 @@ describe("StreamTopology builder — declarative processing DAG", () => {
     };
 
     const topology = StreamTopology.source(createTestSource([1])).to(sink);
-    expect(topology.compiled.sinks).toHaveLength(1);
+    const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("typed-failure") });
+    try {
+      expect(await handle.awaitExit()).toEqual([Exit.fail(error)]);
+    } finally {
+      await handle.shutdown();
+    }
   });
 
   test("builds a source → map → filter → sink topology", () => {
@@ -554,6 +559,71 @@ describe("TopologyRunner — compiles and runs a topology", () => {
     expect(exits[0]?._tag).toBe("Failure");
     expect(handle.isRunning()).toBe(false);
     await handle.shutdown();
+  });
+
+  test("process refreshes TTL, evicts cold keys across restarts and deletes explicitly", async () => {
+    const state = new InMemoryState<string, unknown>();
+    const group = ConsumerGroup("sessions");
+    const visit = async (now: number, key: string, remove = false) => {
+      const sink = createTestSink<number>();
+      const topology = StreamTopology.source(createTestSource([{ key, remove }]))
+        .keyBy((item) => item.key)
+        .process(
+          {
+            ttlMs: 10,
+            init: () => 0,
+            process: (count: number, item) =>
+              item.remove ? { delete: true, emit: count } : { state: count + 1, emit: count + 1 },
+          },
+          { name: "sessions" },
+        )
+        .to(sink);
+      await finish(
+        await TopologyRunner.run(topology, { group, stateBackend: state, stateClock: () => now }),
+      );
+      return sink.items;
+    };
+    expect(await visit(0, "a")).toEqual([1]);
+    expect(await visit(1, "b")).toEqual([1]);
+    expect(await visit(9, "a")).toEqual([2]);
+    expect(await visit(11, "a")).toEqual([3]);
+    expect((await state.keys()).filter((key) => key.endsWith(":b"))).toEqual([]);
+    expect(await visit(21, "a")).toEqual([1]);
+    expect(await visit(22, "a", true)).toEqual([1]);
+    expect((await state.keys()).filter((key) => key.endsWith(":a"))).toEqual([]);
+    expect(await visit(23, "a")).toEqual([1]);
+  });
+
+  test("deleting a migrated key does not resurrect it from the old checkpoint", async () => {
+    const group = ConsumerGroup("legacy-delete");
+    const state = new InMemoryState<string, unknown>();
+    await state.put("process-map:0", [
+      ["x", 10],
+      ["y", 20],
+    ]);
+    await state.checkpoint({ name: CheckpointName("topology:" + group) });
+    for (const keys of [["x"], ["x", "y"]]) {
+      const sink = createTestSink<number>();
+      const topology = StreamTopology.source(createTestSource(keys))
+        .keyBy((key) => key)
+        .process(
+          { init: () => 0, process: (n: number) => ({ delete: true, emit: n }) },
+          { name: "0" },
+        )
+        .to(sink);
+      await finish(await TopologyRunner.run(topology, { group, stateBackend: state }));
+      expect(sink.items).toEqual(keys.length === 1 ? [10] : [0, 20]);
+    }
+  });
+
+  test("rejects invalid state lifetimes before starting a runner", () => {
+    for (const ttlMs of [NaN, 0, -1, Infinity]) {
+      expect(() =>
+        StreamTopology.source(createTestSource([1]))
+          .keyBy(String)
+          .process({ ttlMs, init: () => 0, process: (state: number) => ({ state }) }),
+      ).toThrow(RangeError);
+    }
   });
 
   test("restores keyed process state before consuming the first item", async () => {

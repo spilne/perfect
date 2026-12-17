@@ -77,7 +77,14 @@ import {
 import { mergeStreams } from "./merge.js";
 import { streamToAsyncIterable } from "./async-iterable.js";
 import { parJoinStreams } from "./par-join.js";
-import { type EmitResult, type PushOptions, pushOptions, pushStream } from "./push-source.js";
+import {
+  type EmitResult,
+  type PushOptions,
+  pushOptions,
+  pushStream,
+  valuesMode,
+  chunksMode,
+} from "./push-source.js";
 import { Chunk } from "./chunk.js";
 import { type FusibleOp, compileFused, hasFilterOps, SKIP } from "./fusion.js";
 
@@ -623,7 +630,7 @@ export class Stream<A, S = never> {
     options?: number | PushOptions,
   ): Stream<A, never> {
     return pushStream<A, A, never>({
-      chunked: false,
+      mode: valuesMode,
       options: pushOptions(options),
       register: (emit, close) => sync(() => register(emit, close)),
     });
@@ -682,7 +689,7 @@ export class Stream<A, S = never> {
     ) => Eff<(() => void) | void, S>,
     options?: number | PushOptions,
   ): Stream<A, S> {
-    return pushStream<A, A, S>({ chunked: false, options: pushOptions(options), register });
+    return pushStream<A, A, S>({ mode: valuesMode, options: pushOptions(options), register });
   }
 
   /**
@@ -698,7 +705,11 @@ export class Stream<A, S = never> {
     ) => Eff<(() => void) | void, S>,
     options?: number | PushOptions,
   ): Stream<A, S> {
-    return pushStream<A, Chunk<A>, S>({ chunked: true, options: pushOptions(options), register });
+    return pushStream<A, Chunk<A>, S>({
+      mode: chunksMode,
+      options: pushOptions(options),
+      register,
+    });
   }
 
   static bracket<A, S>(acquire: Eff<A, S>, release: (a: A) => Eff<unknown, never>): Stream<A, S> {
@@ -3208,7 +3219,7 @@ function evalMapChunk<A, B, S>(chunk: Chunk<A>, f: (a: A) => Eff<B, S>): Eff<Chu
   const items = chunk.toArray() as unknown[];
   const loop = (from: number): Eff<Chunk<B>, S> => {
     for (let i = from; i < length; i++) {
-      const eff = f(items[i] as A) as unknown as Suspend;
+      const eff = f(items[i] as A);
       if (eff.op === Op.Succeed) {
         items[i] = eff.a;
         continue;
@@ -3232,7 +3243,7 @@ function runChunkForEach<A, S>(
   const items = chunk.toArray();
   const loop = (from: number): Eff<void, unknown> => {
     for (let i = from; i < length; i++) {
-      const eff = f(items[i]!) as unknown as Suspend;
+      const eff = f(items[i]!);
       if (eff.op === Op.Succeed) continue;
       return new Suspend(Op.FlatMap, eff, () => loop(i + 1)) as Eff<void, unknown>;
     }
@@ -3250,7 +3261,7 @@ function runChunkWhile<A, S>(
   const items = chunk.toArray();
   const loop = (from: number): Eff<void, unknown> => {
     for (let i = from; i < length; i++) {
-      const eff = f(items[i]!) as unknown as Suspend;
+      const eff = f(items[i]!);
       if (eff.op === Op.Succeed) {
         if (eff.a === false) return succeed(undefined);
         continue;

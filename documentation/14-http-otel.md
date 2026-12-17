@@ -125,10 +125,11 @@ active context, so it respects whatever propagator your runtime registers
 
 ## Redaction
 
-URL queries are stripped from `url.full` by default. This is not a general
-privacy guarantee: URL paths, fragments, error messages, and custom span names
-may still contain sensitive data. Use `disable` or a safe `spanName` where
-appropriate, and avoid placing secrets in URLs.
+The default span name and URL attributes omit URL credentials and fragments.
+Only `includeQuery: true` adds queries to URL attributes. Errors use their tag
+in span status and exception messages so a failed request cannot copy its raw
+URL back into those fields. Paths, route tags and custom span names are still
+visible. Use `disable` for sensitive requests.
 
 The middleware currently does not record headers. `redactHeaders` is an
 explicit helper for custom instrumentation; passing the `redaction` option

@@ -3,6 +3,8 @@ import { async, succeed, sync } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import {
   InMemoryPartitionedState,
+  Partition,
+  type PartitionLifecycle,
   type Acknowledgeable,
   type Envelope,
   type Sinkable,
@@ -165,6 +167,56 @@ describe("batched commits (ackBatchSize)", () => {
     expect(commits).toEqual([1]);
     expect(events).toEqual(["ack 0"]);
   });
+
+  for (const failClose of [false, true])
+    test(
+      failClose
+        ? "managed shutdown reports a failed final commit"
+        : "managed shutdown saves the batch before the consumer releases the partition",
+      async () => {
+        const { state, events } = countingState();
+        const published = Promise.withResolvers<void>();
+        const assignment = { partitions: [Partition(0)] };
+        let hooks: PartitionLifecycle;
+        const source = {
+          ...listSource([]),
+          subscribeAckManaged: () => ({
+            setPartitionLifecycle: (value: PartitionLifecycle) => {
+              hooks = value;
+            },
+            stream: Stream.fromAsyncIterable(
+              (async function* () {
+                await hooks.assigned(assignment);
+                yield envelope({ customer: "c1" }, 0, events);
+              })(),
+              String,
+            ).concat(Stream.fromEffect(async<Envelope<Order>>(() => {}))),
+            async close() {
+              await hooks.revoking(assignment);
+              events.push("release");
+              if (failClose) throw new Error("final commit failed");
+            },
+          }),
+        };
+        const sink = listSink<number>();
+        const runner = await TopologyRunner.run(
+          countPerCustomer(source, {
+            ...sink,
+            publish: () => sync(() => published.resolve()),
+          }),
+          {
+            group: ConsumerGroup("orders"),
+            partitionedStateBackend: state,
+            ackMaxWaitMs: 60_000,
+          },
+        );
+        await published.promise;
+        if (failClose) await expect(runner.shutdown()).rejects.toThrow("final commit failed");
+        else await runner.shutdown();
+        expect(events).toEqual(["commit 1", "ack 0", "release"]);
+        expect(runner.metrics().itemsProcessed).toBe(1);
+      },
+    );
 
   test("with a slow store, batches are much faster", async () => {
     const timed = async (ackBatchSize: number) => {

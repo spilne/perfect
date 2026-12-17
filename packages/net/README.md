@@ -58,6 +58,10 @@ const program = scoped(
 
 See the [networking guide](../../documentation/20-networking.md).
 
+WebSocket connections buffer up to `highWaterMark` unread messages (1024 by
+default). Overflow closes the socket and reports `ConnectionError` after the
+buffer drains. TCP can pause the socket instead.
+
 ## Service cluster
 
 ```ts

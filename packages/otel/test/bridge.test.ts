@@ -209,3 +209,15 @@ describe("label keys with special characters", () => {
     expect(recorded.map((r) => r.labels)).toContainEqual({ a: "x", b: "y" });
   });
 });
+
+test("counter baselines reset when the registry is cleared between exports", () => {
+  const registry = new MetricsRegistry();
+  const { meter, counters } = makeFakeMeter();
+  const exporter = new OtelMetricsExporter(meter, registry);
+  for (const n of [3, 3, 1]) {
+    registry.counter("reqs").inc(n);
+    exporter.export();
+    registry.clear();
+  }
+  expect(counters.get("reqs")!.map((r) => r.value)).toEqual([3, 3, 1]);
+});

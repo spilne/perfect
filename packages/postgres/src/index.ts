@@ -15,7 +15,12 @@ export { PostgresError } from "./lib/postgres-error.js";
 export { PgTransactor, type PgTx } from "./lib/pg-transactor.js";
 
 // Queues
-export { PgQueue, type PgQueueConfig } from "./lib/pg-queue.js";
+export {
+  PgQueue,
+  type PgQueueConfig,
+  type PgQueueEnvelope,
+  type PgQueueMetadata,
+} from "./lib/pg-queue.js";
 export { createQueueTable, type QueueTable } from "./lib/pg-queue-schema.js";
 
 // Change streams (LISTEN/NOTIFY CDC)

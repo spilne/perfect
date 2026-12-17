@@ -42,6 +42,9 @@ import type {
 } from "./kafka-types.js";
 import { type TopicName, type GroupId, PartitionId, KafkaOffset } from "./brands.js";
 import { KafkaError, toKafkaError } from "./kafka-error.js";
+import { KafkaWorkerBuilder, type KafkaWorkerOptions } from "./kafka-worker.js";
+import { SubscriptionMonitor, type KafkaMonitorOptions } from "./subscription-monitor.js";
+import { processPartitions } from "./process-partitions.js";
 import { AckSubscriptionLifecycle } from "./ack-subscription-lifecycle.js";
 
 export interface KafkaTopicConfig<T> {
@@ -59,26 +62,45 @@ export interface KafkaTopicConfig<T> {
    * per-message. Default: false.
    */
   batchEmit?: boolean;
-  /**
-   * Consumer timeout tuning (sessionTimeout / maxPollInterval /
-   * heartbeatInterval), passed to every consumer this topic creates. Raise
-   * `maxPollInterval` when handlers do slow I/O — a handler that outlives it
-   * gets the consumer kicked → rebalance → redelivery loop.
-   */
+  /** Group timing options passed through to the driver. Set handler deadlines separately. */
   consumerOptions?: Omit<KafkaConsumerOptions, "groupId">;
 }
 
 export interface KafkaAckOptions extends AcknowledgeOptions {
+  readonly onMissingOffset?: "earliest" | "latest";
+  readonly monitor?: KafkaMonitorOptions;
   readonly commitIntervalMs?: number;
   readonly autoCommit?: boolean;
   readonly fromBeginning?: boolean;
+}
+
+export interface KafkaRecordMetadata extends Record<string, unknown> {
+  readonly topic: TopicName;
+  readonly partition: PartitionId;
+  readonly offset: KafkaOffset;
+  readonly previousOffset: KafkaOffset | null;
+  readonly key?: string;
+  readonly timestamp: string;
+}
+
+export interface KafkaEnvelope<T> extends Envelope<T, Throws<KafkaError>> {
+  readonly metadata: KafkaRecordMetadata;
+  /** False once the owning consumer loses this partition. */
+  isCurrent(): boolean;
+}
+
+export interface PartitionProcessingOptions extends Omit<KafkaAckOptions, "autoCommit"> {
+  /** Maximum simultaneous handlers across all partitions. */
+  readonly concurrency: number;
+  /** Bound on admitted records, including those waiting for earlier records. */
+  readonly maxInFlight?: number;
 }
 
 export interface KafkaAckSubscription<T> extends ManagedAcknowledgementSubscription<
   T,
   Throws<KafkaError>
 > {
-  readonly stream: Stream<Envelope<T, Throws<KafkaError>>, Throws<KafkaError>>;
+  readonly stream: Stream<KafkaEnvelope<T>, Throws<KafkaError>>;
   readonly consumer: KafkaConsumer;
   readonly topic: TopicName;
   readonly groupId: GroupId;
@@ -192,7 +214,7 @@ export class KafkaTopic<T>
     group?: ConsumerGroup;
     partitions?: Partition[];
   }): Stream<T, Throws<KafkaError>> {
-    return this.createConsumerStream(params?.group);
+    return this.createConsumerStream(params?.group, undefined, params?.partitions);
   }
 
   // =========================================================================
@@ -207,16 +229,46 @@ export class KafkaTopic<T>
   // Acknowledgeable — manual ack/nack
   // =========================================================================
 
-  subscribeAck(
-    params?: KafkaAckOptions,
-  ): Stream<Envelope<T, Throws<KafkaError>>, Throws<KafkaError>> {
-    const subscription = this.subscribeAckWithHandle(params);
-    return subscription.stream.onFinalize(
-      fromPromise(
-        () => subscription.close(),
-        (cause) => toKafkaError("topic.unsubscribe", this.topic, cause),
-      ),
-    );
+  subscribeAck(params?: KafkaAckOptions): Stream<KafkaEnvelope<T>, Throws<KafkaError>> {
+    return Stream.suspend(() => {
+      const subscription = this.subscribeAckWithHandle(params);
+      return subscription.stream.onFinalize(
+        fromPromise(
+          () => subscription.close(),
+          (cause) => toKafkaError("topic.unsubscribe", this.topic, cause),
+        ),
+      );
+    });
+  }
+
+  worker(options: KafkaWorkerOptions = { concurrency: 1 }): KafkaWorkerBuilder<T> {
+    return new KafkaWorkerBuilder(this, options);
+  }
+
+  /** Run one handler at a time per partition. Success acknowledges the record.
+   * Results from different partitions may interleave. */
+  processPartitioned<B, S>(
+    options: PartitionProcessingOptions,
+    handle: (value: T, metadata: KafkaRecordMetadata) => Eff<B, S>,
+  ): Stream<B, S | Throws<KafkaError>> {
+    const { concurrency, maxInFlight = Math.max(64, concurrency), ...subscription } = options;
+    if (
+      !Number.isSafeInteger(concurrency) ||
+      concurrency < 1 ||
+      !Number.isSafeInteger(maxInFlight) ||
+      maxInFlight < concurrency
+    ) {
+      throw new RangeError(
+        "processPartitioned requires positive integers with maxInFlight >= concurrency",
+      );
+    }
+
+    return processPartitions({
+      source: () => this.subscribeAck({ ...subscription, autoCommit: true }),
+      concurrency,
+      maxInFlight,
+      handle,
+    });
   }
 
   subscribeAckManaged(params?: AcknowledgeOptions): KafkaAckSubscription<T> {
@@ -233,27 +285,42 @@ export class KafkaTopic<T>
     const batchEmit = this.batchEmit;
     const offset = params?.offset ?? (params?.fromBeginning ? { type: "earliest" } : undefined);
     const consumerOptions = this.consumerOptions;
+    for (const ms of [
+      commitIntervalMs,
+      params?.monitor?.intervalMs,
+      params?.monitor?.stallAfterMs,
+    ]) {
+      if (ms !== undefined && (!Number.isSafeInteger(ms) || ms < 1 || ms > 2147483647))
+        throw new RangeError(
+          "Kafka intervals must be positive integer milliseconds within timer range",
+        );
+    }
     const consumer = kafka.consumer({ groupId, ...consumerOptions });
-    const lifecycle = new AckSubscriptionLifecycle({ consumer, topic, autoCommit });
-    const tracker = lifecycle.tracker;
+    const monitor =
+      params?.monitor &&
+      new SubscriptionMonitor({ ...params.monitor, topic, group: groupId, kafka, consumer });
+    const lifecycle = new AckSubscriptionLifecycle({ consumer, topic, autoCommit, monitor });
 
-    const makeEnvelope = (msg: KafkaMessage): Envelope<T, Throws<KafkaError>> => {
+    const makeEnvelope = (msg: KafkaMessage): KafkaEnvelope<T> => {
       const raw = msg.message.value;
       const str = raw instanceof Buffer ? raw.toString() : (raw as string);
       const value = codec.decode(JSON.parse(str));
-      const offset = Number(msg.message.offset);
       const partition = msg.partition;
-
-      tracker.observe(partition, offset);
+      const { acknowledge, isCurrent, previousOffset } = lifecycle.deliver(
+        partition,
+        msg.message.offset,
+      );
 
       return {
         value,
-        ack: () => sync(() => tracker.complete(partition, offset)),
+        isCurrent,
+        ack: () => sync(acknowledge),
         nack: () => succeed(undefined),
         metadata: {
           topic: msg.topic,
           partition,
           offset: msg.message.offset,
+          previousOffset,
           key: msg.message.key?.toString(),
           timestamp: msg.message.timestamp,
         },
@@ -261,13 +328,20 @@ export class KafkaTopic<T>
     };
 
     const register = (
-      emitBatch: (batch: Envelope<T, Throws<KafkaError>>[]) => EmitResult,
+      emitBatch: (batch: KafkaEnvelope<T>[]) => EmitResult,
       closeStream: () => void,
       failStream: (error: unknown) => void,
     ) => {
       const run = async () => {
+        if (lifecycle.stopped) return closeStream();
+        monitor?.start();
         await consumer.connect();
-        await consumer.subscribe({ topic, fromBeginning: offset?.type === "earliest" });
+        if (lifecycle.stopped) return;
+        await consumer.subscribe({
+          topic,
+          fromBeginning: (offset?.type ?? params?.onMissingOffset) === "earliest",
+        });
+        if (lifecycle.stopped) return;
 
         lifecycle.startCommitTimer({
           intervalMs: commitIntervalMs,
@@ -277,6 +351,7 @@ export class KafkaTopic<T>
         if (consumer.stream) {
           // Platformatic-style per-message iteration.
           await this.seekConsumer(consumer, offset);
+          if (lifecycle.stopped) return;
           for await (const msg of consumer.stream()) {
             if (lifecycle.stopped) break;
             // Wait while the stream's buffer is full, so we stop reading
@@ -288,6 +363,7 @@ export class KafkaTopic<T>
           if (batchEmit) {
             await this.runCallbackConsumer({
               consumer,
+              failStream,
               offset,
               autoCommit: false,
               onBatch: async ({ batch }) => {
@@ -304,6 +380,7 @@ export class KafkaTopic<T>
           } else {
             await this.runCallbackConsumer({
               consumer,
+              failStream,
               offset,
               autoCommit: false,
               onMessage: async (msg) => {
@@ -327,21 +404,19 @@ export class KafkaTopic<T>
     };
 
     const stream = batchEmit
-      ? Stream.asyncChunks<Envelope<T, Throws<KafkaError>>, Throws<KafkaError>>(
-          (emit, closeStream, failStream) =>
-            register((batch) => emit(Chunk.fromArray(batch)), closeStream, failStream),
+      ? Stream.asyncChunks<KafkaEnvelope<T>, Throws<KafkaError>>((emit, closeStream, failStream) =>
+          register((batch) => emit(Chunk.fromArray(batch)), closeStream, failStream),
         )
-      : Stream.async<Envelope<T, Throws<KafkaError>>, Throws<KafkaError>>(
-          (emit, closeStream, failStream) =>
-            register(
-              (batch) => {
-                let wait: EmitResult = undefined;
-                for (const envelope of batch) wait = emit(envelope) ?? wait;
-                return wait;
-              },
-              closeStream,
-              failStream,
-            ),
+      : Stream.async<KafkaEnvelope<T>, Throws<KafkaError>>((emit, closeStream, failStream) =>
+          register(
+            (batch) => {
+              let wait: EmitResult = undefined;
+              for (const envelope of batch) wait = emit(envelope) ?? wait;
+              return wait;
+            },
+            closeStream,
+            failStream,
+          ),
         );
 
     return {
@@ -388,15 +463,19 @@ export class KafkaTopic<T>
     group: ConsumerGroup;
     offsets: Record<number, string>;
   }): Promise<void> {
+    const partitions = Object.entries(params.offsets).map(([partition, offset]) => ({
+      partition: PartitionId(Number(partition)),
+      offset: KafkaOffset(offset),
+    }));
+    if (!partitions.length) return;
+    if (this.kafka.setGroupOffsets) {
+      return this.kafka.setGroupOffsets({ groupId: params.group, topic: this.topic, partitions });
+    }
     const consumer = this.kafka.consumer({ groupId: params.group });
     await consumer.connect();
     try {
       await consumer.commitOffsets(
-        Object.entries(params.offsets).map(([partition, offset]) => ({
-          topic: this.topic,
-          partition: PartitionId(Number(partition)),
-          offset: KafkaOffset(offset),
-        })),
+        partitions.map((position) => ({ topic: this.topic, ...position })),
       );
     } finally {
       await consumer.disconnect();
@@ -469,31 +548,48 @@ export class KafkaTopic<T>
     consumer: KafkaConsumer;
     offset?: Offset;
     autoCommit?: boolean;
+    failStream: (error: unknown) => void;
     onMessage?: (message: KafkaMessage) => Promise<void>;
     onBatch?: (payload: KafkaBatchPayload) => Promise<void>;
   }): Promise<void> {
     const { consumer, offset, autoCommit, onMessage, onBatch } = params;
     if (!consumer.run) return;
 
+    // KafkaJS resolves run() at startup. Later callback failures must also
+    // reach the stream, and reject the callback to prevent auto-resolution.
+    const guard =
+      <A>(deliver: (payload: A) => Promise<void>) =>
+      async (payload: A) => {
+        try {
+          await deliver(payload);
+        } catch (cause) {
+          params.failStream(toKafkaError("topic.subscribe", this.topic, cause));
+          throw cause;
+        }
+      };
     const run = (beforeDelivery?: () => Promise<boolean>): Promise<void> => {
       if (onBatch) {
         return consumer.run!({
           autoCommit,
-          eachBatch: beforeDelivery
-            ? async (payload) => {
-                if (await beforeDelivery()) await onBatch(payload);
-              }
-            : onBatch,
+          eachBatch: guard(
+            beforeDelivery
+              ? async (payload) => {
+                  if (await beforeDelivery()) await onBatch(payload);
+                }
+              : onBatch,
+          ),
         });
       }
       if (!onMessage) return Promise.resolve();
       return consumer.run!({
         autoCommit,
-        eachMessage: beforeDelivery
-          ? async (message) => {
-              if (await beforeDelivery()) await onMessage(message);
-            }
-          : onMessage,
+        eachMessage: guard(
+          beforeDelivery
+            ? async (message) => {
+                if (await beforeDelivery()) await onMessage(message);
+              }
+            : onMessage,
+        ),
       });
     };
 
@@ -534,7 +630,9 @@ export class KafkaTopic<T>
   private createConsumerStream(
     group?: ConsumerGroup,
     offset?: Offset,
+    partitions?: readonly Partition[],
   ): Stream<T, Throws<KafkaError>> {
+    const selected = partitions && new Set(partitions);
     const codec = this.codec;
     const kafka = this.kafka;
     const topic = this.topic;
@@ -558,16 +656,20 @@ export class KafkaTopic<T>
 
       const run = async () => {
         await consumer.connect();
+        if (stopped) return;
         await consumer.subscribe({
           topic,
           fromBeginning: offset?.type === "earliest",
         });
+        if (stopped) return;
 
         if (consumer.stream) {
           // Platformatic stream mode — per-message iteration.
           await this.seekConsumer(consumer, offset);
+          if (stopped) return;
           for await (const msg of consumer.stream()) {
             if (stopped) break;
+            if (selected && !selected.has(msg.partition)) continue;
             const wait = emitBatch([decodeMessage(msg)]);
             if (wait) await wait;
           }
@@ -575,9 +677,15 @@ export class KafkaTopic<T>
           if (batchEmit) {
             await this.runCallbackConsumer({
               consumer,
+              failStream,
               offset,
               onBatch: async ({ batch }) => {
-                if (stopped || batch.messages.length === 0) return;
+                if (
+                  stopped ||
+                  (selected && !selected.has(batch.partition)) ||
+                  batch.messages.length === 0
+                )
+                  return;
                 await emitBatch(
                   batch.messages.map((message) =>
                     decodeMessage({ topic: batch.topic, partition: batch.partition, message }),
@@ -588,9 +696,10 @@ export class KafkaTopic<T>
           } else {
             await this.runCallbackConsumer({
               consumer,
+              failStream,
               offset,
               onMessage: async (msg) => {
-                if (stopped) return;
+                if (stopped || (selected && !selected.has(msg.partition))) return;
                 await emitBatch([decodeMessage(msg)]);
               },
             });

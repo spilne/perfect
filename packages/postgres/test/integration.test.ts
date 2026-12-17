@@ -43,6 +43,7 @@ import { PgPartitionedStateBackend } from "../src/lib/pg-partitioned-state-backe
 import { PgRateLimiter } from "../src/lib/pg-rate-limiter";
 import { PgRef } from "../src/lib/pg-ref";
 import { PgSingleflight } from "../src/lib/pg-singleflight";
+import { pgmqConfig } from "../src/pgmq/config";
 import { PgmqQueue } from "../src/pgmq/pgmq-queue";
 import { PgTransactor, type PgTx } from "../src/lib/pg-transactor";
 import type { PostgresError } from "../src/lib/postgres-error";
@@ -91,6 +92,27 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     await sqlClient?.end();
     await container?.stop();
   });
+
+  it("worker commits successful jobs and redelivers failures after visibility expires", async () => {
+    const jobs = await PgQueue.create<{ n: number }>(db, "worker_jobs");
+    await jobs.publish({ n: 1 }).orDie().run();
+    await jobs.publish({ n: 2 }).orDie().run();
+    const app = jobs
+      .worker({ visibilityTimeoutSeconds: 1 })
+      .handle((job) => (job.n === 1 ? succeed(undefined) : fail("retry")));
+    expect(await app.either().run({ signal: AbortSignal.timeout(5000) })).toEqual({
+      _tag: "Left",
+      left: "retry",
+    });
+    const [again] = await jobs
+      .subscribeAck()
+      .take(1)
+      .toArray()
+      .orDie()
+      .run({ signal: AbortSignal.timeout(5000) });
+    expect(again?.value).toEqual({ n: 2 });
+    await again!.ack().orDie().run();
+  }, 15000);
 
   it("pg-queue: SKIP LOCKED claim → ack empties the queue", async () => {
     const queue = await PgQueue.create<{ userId: string }>(db, "jobs", { pollIntervalMs: 50 });
@@ -590,6 +612,27 @@ describe.skipIf(!dockerAvailable)("integration — pgmq (ghcr.io/pgmq/pg17-pgmq)
     await sqlClient?.end();
     await container?.stop();
   });
+
+  it("worker commits successful jobs and redelivers failures after visibility expires", async () => {
+    const jobs = await pgmqConfig<{ n: number }>({ db, queue: "worker_jobs" }).create();
+    await jobs.publish({ n: 1 }).orDie().run();
+    await jobs.publish({ n: 2 }).orDie().run();
+    const app = jobs
+      .worker({ visibilityTimeoutSeconds: 1 })
+      .handle((job) => (job.n === 1 ? succeed(undefined) : fail("retry")));
+    expect(await app.either().run({ signal: AbortSignal.timeout(5000) })).toEqual({
+      _tag: "Left",
+      left: "retry",
+    });
+    const [again] = await jobs
+      .subscribeAck()
+      .take(1)
+      .toArray()
+      .orDie()
+      .run({ signal: AbortSignal.timeout(5000) });
+    expect(again?.value).toEqual({ n: 2 });
+    await again!.ack().orDie().run();
+  }, 15000);
 
   it("send / read / ack (delete) drains the queue", async () => {
     const queue = await PgmqQueue.create<{ job: string }>(db, "work", {

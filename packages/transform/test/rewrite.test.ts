@@ -182,3 +182,11 @@ describe("integration — desugared code runs", () => {
     expect(result).toBe("user-1");
   });
 });
+
+test("braces and separators in regex literals leave binds and division intact", () => {
+  const source =
+    "eff(($) => { const ok = $(check(/[};/]/.test(input))); return ok ? total / 2 : 0; })";
+  const out = rewriteEffBlocks(source);
+  expect(out).toContain("(check(/[};/]/.test(input))).flatMap");
+  expect(out).toContain("succeed(ok ? total / 2 : 0)");
+});

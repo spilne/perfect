@@ -17,9 +17,17 @@ type Row = Record<string, unknown>;
 /** A timestamp column: drivers return a Date or an ISO string. */
 const toDate = (value: unknown): Date => (value instanceof Date ? value : new Date(String(value)));
 
+// Converting an out-of-range bigint to number can point an ack at a different row.
+function deliveryId(raw: unknown): number {
+  const id = Number(raw);
+  if (raw == null || !Number.isSafeInteger(id))
+    throw new RangeError("PGMQ message ID is outside the safe integer range");
+  return id;
+}
+
 function parseRecords<T>(rows: readonly Row[]): PgmqRecord<T>[] {
   return rows.map((r) => ({
-    msgId: Number(r.msg_id),
+    msgId: deliveryId(r.msg_id),
     readCt: Number(r.read_ct),
     enqueuedAt: toDate(r.enqueued_at),
     vt: toDate(r.vt),

@@ -81,7 +81,7 @@ describe("PgmqQueue FIFO", () => {
   test("uses head-of-group reads and exposes visibility extension", async () => {
     let delivered = false;
     const { db, fake } = fakeDb((sql) => {
-      if (sql.includes("pgmq.read_grouped_head") && !delivered) {
+      if (sql.includes("pgmq.set_vt") || (sql.includes("pgmq.read_grouped_head") && !delivered)) {
         delivered = true;
         return [
           {

@@ -149,8 +149,9 @@ function executorUrl(): URL {
  * that concurrently on one core.
  *
  * @example
- *   const pool = await run(WorkerPool.make())  // auto-sizes to cpu count
- *   const result = await run(pool.parMap(items, expensiveFn))
+ *   const result = await WorkerPool.make()
+ *     .flatMap(pool => pool.parMap(items, expensiveFn).ensuring(pool.shutdown()))
+ *     .orDie().run()
  */
 export class WorkerPool {
   private workers: WorkerHandle[] = [];

@@ -153,13 +153,19 @@ precisely on the benchmarks that need it — in practice 12% on steady ones and
 same way in most rounds; a real regression does. With three or more rounds a
 majority must agree before the build fails.
 
-**Some benchmarks cannot gate at all.** `gating: false` — on a whole suite, or
-on an individual case — marks something whose run-to-run variance swamps what it
-measures. Those rows are reported with 🟡, recorded in the trend, and never fail
-the build.
+**Noisy measurements still have absolute limits.** Setting `gating: false`
+on a suite or case keeps the relative comparison informational. The report
+marks regressions with 🟡 and records them in the trend. An absolute threshold
+breach still fails the build.
 
-Three are currently marked, each on evidence rather than suspicion:
+Examples include the following cases.
 
+- **`fork+join chain x1000`** doubled on a shared runner for an unrelated
+  change. A synchronous scheduler also produced two distinct timing bands
+  on identical code, even with a longer warmup. The original async workload
+  retains its 40,000 ns/item ceiling.
+- **`all(yieldNow) x100 fibers`** includes scheduler timing, while the
+  synchronous sibling still gates.
 - the whole **HTTP suite** — a comparison between two commits touching no HTTP
   code reported axios +30% and raw fetch +23%;
 - **`runSync(succeed)`** — at ~10–30 ns it is dominated by timer resolution.

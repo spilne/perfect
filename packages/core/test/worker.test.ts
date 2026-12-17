@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { sync, ensuring, run, WorkerPool } from "../src";
+import { ensuring, run, WorkerPool } from "../src";
 import { runUnchecked } from "./run-unchecked";
 
 describe("WorkerPool", () => {
@@ -82,36 +82,25 @@ describe("WorkerPool", () => {
     }
   });
 
-  test("CPU-bound work runs in parallel", async () => {
-    const program = WorkerPool.make(4).flatMap((pool) =>
+  test("CPU-bound workers overlap at a shared barrier", async () => {
+    const arrived = new Int32Array(new SharedArrayBuffer(4));
+    const program = WorkerPool.make(4, { tasksPerWorker: 1 }).flatMap((pool) =>
       ensuring(
-        sync(() => Date.now()).flatMap((start) =>
-          pool
-            .parMap(
-              Array.from({ length: 4 }, (_, i) => i),
-              (i: number) => {
-                // CPU-bound: busy loop ~50ms
-                const end = Date.now() + 50;
-                while (Date.now() < end) {}
-                return i;
-              },
-            )
-            .flatMap((results) =>
-              sync(() => ({
-                results,
-                elapsed: Date.now() - start,
-              })),
-            ),
+        pool.parMap(
+          Array.from({ length: 4 }, () => arrived),
+          (count: Int32Array) => {
+            const n = Atomics.add(count, 0, 1) + 1;
+            if (n === 4) Atomics.notify(count, 0);
+            while (Atomics.load(count, 0) < 4) {
+              const seen = Atomics.load(count, 0);
+              if (seen < 4 && Atomics.wait(count, 0, seen, 2000) === "timed-out") return false;
+            }
+            return true;
+          },
         ),
         pool.shutdown(),
       ),
     );
-
-    const { results, elapsed } = await run(program.orDie());
-    expect(results).toEqual([0, 1, 2, 3]);
-    // Each task busy-waits 50 ms of wall-clock time, so running them one after
-    // another takes at least 200 ms however loaded the machine is. Less than
-    // that means they overlapped. (A tighter limit flaked on busy machines.)
-    expect(elapsed).toBeLessThan(200);
+    expect(await run(program.orDie())).toEqual([true, true, true, true]);
   });
 });

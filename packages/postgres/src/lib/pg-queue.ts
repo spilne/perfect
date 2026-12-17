@@ -26,7 +26,7 @@
 
 import { sql } from "drizzle-orm";
 import { fail, fromPromise, succeed, suspend, type Eff, type Throws } from "@spilne/perfect-core";
-import { JsonCodec } from "@spilne/perfect-core/connect";
+import { JsonCodec, queueWorker } from "@spilne/perfect-core/connect";
 import type {
   Streamable,
   Sinkable,
@@ -45,6 +45,16 @@ import { PostgresError, toPostgresError } from "./postgres-error.js";
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
+
+export type PgQueueMetadata = {
+  readonly msgId: number;
+  readonly attemptCount: number;
+  readonly createdAt: Date;
+  readonly headers: unknown;
+};
+export interface PgQueueEnvelope<T> extends Envelope<T, Throws<PostgresError>> {
+  readonly metadata: PgQueueMetadata;
+}
 
 export interface PgQueueConfig<T> {
   /** Drizzle database instance. */
@@ -81,24 +91,9 @@ export interface PgQueueConfig<T> {
  *
  * const queue = await PgQueue.create<{ userId: string }>(db, "jobs");
  *
- * // Publish
- * await queue.publish({ userId: "u_42" });
- *
- * // Consume with manual ack
- * await run(
- *   queue
- *     .subscribeAck()
- *     .forEach((envelope) =>
- *       fromPromise(async () => {
- *         await processUser(envelope.value);
- *         await envelope.ack();
- *       }, (cause) => cause).orDie(),
- *     )
- *     .orDie(),
- * );
- *
- * // Or auto-consume (pop — read + delete in one step)
- * await run(queue.subscribe().take(10).toArray().orDie());
+ * await queue.publish({ userId: "u_42" }).orDie().run();
+ * const app = queue.worker({ concurrency: 4 }).handle(job => processUser(job.userId));
+ * await app.orDie().run();
  * ```
  */
 export class PgQueue<T>
@@ -224,36 +219,47 @@ export class PgQueue<T>
   // Acknowledgeable<T> — subscribe with manual ack/nack
   // ---------------------------------------------------------------------------
 
+  worker(options: { concurrency?: number; visibilityTimeoutSeconds?: number } = {}) {
+    const concurrency = options.concurrency ?? 1;
+    const vt = options.visibilityTimeoutSeconds ?? this.defaultVtSeconds;
+    if (!Number.isSafeInteger(vt) || vt < 1)
+      throw new RangeError("visibilityTimeoutSeconds must be a positive integer");
+    return queueWorker({
+      concurrency,
+      source: this.deliveries(vt, concurrency),
+      context: (delivery) => delivery.metadata,
+    });
+  }
+
   subscribeAck(params?: {
     group?: ConsumerGroup;
     vtSeconds?: number;
-  }): Stream<Envelope<T, Throws<PostgresError>>, Throws<PostgresError>> {
-    const vt = params?.vtSeconds ?? this.defaultVtSeconds;
+  }): Stream<PgQueueEnvelope<T>, Throws<PostgresError>> {
+    return this.deliveries(params?.vtSeconds ?? this.defaultVtSeconds, this.defaultBatchSize);
+  }
 
-    return pollStream(
-      () => this.dequeue(this.defaultBatchSize, vt),
-      this.pollIntervalMs,
-      "queue.dequeue",
-    ).evalMap((row) =>
-      this.decode(row.payload).map((value): Envelope<T, Throws<PostgresError>> => ({
-        value,
-        ack: () =>
-          fromPromise(
-            () => this.ack(row.id, row.lockToken),
-            (cause) => toPostgresError("queue.ack", cause),
-          ),
-        nack: () =>
-          fromPromise(
-            () => this.nack(row.id, row.lockToken),
-            (cause) => toPostgresError("queue.nack", cause),
-          ),
-        metadata: {
-          msgId: row.id,
-          attemptCount: row.attemptCount,
-          createdAt: row.createdAt,
-          headers: row.headers,
-        },
-      })),
+  private deliveries(vt: number, limit: number) {
+    return pollStream(() => this.dequeue(limit, vt), this.pollIntervalMs, "queue.dequeue").evalMap(
+      (row) =>
+        this.decode(row.payload).map((value): PgQueueEnvelope<T> => ({
+          value,
+          ack: () =>
+            fromPromise(
+              () => this.ack(row.id, row.lockToken),
+              (cause) => toPostgresError("queue.ack", cause),
+            ),
+          nack: () =>
+            fromPromise(
+              () => this.nack(row.id, row.lockToken),
+              (cause) => toPostgresError("queue.nack", cause),
+            ),
+          metadata: {
+            msgId: row.id,
+            attemptCount: row.attemptCount,
+            createdAt: row.createdAt,
+            headers: row.headers,
+          },
+        })),
     );
   }
 

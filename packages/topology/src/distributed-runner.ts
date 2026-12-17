@@ -174,13 +174,25 @@ export class DistributedRunner {
       throw error;
     }
 
-    // Return composite handle
+    // A failed publisher leaves downstream consumers waiting forever on a live channel.
+    const exits = handles.map((handle) =>
+      handle.awaitExit().then((result) => {
+        if (result.some((exit) => exit._tag === "Failure")) {
+          // shutdown is idempotent. The caller can still observe cleanup failures via shutdown().
+          void Promise.allSettled(
+            handles.filter((other) => other !== handle).map((other) => other.shutdown()),
+          );
+        }
+        return result;
+      }),
+    );
+
     return {
       async shutdown() {
         await Promise.all(handles.map((h) => h.shutdown()));
       },
       async awaitExit() {
-        return (await Promise.all(handles.map((handle) => handle.awaitExit()))).flat();
+        return (await Promise.all(exits)).flat();
       },
       isRunning() {
         return handles.some((h) => h.isRunning());
