@@ -204,7 +204,7 @@ export class RedisStream<T>
     });
   }
 
-  records(options?: Parameters<RedisStream<T>["subscribeAck"]>[0]) {
+  records(options?: AcknowledgeOptions) {
     return this.subscribeAck(options);
   }
 

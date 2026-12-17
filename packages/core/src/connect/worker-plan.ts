@@ -27,7 +27,12 @@ export interface WorkerAppBuilder<T, S, C> {
 }
 
 /** Handler policies run before acknowledgement. Set transport options first. */
-export class WorkerPlan<T, S, C> implements Target<T, S, C> {
+export class WorkerPlan<
+  T,
+  S,
+  C,
+  PolicyError extends Throws<HandlerTimeout> = never,
+> implements Target<T, S | PolicyError, C> {
   static from<T, S, C>(
     target: Target<T, S, C>,
     controller?: AdaptiveConcurrency,
@@ -44,20 +49,20 @@ export class WorkerPlan<T, S, C> implements Target<T, S, C> {
     private readonly applyPolicy: <H>(
       handler: Handler<T, C, H>,
       policy?: RetryPolicy,
-    ) => Handler<T, C, H | S>,
+    ) => Handler<T, C, H | PolicyError>,
     private readonly policy?: RetryPolicy,
     private readonly controller?: AdaptiveConcurrency,
   ) {}
 
   /** Retry the current delivery. The handler can run more than once. */
-  retry(policy: RetryPolicy): WorkerPlan<T, S, C> {
+  retry(policy: RetryPolicy): WorkerPlan<T, S, C, PolicyError> {
     return new WorkerPlan(this.target, this.applyPolicy, policy, this.controller);
   }
 
   /** Give each attempt its own time limit, including retries. */
-  timeout(input: DurationInput): WorkerPlan<T, S | Throws<HandlerTimeout>, C> {
+  timeout(input: DurationInput): WorkerPlan<T, S, C, Throws<HandlerTimeout>> {
     const timeoutMs = workerInterval("timeoutMs", resolveMs(input));
-    return new WorkerPlan<T, S | Throws<HandlerTimeout>, C>(
+    return new WorkerPlan<T, S, C, Throws<HandlerTimeout>>(
       this.target,
       (handler, retry) => withWorkerPolicy(handler, { retry, timeoutMs }),
       this.policy,
@@ -91,7 +96,7 @@ export class WorkerPlan<T, S, C> implements Target<T, S, C> {
   }
 
   /** Stop admitting deliveries on shutdown and wait for active acknowledgements. */
-  drainWithin(input: DurationInput): WorkerAppBuilder<T, S, C> {
+  drainWithin(input: DurationInput): WorkerAppBuilder<T, S | PolicyError, C> {
     const ms = workerInterval("drainWithin", resolveMs(input));
     return {
       handle: (handler) =>
@@ -103,12 +108,12 @@ export class WorkerPlan<T, S, C> implements Target<T, S, C> {
     signal: AbortSignal,
     input: DurationInput,
     register?: RegisterMetrics,
-  ): DrainingWorker<T, S, C> {
+  ): DrainingWorker<T, S | PolicyError, C> {
     const worker = this.target.drainOn(signal, input, register);
     return { handle: (handler) => worker.handle(this.prepare(handler)) };
   }
 
-  handle<H>(handler: Handler<T, C, H>): Eff<void, S | H> {
+  handle<H>(handler: Handler<T, C, H>): Eff<void, S | H | PolicyError> {
     return this.target.handle(this.prepare(handler));
   }
 }

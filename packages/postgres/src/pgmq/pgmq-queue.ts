@@ -93,6 +93,13 @@ function toPgmqQueueError(operation: string, cause: unknown): PgmqQueueError {
 // Config
 // ---------------------------------------------------------------------------
 
+interface PgmqQueueReadOptions {
+  group?: ConsumerGroup;
+  readMode?: ReadMode;
+  pollIntervalMs?: number;
+  ackMode?: AckMode;
+}
+
 export interface PgmqQueueConfig<T> {
   /** Drizzle database instance. */
   db: DrizzleDb;
@@ -407,16 +414,11 @@ export class PgmqQueue<T>
     });
   }
 
-  records(options?: Parameters<PgmqQueue<T>["subscribeAck"]>[0]) {
+  records(options?: PgmqQueueReadOptions) {
     return this.subscribeAck(options);
   }
 
-  subscribeAck(params?: {
-    group?: ConsumerGroup;
-    readMode?: ReadMode;
-    pollIntervalMs?: number;
-    ackMode?: AckMode;
-  }): Stream<PgmqEnvelope<T>, Throws<PgmqQueueError>> {
+  subscribeAck(params?: PgmqQueueReadOptions): Stream<PgmqEnvelope<T>, Throws<PgmqQueueError>> {
     const db = this.db;
     const queue = this.queue;
     const pollMs = params?.pollIntervalMs ?? this.defaultPollIntervalMs;

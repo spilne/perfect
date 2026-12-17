@@ -3,6 +3,7 @@ import {
   kafkaConfig,
   type KafkaClient,
   type KafkaError,
+  type KafkaEnvelope,
 } from "../packages/kafka/dist/types/index.js";
 import {
   Retry,
@@ -10,6 +11,7 @@ import {
   type Exit,
   type Needs,
   type Throws,
+  type Stream,
 } from "../packages/core/dist/types/index.js";
 import {
   AdaptiveConcurrency,
@@ -63,3 +65,26 @@ const _missingSaveFailure: Promise<Exit<KafkaError | DrainTimeout | HandlerTimeo
 
 // @ts-expect-error unknown error tags cannot silently miss their handler
 app.catchTag("HandlerTimout", () => save("order"));
+
+const records: Stream<KafkaEnvelope<string>, Throws<KafkaError>> = orders.records();
+const partitions: Stream<
+  Stream<KafkaEnvelope<string>>,
+  Throws<KafkaError>
+> = orders.partitionedRecords();
+const joined = partitions
+  .map((lane) => lane.evalMap((record) => save(record.value).flatMap(() => record.ack())))
+  .parJoinUnbounded();
+const _processed: Eff<void, Throws<KafkaError> | Throws<"offline">> = joined.drain();
+// @ts-expect-error joining partitions must preserve handler failures
+const _missingFailure: Eff<void, Throws<KafkaError>> = joined.drain();
+// @ts-expect-error mapping to a value discards the delivery's acknowledgement
+records.map((item) => item.value).evalMap((value) => value.ack());
+
+declare const review: { publish(value: string): Eff<void, Throws<"review-down">> };
+const recovered = plan.deadLetter(review).drainWithin("5s").handle(save);
+const _recoveredExit: Promise<Exit<KafkaError | DrainTimeout | "review-down", void>> =
+  recovered.runExit();
+// @ts-expect-error failed publication still fails the worker
+const _missingReview: Promise<Exit<KafkaError | DrainTimeout, void>> = recovered.runExit();
+// @ts-expect-error handling failures does not supply services
+plan.deadLetter(review).drainWithin("5s").handle(needsDb).start();

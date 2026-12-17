@@ -54,6 +54,11 @@ import { PostgresError, toPostgresError } from "./postgres-error.js";
 // Config
 // ---------------------------------------------------------------------------
 
+interface PgQueueReadOptions {
+  group?: ConsumerGroup;
+  vtSeconds?: number;
+}
+
 export type PgQueueMetadata = {
   readonly msgId: number;
   readonly attemptCount: number;
@@ -280,14 +285,11 @@ export class PgQueue<T>
     });
   }
 
-  records(options?: Parameters<PgQueue<T>["subscribeAck"]>[0]) {
+  records(options?: PgQueueReadOptions) {
     return this.subscribeAck(options);
   }
 
-  subscribeAck(params?: {
-    group?: ConsumerGroup;
-    vtSeconds?: number;
-  }): Stream<PgQueueEnvelope<T>, Throws<PostgresError>> {
+  subscribeAck(params?: PgQueueReadOptions): Stream<PgQueueEnvelope<T>, Throws<PostgresError>> {
     return this.deliveries(params?.vtSeconds ?? this.defaultVtSeconds, this.defaultBatchSize);
   }
 
