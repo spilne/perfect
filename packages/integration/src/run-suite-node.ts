@@ -24,6 +24,7 @@ const CLIENTS: Record<string, (broker: string) => KafkaClient> = {
   platformatic: (broker) =>
     createPlatformaticClient({
       bootstrapBrokers: [broker],
+      producerOptions: { idempotent: true, retries: 5 },
       consumerOptions: { groupProtocol: "consumer" },
     }),
 };

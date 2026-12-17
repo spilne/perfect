@@ -21,6 +21,7 @@ const orders = kafkaConfig<unknown>()
     createPlatformaticClient({
       bootstrapBrokers: ["localhost:9092"],
       clientId: "order-service",
+      producerOptions: { idempotent: true, retries: 5 },
       streamBufferCapacity: 128,
     }),
   )
@@ -32,6 +33,11 @@ const orders = kafkaConfig<unknown>()
 The adapter also accepts a broker string or array. Configure native producer,
 consumer, and admin options through `PlatformaticAdapterConfig`; group IDs are
 owned by `KafkaTopic` and injected per subscription.
+
+This example enables broker deduplication for producer retries within a session.
+Platformatic uses all in-sync replicas and one in-flight request in this mode.
+Set an explicit retry count above one to bound retries. Keep handlers idempotent
+because a consumer can still replay work after a crash or rebalance.
 
 ## Restarting a worker
 
