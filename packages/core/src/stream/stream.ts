@@ -1,3 +1,4 @@
+import { resolveMs, type DurationInput } from "../duration.js";
 // Stream<A, S> — lazy, pull-based, chunked, resource-safe
 //
 // Internally: each step is an Eff that produces either:
@@ -583,7 +584,8 @@ export class Stream<A, S = never> {
 
   /** Emit `undefined` every `intervalMs`. The interval must be a finite,
    *  non-negative number; anything else throws `RangeError`. */
-  static tick(intervalMs: number): Stream<void, never> {
+  static tick(input: DurationInput): Stream<void, never> {
+    const intervalMs = resolveMs(input);
     requireFiniteMs({ operator: "Stream.tick", name: "intervalMs", value: intervalMs });
     function go(): Stream<void, never> {
       return new Stream(sleep(intervalMs).map(() => emit(Chunk.single(undefined as void), go())));
@@ -2116,7 +2118,8 @@ export class Stream<A, S = never> {
    *  `timeoutMs` has passed since its first element. `maxSize` must be a
    *  positive integer or `Infinity` and `timeoutMs` a finite, non-negative
    *  number; anything else throws `RangeError`. */
-  groupWithin(maxSize: number, timeoutMs: number): Stream<Chunk<A>, S> {
+  groupWithin(maxSize: number, input: DurationInput): Stream<Chunk<A>, S> {
+    const timeoutMs = resolveMs(input);
     requireFiniteMs({ operator: "groupWithin", name: "timeoutMs", value: timeoutMs });
     const self = this;
     const cap = requireCount({
@@ -2212,7 +2215,8 @@ export class Stream<A, S = never> {
 
   /** Emit a value once `ms` passes without a newer one. `ms` must be a
    *  finite, non-negative number; anything else throws `RangeError`. */
-  debounce(ms: number): Stream<A, S> {
+  debounce(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     // emit the latest value once `ms` elapses with no newer one.
     requireFiniteMs({ operator: "debounce", name: "ms", value: ms });
     const self = this;
@@ -2276,7 +2280,8 @@ export class Stream<A, S = never> {
   /** Emit the latest new value once per `intervalMs`. The interval must be a
    *  finite, non-negative number (shorter than 1 ms rounds up to 1 ms);
    *  anything else throws `RangeError`. */
-  sample(intervalMs: number): Stream<A, S> {
+  sample(input: DurationInput): Stream<A, S> {
+    const intervalMs = resolveMs(input);
     const self = this;
     const interval = requireWindowMs({ operator: "sample", name: "intervalMs", value: intervalMs });
     type Event = { readonly _tag: "end" } | { readonly _tag: "fail"; readonly cause: Cause };
@@ -2323,7 +2328,8 @@ export class Stream<A, S = never> {
   /** Emit the latest value when a window of `ms` opened by the first value
    *  closes. `ms` must be a finite, non-negative number (shorter than 1 ms
    *  rounds up to 1 ms); anything else throws `RangeError`. */
-  audit(ms: number): Stream<A, S> {
+  audit(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     const self = this;
     const duration = requireWindowMs({ operator: "audit", name: "ms", value: ms });
     type Event =
@@ -2494,7 +2500,8 @@ export class Stream<A, S = never> {
 
   /** Pace delivery to at most one element per `ms`. `ms` must be a finite,
    *  non-negative number; anything else throws `RangeError`. */
-  throttle(ms: number): Stream<A, S> {
+  throttle(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "throttle", name: "ms", value: ms });
     // Created per run: a second run of the same stream must not inherit the
     // first run's schedule (it delayed the first value of the next run).
@@ -2515,13 +2522,15 @@ export class Stream<A, S = never> {
   }
 
   /** Pace delivery to at most one element per interval. */
-  metered(ms: number): Stream<A, S> {
+  metered(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     return this.throttle(ms);
   }
 
   /** Delay every element, including the first, by the given interval, which
    *  must be a finite, non-negative number; anything else throws `RangeError`. */
-  spaced(ms: number): Stream<A, S> {
+  spaced(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "spaced", name: "ms", value: ms });
     return this.rechunk(1).evalMap((a) => sleep(ms).map(() => a));
   }
@@ -2536,7 +2545,8 @@ export class Stream<A, S = never> {
    * fires. `ms` must be a finite, non-negative number; anything else throws
    * `RangeError`.
    */
-  timeout(ms: number): Stream<A, S | Throws<StreamTimeoutError>> {
+  timeout(input: DurationInput): Stream<A, S | Throws<StreamTimeoutError>> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "timeout", name: "ms", value: ms });
     const wrap = (s: Stream<A, unknown>): Stream<A, unknown> =>
       new Stream(
@@ -2554,7 +2564,8 @@ export class Stream<A, S = never> {
    *  Unlike {@link Stream.timeout}, successful intermediate pulls do not reset
    *  this deadline. `ms` must be a finite, non-negative number; anything else
    *  throws `RangeError`. */
-  deadline(ms: number): Stream<A, S | Throws<StreamDeadlineError>> {
+  deadline(input: DurationInput): Stream<A, S | Throws<StreamDeadlineError>> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "deadline", name: "ms", value: ms });
     const self = this;
     const wrap = (expiresAt: number, source: Stream<A, unknown>): Stream<A, unknown> =>
@@ -2577,7 +2588,8 @@ export class Stream<A, S = never> {
   }
 
   /** Alias emphasizing that this is a total-stream timeout. */
-  timeoutTotal(ms: number): Stream<A, S | Throws<StreamDeadlineError>> {
+  timeoutTotal(input: DurationInput): Stream<A, S | Throws<StreamDeadlineError>> {
+    const ms = resolveMs(input);
     return this.deadline(ms);
   }
 
@@ -2624,7 +2636,8 @@ export class Stream<A, S = never> {
    * drives it deterministically. `ms` must be a finite, non-negative number;
    * anything else throws `RangeError`.
    */
-  interruptAfter(ms: number): Stream<A, S> {
+  interruptAfter(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "interruptAfter", name: "ms", value: ms });
     const self = this;
     const wrap = (deadline: number, s: Stream<A, unknown>): Stream<A, unknown> =>
@@ -2961,6 +2974,18 @@ export class Stream<A, S = never> {
       });
     }
     return this._finalize(go(this) as Eff<void, S>);
+  }
+
+  /** Run one effect per nonempty source chunk, waiting before pulling again. */
+  forEachChunk<S2>(f: (chunk: Chunk<A>) => Eff<void, S2>): Eff<void, S | S2> {
+    function go(stream: Stream<A, unknown>): Eff<void, unknown> {
+      return stream.step.flatMap((step: Step<A>) => {
+        if (step._tag === "Done") return succeed(undefined);
+        if (step.chunk.isEmpty) return go(step.next);
+        return f(step.chunk).flatMap(() => go(step.next));
+      });
+    }
+    return this._finalize(go(this) as Eff<void, S | S2>);
   }
 
   forEach<S2>(f: (a: A) => Eff<void, S2>): Eff<void, S | S2> {

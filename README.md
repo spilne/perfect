@@ -14,7 +14,6 @@ import {
   TaggedError,
   eff,
   fail,
-  provide,
   service,
   succeed,
   type Eff,
@@ -33,10 +32,7 @@ interface Db {
 const Db = service<Db>()("Db");
 
 const testDb: Db = {
-  findUser: (id) =>
-    id === "u1"
-      ? succeed({ name: "Ada" })
-      : fail(new NotFound({ id })),
+  findUser: (id) => (id === "u1" ? succeed({ name: "Ada" }) : fail(new NotFound({ id }))),
 };
 
 const program = eff(function* () {
@@ -45,16 +41,31 @@ const program = eff(function* () {
   return user.name;
 }).catchTag("NotFound", () => succeed("anonymous"));
 
-console.log(await provide(program, Db, testDb).run()); // Ada
+console.log(await program.provide(Db, testDb).run()); // Ada
 ```
 
 A message worker uses the same fluent style across Kafka, PGMQ, PostgreSQL
 queues and Redis Streams. With a configured source and an effectful handler,
 
 ```ts
-const app = orders.worker({ concurrency: 4 }).handle(order => saveOrder(order));
-await app.orDie().run();
+import { Retry } from "@spilne/perfect-core";
+
+const app = orders
+  .worker()
+  .parallel(4)
+  .retry(Retry.exponential("100ms").limit(2))
+  .timeout("3s")
+  .drainWithin("15s")
+  .handle(saveOrder);
+
+const stop = new AbortController();
+process.once("SIGTERM", () => stop.abort());
+await app.orDie().run({ signal: stop.signal });
 ```
+
+Use an idempotent write for `saveOrder`. Each delivery gets up to three
+attempts. On shutdown the worker stops taking new work and allows up to
+15 seconds for active deliveries to finish before interrupting them.
 
 See [worker delivery semantics](./documentation/16-messaging.md#choose-a-worker)
 and the [PGMQ order worker](./documentation/17-distributed-backends.md#pgmq).
@@ -96,21 +107,21 @@ the monorepo in CI.
 
 ## Packages
 
-| Package | What it is |
-| --- | --- |
-| [@spilne/perfect-core](https://www.npmjs.com/package/@spilne/perfect-core) | The runtime: `Eff`, fibers, scheduler, `Stream`, concurrency primitives (Queue, Semaphore, CircuitBreaker, Bulkhead, RateLimiter, Pool, PubSub, …), cron schedules, Layer DI, Clock/Random/Console/Logger/Tracer/Metrics services and a one-call `TestRuntime`, and the `connect` contracts for messaging backends |
-| [@spilne/perfect-http](https://www.npmjs.com/package/@spilne/perfect-http) | HTTP client: typed errors, retry, streaming (SSE/NDJSON), mock client, schema-library-agnostic validation |
-| [@spilne/perfect-kafka](https://www.npmjs.com/package/@spilne/perfect-kafka) | Driver-neutral Kafka backend for the `connect` contracts — typed failures, offset-safe parallel commits, and a config builder |
-| [@spilne/perfect-kafka-kafkajs](https://www.npmjs.com/package/@spilne/perfect-kafka-kafkajs) | KafkaJS adapter for `@spilne/perfect-kafka` (Bun and Node.js) |
-| [@spilne/perfect-kafka-platformatic](https://www.npmjs.com/package/@spilne/perfect-kafka-platformatic) | Platformatic Kafka adapter for `@spilne/perfect-kafka` (Node.js) |
-| [@spilne/perfect-postgres](https://www.npmjs.com/package/@spilne/perfect-postgres) | Postgres transactions, coordination, LISTEN/NOTIFY streams, durable state, and PGMQ queues with optional FIFO message groups |
-| [@spilne/perfect-redis](https://www.npmjs.com/package/@spilne/perfect-redis) | Redis-backed concurrency primitives, durable state, Redis Streams, and bounded Pub/Sub connectors |
-| [@spilne/perfect-net](https://www.npmjs.com/package/@spilne/perfect-net) | Typed TCP, Unix-socket, TLS and WebSocket connections, channels over one connection, reconnecting connections, cluster membership by gossip, consistent hashing, discovery, and a network simulator for tests |
-| [@spilne/perfect-topology](https://www.npmjs.com/package/@spilne/perfect-topology) | Flink-style stream topology engine: windows, joins, stage planning, distributed runs over a shuffle transport |
-| [@spilne/perfect-otel](https://www.npmjs.com/package/@spilne/perfect-otel) | OpenTelemetry bridge for the core `Tracer` and `Metrics` services |
-| [@spilne/perfect-http-otel](https://www.npmjs.com/package/@spilne/perfect-http-otel) | HTTP-specific tracing middleware + W3C trace propagation for `@spilne/perfect-http` |
-| [@spilne/perfect-transform](https://www.npmjs.com/package/@spilne/perfect-transform) | Build-time compiler for the `eff(($) => …)` and `for { x <- e } yield` syntaxes (Bun plugin) |
-| [@spilne/perfect-swc-plugin](https://www.npmjs.com/package/@spilne/perfect-swc-plugin) | SWC WASM plugin — the canonical `eff(($) => …)` compiler for Next.js/Vite/anything SWC |
+| Package                                                                                                | What it is                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [@spilne/perfect-core](https://www.npmjs.com/package/@spilne/perfect-core)                             | The runtime: `Eff`, fibers, scheduler, `Stream`, concurrency primitives (Queue, Semaphore, CircuitBreaker, Bulkhead, RateLimiter, Pool, PubSub, …), cron schedules, Layer DI, Clock/Random/Console/Logger/Tracer/Metrics services and a one-call `TestRuntime`, and the `connect` contracts for messaging backends |
+| [@spilne/perfect-http](https://www.npmjs.com/package/@spilne/perfect-http)                             | HTTP client: typed errors, retry, streaming (SSE/NDJSON), mock client, schema-library-agnostic validation                                                                                                                                                                                                          |
+| [@spilne/perfect-kafka](https://www.npmjs.com/package/@spilne/perfect-kafka)                           | Driver-neutral Kafka backend for the `connect` contracts — typed failures, offset-safe parallel commits, and a config builder                                                                                                                                                                                      |
+| [@spilne/perfect-kafka-kafkajs](https://www.npmjs.com/package/@spilne/perfect-kafka-kafkajs)           | KafkaJS adapter for `@spilne/perfect-kafka` (Bun and Node.js)                                                                                                                                                                                                                                                      |
+| [@spilne/perfect-kafka-platformatic](https://www.npmjs.com/package/@spilne/perfect-kafka-platformatic) | Platformatic Kafka adapter for `@spilne/perfect-kafka` (Node.js)                                                                                                                                                                                                                                                   |
+| [@spilne/perfect-postgres](https://www.npmjs.com/package/@spilne/perfect-postgres)                     | Postgres transactions, coordination, LISTEN/NOTIFY streams, durable state, and PGMQ queues with optional FIFO message groups                                                                                                                                                                                       |
+| [@spilne/perfect-redis](https://www.npmjs.com/package/@spilne/perfect-redis)                           | Redis-backed concurrency primitives, durable state, Redis Streams, and bounded Pub/Sub connectors                                                                                                                                                                                                                  |
+| [@spilne/perfect-net](https://www.npmjs.com/package/@spilne/perfect-net)                               | Typed TCP, Unix-socket, TLS and WebSocket connections, channels over one connection, reconnecting connections, cluster membership by gossip, consistent hashing, discovery, and a network simulator for tests                                                                                                      |
+| [@spilne/perfect-topology](https://www.npmjs.com/package/@spilne/perfect-topology)                     | Flink-style stream topology engine: windows, joins, stage planning, distributed runs over a shuffle transport                                                                                                                                                                                                      |
+| [@spilne/perfect-otel](https://www.npmjs.com/package/@spilne/perfect-otel)                             | OpenTelemetry bridge for the core `Tracer` and `Metrics` services                                                                                                                                                                                                                                                  |
+| [@spilne/perfect-http-otel](https://www.npmjs.com/package/@spilne/perfect-http-otel)                   | HTTP-specific tracing middleware + W3C trace propagation for `@spilne/perfect-http`                                                                                                                                                                                                                                |
+| [@spilne/perfect-transform](https://www.npmjs.com/package/@spilne/perfect-transform)                   | Build-time compiler for the `eff(($) => …)` and `for { x <- e } yield` syntaxes (Bun plugin)                                                                                                                                                                                                                       |
+| [@spilne/perfect-swc-plugin](https://www.npmjs.com/package/@spilne/perfect-swc-plugin)                 | SWC WASM plugin — the canonical `eff(($) => …)` compiler for Next.js/Vite/anything SWC                                                                                                                                                                                                                             |
 
 ## Development
 

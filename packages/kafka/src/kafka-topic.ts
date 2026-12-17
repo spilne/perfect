@@ -15,7 +15,7 @@
 import { fromPromise, succeed, sync } from "@spilne/perfect-core";
 import type { Eff, Throws } from "@spilne/perfect-core";
 import { Chunk, type EmitResult, Stream } from "@spilne/perfect-core/stream";
-import { JsonCodec } from "@spilne/perfect-core/connect";
+import { JsonCodec, workerInteger, workerInterval } from "@spilne/perfect-core/connect";
 import type {
   KeyedSinkable,
   Partitionable,
@@ -67,6 +67,7 @@ export interface KafkaTopicConfig<T> {
 }
 
 export interface KafkaAckOptions extends AcknowledgeOptions {
+  readonly gate?: import("@spilne/perfect-core/connect").WorkerDrain;
   readonly onMissingOffset?: "earliest" | "latest";
   readonly monitor?: KafkaMonitorOptions;
   readonly commitIntervalMs?: number;
@@ -221,6 +222,12 @@ export class KafkaTopic<T>
   // Replayable — subscribe from offset
   // =========================================================================
 
+  /** Explicitly reposition a named group. Re-running this stream repeats the replay. */
+  replayFrom(params: { group: ConsumerGroup; offset: Offset }) {
+    if (!params.group?.trim()) throw new TypeError("Replay requires a named consumer group");
+    return this.createConsumerStream(params.group, params.offset, undefined, true);
+  }
+
   subscribeFrom(params: { offset: Offset; group?: ConsumerGroup }): Stream<T, Throws<KafkaError>> {
     return this.createConsumerStream(params.group, params.offset);
   }
@@ -241,7 +248,7 @@ export class KafkaTopic<T>
     });
   }
 
-  worker(options: KafkaWorkerOptions = { concurrency: 1 }): KafkaWorkerBuilder<T> {
+  worker(options: KafkaWorkerOptions = {}): KafkaWorkerBuilder<T> {
     return new KafkaWorkerBuilder(this, options);
   }
 
@@ -251,20 +258,12 @@ export class KafkaTopic<T>
     options: PartitionProcessingOptions,
     handle: (value: T, metadata: KafkaRecordMetadata) => Eff<B, S>,
   ): Stream<B, S | Throws<KafkaError>> {
-    const { concurrency, maxInFlight = Math.max(64, concurrency), ...subscription } = options;
-    if (
-      !Number.isSafeInteger(concurrency) ||
-      concurrency < 1 ||
-      !Number.isSafeInteger(maxInFlight) ||
-      maxInFlight < concurrency
-    ) {
-      throw new RangeError(
-        "processPartitioned requires positive integers with maxInFlight >= concurrency",
-      );
-    }
-
+    const { concurrency, gate, maxInFlight = Math.max(64, concurrency), ...subscription } = options;
+    workerInteger("concurrency", concurrency);
+    workerInteger("maxInFlight", maxInFlight, { min: concurrency });
     return processPartitions({
-      source: () => this.subscribeAck({ ...subscription, autoCommit: true }),
+      gate,
+      source: () => this.subscribeAck({ ...subscription, gate, autoCommit: true }),
       concurrency,
       maxInFlight,
       handle,
@@ -285,15 +284,10 @@ export class KafkaTopic<T>
     const batchEmit = this.batchEmit;
     const offset = params?.offset ?? (params?.fromBeginning ? { type: "earliest" } : undefined);
     const consumerOptions = this.consumerOptions;
-    for (const ms of [
-      commitIntervalMs,
-      params?.monitor?.intervalMs,
-      params?.monitor?.stallAfterMs,
-    ]) {
-      if (ms !== undefined && (!Number.isSafeInteger(ms) || ms < 1 || ms > 2147483647))
-        throw new RangeError(
-          "Kafka intervals must be positive integer milliseconds within timer range",
-        );
+    workerInterval("commitIntervalMs", commitIntervalMs);
+    if (params?.monitor) {
+      workerInterval("monitor.intervalMs", params.monitor.intervalMs ?? 10000);
+      workerInterval("monitor.stallAfterMs", params.monitor.stallAfterMs ?? 60000);
     }
     const consumer = kafka.consumer({ groupId, ...consumerOptions });
     const monitor =
@@ -332,6 +326,9 @@ export class KafkaTopic<T>
       closeStream: () => void,
       failStream: (error: unknown) => void,
     ) => {
+      // Hold the driver at the next fetch boundary until teardown. Closing the
+      // source here would revoke ownership before active handlers acknowledge.
+      const release = params?.gate && Promise.withResolvers<void>();
       const run = async () => {
         if (lifecycle.stopped) return closeStream();
         monitor?.start();
@@ -354,6 +351,10 @@ export class KafkaTopic<T>
           if (lifecycle.stopped) return;
           for await (const msg of consumer.stream()) {
             if (lifecycle.stopped) break;
+            if (params?.gate?.stopping) {
+              await release?.promise;
+              break;
+            }
             // Wait while the stream's buffer is full, so we stop reading
             // from Kafka until the consumer catches up.
             const wait = emitBatch([makeEnvelope(msg)]);
@@ -370,6 +371,7 @@ export class KafkaTopic<T>
                 if (lifecycle.stopped || batch.messages.length === 0) return;
                 // kafkajs waits for this promise before it fetches more, so
                 // returning the backpressure promise slows Kafka down.
+                if (params?.gate?.stopping) return release?.promise;
                 await emitBatch(
                   batch.messages.map((message) =>
                     makeEnvelope({ topic: batch.topic, partition: batch.partition, message }),
@@ -385,6 +387,7 @@ export class KafkaTopic<T>
               autoCommit: false,
               onMessage: async (msg) => {
                 if (lifecycle.stopped) return;
+                if (params?.gate?.stopping) return release?.promise;
                 await emitBatch([makeEnvelope(msg)]);
               },
             });
@@ -399,7 +402,7 @@ export class KafkaTopic<T>
           },
           (cause) => failStream(toKafkaError("topic.subscribe", topic, cause)),
         );
-        return () => {};
+        return () => release?.resolve();
       });
     };
 
@@ -631,6 +634,7 @@ export class KafkaTopic<T>
     group?: ConsumerGroup,
     offset?: Offset,
     partitions?: readonly Partition[],
+    requireSeek = false,
   ): Stream<T, Throws<KafkaError>> {
     const selected = partitions && new Set(partitions);
     const codec = this.codec;
@@ -655,6 +659,8 @@ export class KafkaTopic<T>
       };
 
       const run = async () => {
+        if (requireSeek && !consumer.seek)
+          throw new TypeError("Replay requires a driver with seek support");
         await consumer.connect();
         if (stopped) return;
         await consumer.subscribe({

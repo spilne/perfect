@@ -17,10 +17,13 @@ export {
 export {
   KafkaWorkerBuilder,
   type KafkaWorkerOptions,
+  type KafkaWorkerHealth,
+  type KafkaWorkerMonitorOptions,
   type KafkaRecoveryOptions,
 } from "./kafka-worker.js";
 export type {
   KafkaHealth,
+  KafkaDiagnostic,
   KafkaPartitionHealth,
   KafkaMonitorOptions,
 } from "./subscription-monitor.js";
@@ -28,7 +31,7 @@ export { commitBatchWithin, type CommitBatchWithinConfig } from "./commit-batch-
 export { AssignmentTracker, type AssignmentListener } from "./assignment-tracker.js";
 export { KafkaCommitError } from "./kafka-error.js";
 export { KafkaError } from "./kafka-error.js";
-export { KafkaConfigBuilder, kafkaConfig } from "./kafka-config-builder.js";
+export { KafkaConfigBuilder, kafkaConfig, type KafkaSchemaConfig } from "./kafka-config-builder.js";
 export {
   KafkaShuffleTransport,
   type KafkaShuffleTransportConfig,

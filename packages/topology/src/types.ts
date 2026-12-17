@@ -1,3 +1,4 @@
+import type { DurationInput } from "@spilne/perfect-core";
 // ---------------------------------------------------------------------------
 // StreamTopology types — stateful stream processing with windows, joins, checkpointing
 // ---------------------------------------------------------------------------
@@ -44,7 +45,7 @@ export interface WindowOptions extends StepOptions {
    * Records for windows that already closed are dropped (and counted in
    * `metrics().lateRecords`). Default: 0.
    */
-  allowedLatenessMs?: number;
+  allowedLatenessMs?: DurationInput;
 }
 
 export interface ProcessSpec<S, T, U> {
@@ -54,7 +55,8 @@ export interface ProcessSpec<S, T, U> {
   process: (
     state: S,
     value: T,
-  ) => { state: S; delete?: never; emit?: U } | { delete: true; state?: never; emit?: U };
+  ) => ({ state: S; delete?: never } | { delete: true; state?: never }) &
+    ({ emit?: U; emitMany?: never } | { emitMany: readonly U[]; emit?: never });
 }
 
 export interface JoinConfig {
@@ -195,6 +197,9 @@ export interface TopologyMetrics {
   joinBufferSize: number;
   /** Records dropped because the windows they belong to had already closed. */
   lateRecords: number;
+  /** Oldest active window watermark across partitions, or null before any input. */
+  watermarkMs: number | null;
+  watermarkLagMs: number | null;
   /** Records sent to the dead-letter sink because a step failed on them. */
   deadLetters: number;
 }
@@ -304,6 +309,7 @@ export interface SinkNode<_T> {
   type: "sink";
   parent: TopologyNode;
   sink: unknown; // Sinkable
+  routes?: readonly { when?: (value: unknown) => boolean; sink: Sinkable<unknown, unknown> }[];
 }
 
 export interface CompiledTopology {

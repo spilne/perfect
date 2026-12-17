@@ -199,6 +199,8 @@ export class DistributedRunner {
       },
       metrics(): TopologyMetrics {
         const allMetrics = handles.map((h) => h.metrics());
+        const marks = allMetrics.flatMap((m) => (m.watermarkMs === null ? [] : [m.watermarkMs]));
+        const watermarkMs = marks.length ? Math.min(...marks) : null;
         return {
           itemsProcessed: allMetrics.reduce((s, m) => s + m.itemsProcessed, 0),
           itemsPerSecond: allMetrics.reduce((s, m) => s + m.itemsPerSecond, 0),
@@ -206,6 +208,8 @@ export class DistributedRunner {
           dedupeSize: allMetrics.reduce((s, m) => s + m.dedupeSize, 0),
           activeWindows: allMetrics.reduce((s, m) => s + m.activeWindows, 0),
           joinBufferSize: allMetrics.reduce((s, m) => s + m.joinBufferSize, 0),
+          watermarkMs,
+          watermarkLagMs: watermarkMs === null ? null : Math.max(0, Date.now() - watermarkMs),
           lateRecords: allMetrics.reduce((s, m) => s + m.lateRecords, 0),
           deadLetters: allMetrics.reduce((s, m) => s + m.deadLetters, 0),
         };

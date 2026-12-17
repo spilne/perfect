@@ -10,6 +10,7 @@ import "@spilne/perfect-core/thenable";
 
 interface FakeStreamState {
   readonly acknowledgements: string[][];
+  readonly reads: unknown[][];
   readonly groups: unknown[][];
   readonly additions: unknown[][];
 }
@@ -22,6 +23,7 @@ function fakeStreamClient(batches: Array<Array<{ id: string; data: unknown; key?
   let groupExists = false;
   const state: FakeStreamState = {
     acknowledgements: [],
+    reads: [],
     groups: [],
     additions: [],
   };
@@ -36,6 +38,7 @@ function fakeStreamClient(batches: Array<Array<{ id: string; data: unknown; key?
       return "OK";
     },
     async xreadgroup(...args) {
+      state.reads.push(args);
       if (readIndex >= batches.length) {
         await Bun.sleep(25);
         return null;
@@ -155,7 +158,12 @@ describe("RedisStream", () => {
 test("workers only acknowledge completed handlers and keep the failing entry pending", async () => {
   const { client, state } = fakeStreamClient([[{ id: "1-0", data: 1 }], [{ id: "2-0", data: 2 }]]);
   const events = RedisStream.make<number>({ redis: client, stream: "events", group: "indexer" });
-  const app = events.worker().handle((value, { id }) => (value === 1 ? succeed(id) : fail(id)));
+  const app = events
+    .worker()
+    .parallel(3)
+    .handle((value, { id }) => (value === 1 ? succeed(id) : fail(id)));
   expect(await app.either().run()).toEqual({ _tag: "Left", left: "2-0" });
   expect(state.acknowledgements).toEqual([["1-0"]]);
+  const read = state.reads[0]!;
+  expect(read[read.indexOf("COUNT") + 1]).toBe(3);
 });

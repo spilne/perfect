@@ -1,3 +1,4 @@
+import { resolveMs, type DurationInput } from "./duration.js";
 import { type Eff, Suspend, Op } from "./eff.js";
 import { Cause } from "./cause.js";
 import { succeed, sleep, suspend } from "./constructors.js";
@@ -71,19 +72,23 @@ export const Schedule = {
     },
   } satisfies Schedule<unknown, undefined>,
 
-  spaced(ms: number): Schedule<unknown, number> {
+  spaced(input: DurationInput): Schedule<unknown, number> {
+    const ms = resolveMs(input);
     return counting(() => ms);
   },
 
-  exponential(base: number, factor = 2): Schedule<unknown, number> {
+  exponential(input: DurationInput, factor = 2): Schedule<unknown, number> {
+    const base = resolveMs(input);
     return counting((state) => base * Math.pow(factor, state));
   },
 
-  fixed(ms: number): Schedule<unknown, number> {
+  fixed(input: DurationInput): Schedule<unknown, number> {
+    const ms = resolveMs(input);
     return Schedule.spaced(ms);
   },
 
-  linear(base: number): Schedule<unknown, number> {
+  linear(input: DurationInput): Schedule<unknown, number> {
+    const base = resolveMs(input);
     return counting((state) => base * (state + 1));
   },
 
@@ -203,7 +208,8 @@ export const Schedule = {
     };
   },
 
-  maxDelay<In, Out>(schedule: Schedule<In, Out>, max: number): Schedule<In, Out> {
+  maxDelay<In, Out>(schedule: Schedule<In, Out>, input: DurationInput): Schedule<In, Out> {
+    const max = resolveMs(input);
     return {
       initial: schedule.initial,
       step: (input, state, now) => {
@@ -216,7 +222,8 @@ export const Schedule = {
 
   // Fibonacci backoff — delays are base * fib(attempt).
   // Smoother than exponential in practice (1, 1, 2, 3, 5, 8, 13, ...).
-  fibonacci(base: number): Schedule<unknown, number> {
+  fibonacci(input: DurationInput): Schedule<unknown, number> {
+    const base = resolveMs(input);
     return {
       initial: [0, 1] as [number, number],
       step: (_input, state: [number, number]) => {

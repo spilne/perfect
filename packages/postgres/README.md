@@ -24,10 +24,14 @@ const config = pgmqConfig<{ orderId: string }>({ db, queue: "order_jobs" }).cons
 });
 
 const app = config
-  .worker({ concurrency: 4 })
+  .worker({ autoRenew: true })
+  .parallel(4)
+  .drainWithin("15s")
   .handle((job, { msgId, readCt }) => sync(() => console.log(job.orderId, msgId, readCt)));
 
-await app.orDie().run();
+const stop = new AbortController();
+process.once("SIGTERM", () => stop.abort());
+await app.orDie().run({ signal: stop.signal });
 ```
 
 The handler must return the effect that completes the work. Only successful
@@ -35,6 +39,11 @@ handlers trigger acknowledgement. A failed handler stops the worker and its
 job becomes visible again when the timeout expires. Use `config.build()` for
 a publisher, or `config.fifo().create()` to provision a FIFO queue. Each
 builder call returns a new configuration.
+
+With `autoRenew: true`, the worker extends visibility halfway through each
+timeout. Extension failure interrupts the handler and leaves the job unacknowledged.
+Keep writes idempotent because a disconnected worker can still lose its lease.
+Use `.monitor({ onSample })` before `.handle()` for backlog and processing metrics.
 
 For plain PostgreSQL, `PgQueue` offers the same `.worker().handle()` syntax.
 See the [runnable PGMQ example](./examples/01-pgmq-worker.ts) for signal handling
@@ -103,6 +112,45 @@ The `TransactionalSinkable` / `publishInTransaction` contracts used by
 topology exactly-once delivery below are the older, Promise-based way to share
 a transaction. They will move onto `Tx<K>`; new application code should use
 `PgTransactor`.
+
+### Deduplicate an order and publish through an outbox
+
+Use a stable event ID across retries. Create the inbox and outbox once.
+Here `saveOrderIn(pg, order)` performs its database update through
+`pg.withHandle` on the same PostgreSQL connection.
+
+```ts
+import { PgInbox, PgQueue, PgTransactor } from "@spilne/perfect-postgres";
+
+const pg = PgTransactor.make({ db });
+const inbox = await PgInbox.create(db, "billing");
+const outbox = await PgQueue.create<Order>(db, "billing_events");
+
+const saveOnce = (order: Order) =>
+  pg.transact(
+    inbox.once(
+      pg,
+      order.eventId,
+      saveOrderIn(pg, order).flatMap(() => outbox.publishIn(pg, order)),
+    ),
+  );
+
+// Run the relay in a supervised worker process.
+await outbox.relayTo(orderTopic, { concurrency: 4 }).orDie().run();
+```
+
+The inbox key, database update and queued event commit together. A duplicate
+returns `false` without running the write. Let failures escape `transact`
+to roll back the key. Keep keys in `perfect_inbox` for the full replay
+horizon and plan retention for older entries. Use `PgInbox.wrap("billing")`
+if migrations already created the table.
+
+The relay acknowledges only after publication. A crash between publication
+and acknowledgement can send an event twice. Deduplicate at the destination
+too. A publish failure stops the relay. Supervise restarts, configure the
+visibility timeout above expected publish latency, and watch dead rows
+after `maxAttempts`. For custom policies use
+`outbox.worker().handle(event => orderTopic.publish(event))`.
 
 ## Atomic topology delivery
 

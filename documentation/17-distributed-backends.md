@@ -18,9 +18,9 @@ bun add @spilne/perfect-redis ioredis
 
 ```ts
 import Redis from "ioredis";
-import { RedisRef, type RedisClient } from "@spilne/perfect-redis";
+import { RedisRef, fromIoredis } from "@spilne/perfect-redis";
 
-const redis = new Redis("redis://localhost:6379") as unknown as RedisClient;
+const redis = fromIoredis(new Redis("redis://localhost:6379"));
 const counter = await RedisRef.make({ redis, key: "counter", initial: 0 }).orDie().run();
 const value = await counter.updateAndGet((n) => n + 1).orDie().run();
 ```
@@ -64,8 +64,8 @@ typed `RedisError` for `pubsub.overflow` rather than growing memory without
 bound.
 
 For jobs that must survive a crash, use a consumer group and enable recovery.
-This example assumes the group already exists. New groups start at the end
-unless you supply an offset when provisioning them.
+This example assumes the group already exists. New groups start at the beginning by default.
+Set `offset: { type: "latest" }` during provisioning to skip the existing backlog.
 
 ```ts
 import { sync } from "@spilne/perfect-core";
@@ -167,7 +167,7 @@ try {
   await jobs.publish({ orderId: "o-42" }).orDie().run();
 
   const app = jobs
-    .worker({ concurrency: 4 })
+    .worker({ concurrency: 4, autoRenew: true })
     .handle((job, { msgId, readCt }) =>
       sync(() => console.log("Processing", job.orderId, { msgId, readCt })),
     );
@@ -187,8 +187,13 @@ Choose `.create()` to provision the queue, `.build()` to wrap an existing
 queue, or `.worker(...)` directly on a configuration for an existing queue.
 Use `.fifo()` before creation and publish with a group key for ordered jobs.
 The handler also receives `extendVisibility(seconds)`, an effect you can
-sequence before a long step. There is no automatic lease renewal. PGMQ
-acknowledges by message ID, so make writes idempotent and leave time for the
+sequence before a long step. Automatic renewal is opt-in and uses half the
+visibility timeout by default. Set `autoRenew: { intervalMs: 5_000 }` for a
+custom interval shorter than the timeout. Each renewal issues a SQL call.
+The worker stops renewing when the handler settles and waits for any active
+renewal before acknowledging. A failed extension interrupts the handler.
+Slow SQL, event-loop stalls or a network outage can still exhaust visibility.
+PGMQ acknowledges by message ID, so make writes idempotent and leave time for the
 acknowledgement itself. A false delete or archive result fails the worker.
 
 For explicit acknowledgement and FIFO keys, use the lower-level queue API.
@@ -268,6 +273,43 @@ operations sequential because they share one connection.
 order. Check the order ID before retrying and make consumers idempotent.
 See [transaction semantics](./02-effects.md#transactions) and the
 [PostgreSQL reference](../packages/postgres/README.md#transactions).
+
+### Deduplicate an order and publish through an outbox
+
+Use a stable event ID across retries. Create the inbox and outbox once.
+Here `saveOrderIn(pg, order)` performs its database update through
+`pg.withHandle` on the same PostgreSQL connection.
+
+```ts
+import { PgInbox, PgQueue, PgTransactor } from "@spilne/perfect-postgres";
+
+const pg = PgTransactor.make({ db });
+const inbox = await PgInbox.create(db, "billing");
+const outbox = await PgQueue.create<Order>(db, "billing_events");
+
+const saveOnce = (order: Order) =>
+  pg.transact(
+    inbox.once(pg, order.eventId,
+      saveOrderIn(pg, order).flatMap(() => outbox.publishIn(pg, order)),
+    ),
+  );
+
+// Run the relay in a supervised worker process.
+await outbox.relayTo(orderTopic, { concurrency: 4 }).orDie().run();
+```
+
+The inbox key, database update and queued event commit together. A duplicate
+returns `false` without running the write. Let failures escape `transact`
+to roll back the key. Keep keys in `perfect_inbox` for the full replay
+horizon and plan retention for older entries. Use `PgInbox.wrap("billing")`
+if migrations already created the table.
+
+The relay acknowledges only after publication. A crash between publication
+and acknowledgement can send an event twice. Deduplicate at the destination
+too. A publish failure stops the relay. Supervise restarts, configure the
+visibility timeout above expected publish latency, and watch dead rows
+after `maxAttempts`. For custom policies use
+`outbox.worker().handle(event => orderTopic.publish(event))`.
 
 ## Transactional topology delivery
 

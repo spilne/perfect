@@ -233,3 +233,119 @@ describe("batched commits (ackBatchSize)", () => {
     expect(batched * 4).toBeLessThan(oneByOne);
   });
 });
+
+test("scoped topology releases managed sources on interruption and propagates close errors", async () => {
+  const started = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  let closed = 0;
+  const source = {
+    ...listSource([]),
+    subscribeAckManaged: () => ({
+      setPartitionLifecycle: () => {},
+      stream: Stream.fromEffect(async<Envelope<Order>>(() => {})),
+      async close() {
+        closed++;
+        throw new Error("close failed");
+      },
+    }),
+  };
+  const app = TopologyRunner.scoped(countPerCustomer(source, listSink()), {
+    group: ConsumerGroup("scoped"),
+    partitionedStateBackend: countingState().state,
+  }).use(() =>
+    async<void>(() => {
+      started.resolve();
+    }),
+  );
+  const result = app.runExit({ signal: stop.signal });
+  await started.promise;
+  stop.abort();
+  expect((await result)._tag).toBe("Failure");
+  expect(closed).toBe(1);
+  const failure = await TopologyRunner.scoped(countPerCustomer(source, listSink()), {
+    group: ConsumerGroup("scoped"),
+    partitionedStateBackend: countingState().state,
+  })
+    .use(() => succeed(undefined))
+    .either()
+    .run();
+  expect(failure).toMatchObject({
+    _tag: "Left",
+    left: { _tag: "TopologyLifecycleError", operation: "shutdown" },
+  });
+  expect(closed).toBe(2);
+});
+
+test("branching shares a source and only acknowledges after every emitted output", async () => {
+  const events: string[] = [];
+  const input = listSource([
+    envelope({ customer: "x" }, 0, events),
+    envelope({ customer: "x" }, 1, events),
+  ]);
+  const left = listSink<number>();
+  const right = listSink<number>();
+  const plan = StreamTopology.source(input)
+    .keyBy((order) => order.customer)
+    .process(
+      { init: () => 0, process: (n: number) => ({ state: n + 1, emitMany: [n, n + 1] }) },
+      { name: "pairs" },
+    )
+    .branch({ sink: left }, { when: (n) => n > 0, sink: right });
+  const { state } = countingState();
+  await runToEnd(plan, state, {});
+  expect(left.items).toEqual([0, 1, 1, 2]);
+  expect(right.items).toEqual([1, 1, 2]);
+  expect(events).toEqual(["ack 0", "ack 1"]);
+});
+
+test("a failing second sink prevents acknowledgement", async () => {
+  const events: string[] = [];
+  const first = listSink<Order>();
+  const second = listSink<Order>();
+  second.publish = () =>
+    sync(() => {
+      throw new Error("offline");
+    });
+  const plan = StreamTopology.source(listSource([envelope({ customer: "x" }, 0, events)])).to(
+    first,
+    second,
+  );
+  const runner = await TopologyRunner.run(plan, { group: ConsumerGroup("outputs") });
+  try {
+    expect((await runner.awaitExit())[0]?._tag).toBe("Failure");
+    expect(first.items.length).toBe(1);
+    expect(events).toEqual([]);
+  } finally {
+    await runner.shutdown();
+  }
+});
+
+test("source timestamps drive windows, allowed lateness and watermark lag", async () => {
+  for (const override of [false, true]) {
+    const events: string[] = [];
+    const input = listSource(
+      [100, 350, 105].map((time, index) => {
+        const e = envelope({ customer: "x" }, index, events);
+        return { ...e, metadata: { ...e.metadata, timestamp: String(time) } };
+      }),
+    );
+    const out = listSink<{ key: string; window: { start: number; end: number }; count: number }>();
+    const source = StreamTopology.source(input);
+    const plan = (override ? source.eventTime(() => 123) : source)
+      .keyBy((o) => o.customer)
+      .tumbling(100, { allowedLatenessMs: 10 })
+      .count()
+      .to(out);
+    const runner = await TopologyRunner.run(plan, { group: ConsumerGroup("times") });
+    try {
+      expect((await runner.awaitExit())[0]?._tag).toBe("Success");
+      expect(runner.metrics().watermarkMs).toBe(override ? 113 : 340);
+      expect(runner.metrics().watermarkLagMs).toBeGreaterThan(0);
+      expect(runner.metrics().lateRecords).toBe(override ? 0 : 1);
+      expect(out.items.map((o) => o.count)).toEqual(override ? [3] : [1, 1]);
+      expect(events.length).toBe(3);
+    } finally {
+      await runner.shutdown();
+    }
+  }
+});

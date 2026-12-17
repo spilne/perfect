@@ -103,7 +103,7 @@ describe("StreamTopology builder — declarative processing DAG", () => {
 
     const topology = StreamTopology.source(source)
       .keyBy((e) => e.userId)
-      .tumbling(60_000)
+      .tumbling("1m")
       .aggregate({
         init: () => ({ count: 0 }),
         add: (state) => ({ count: state.count + 1 }),
@@ -119,7 +119,7 @@ describe("StreamTopology builder — declarative processing DAG", () => {
 
     const topology = StreamTopology.source(source)
       .keyBy((e) => e.cardId)
-      .sliding({ windowMs: 600_000, slideMs: 60_000 })
+      .sliding({ windowMs: "10m", slideMs: "1m" })
       .count()
       .build();
 
@@ -131,7 +131,7 @@ describe("StreamTopology builder — declarative processing DAG", () => {
 
     const topology = StreamTopology.source(source)
       .keyBy((e) => e.userId)
-      .session(30_000)
+      .session("30s")
       .aggregate({
         init: () => ({ pages: [] as string[] }),
         add: (state, pv) => ({ pages: [...state.pages, pv.page] }),
@@ -409,7 +409,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
     await handle.shutdown();
   });
 
-  test("runs publication, state, and acknowledgement in one transaction domain", async () => {
+  test("runs both publications, state, and acknowledgement in one transaction domain", async () => {
     const events: string[] = [];
     const domain = {};
     const memory = new InMemoryPartitionedState();
@@ -455,14 +455,21 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       },
     };
 
-    const handle = await TopologyRunner.run(StreamTopology.source(source).to(sink), {
+    const audit = {
+      ...sink,
+      publishInTransaction: async (tx: object, value: number) => {
+        expect(tx).toBe(domain);
+        events.push(`audit:${value}`);
+      },
+    };
+    const handle = await TopologyRunner.run(StreamTopology.source(source).to(sink, audit), {
       group: ConsumerGroup("test-exactly-once"),
       partitionedStateBackend: state,
       deliveryGuarantee: "exactly-once",
     });
     await handle.awaitExit();
 
-    expect(events).toEqual(["begin", "state", "publish:1", "ack", "commit"]);
+    expect(events).toEqual(["begin", "state", "publish:1", "audit:1", "ack", "commit"]);
     await handle.shutdown();
   });
 

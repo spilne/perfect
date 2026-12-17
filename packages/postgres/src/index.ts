@@ -13,6 +13,7 @@ export { PostgresError } from "./lib/postgres-error.js";
 
 // Transactions
 export { PgTransactor, type PgTx } from "./lib/pg-transactor.js";
+export { PgInbox } from "./lib/pg-inbox.js";
 
 // Queues
 export {

@@ -1,10 +1,10 @@
 # @spilne/perfect-otel
 
-OpenTelemetry bridge for `@spilne/perfect-core` observability. Two pieces:
+OpenTelemetry bridge for `@spilne/perfect-core` observability.
 `OtelTracer` implements core's `Tracer` service on top of an OTel tracer, so
 every `withSpan` in your program becomes a real OTel span (with correct
 parentage); `OtelMetricsExporter` pushes `MetricsRegistry` snapshots into
-OTel instruments.
+OTel instruments. `workerMetrics` exports worker and topology health.
 
 This is the general bridge — it knows nothing about HTTP. For HTTP-specific
 client tracing (CLIENT spans per request, `traceparent` propagation on
@@ -78,3 +78,29 @@ Call `exporter.close()` to stop.
 - Core observability APIs (`Log`, `withSpan`, `Metrics`):
   [`documentation/15-observability.md`](../../documentation/15-observability.md)
 - HTTP client tracing: `@spilne/perfect-http-otel`
+
+## Monitor a worker and a topology
+
+```ts
+import { metrics } from "@opentelemetry/api";
+import { workerMetrics } from "@spilne/perfect-otel";
+
+const telemetry = workerMetrics(metrics.getMeter("orders"), "billing");
+const worker = orders
+  .worker()
+  .recover({ onRetry: telemetry.onRetry })
+  .monitor(telemetry)
+  .handle(saveOrder);
+
+const stop = telemetry.observeTopology(handle, 10_000);
+try {
+  await worker.orDie().run({ signal });
+} finally {
+  stop();
+}
+```
+
+Use a separate label per worker role. The observer reads the topology
+immediately and then on the configured interval. Call its stop function
+before releasing the topology. Pass `onRetry` to `withWorkerPolicy` to
+record handler retries as well as Kafka recovery attempts.

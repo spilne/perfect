@@ -24,9 +24,17 @@
 // Ported from promin (Effect-TS StreamPipeline → perfect Stream).
 // ---------------------------------------------------------------------------
 
+import type { Tx, Transactor } from "@spilne/perfect-core";
+import type { PgTx } from "./pg-transactor.js";
 import { sql } from "drizzle-orm";
 import { fail, fromPromise, succeed, suspend, type Eff, type Throws } from "@spilne/perfect-core";
-import { JsonCodec, queueWorker } from "@spilne/perfect-core/connect";
+import {
+  workerInteger,
+  workerInterval,
+  JsonCodec,
+  queueWorker,
+  validatedCodec,
+} from "@spilne/perfect-core/connect";
 import type {
   Streamable,
   Sinkable,
@@ -63,6 +71,7 @@ export interface PgQueueConfig<T> {
   queue: string;
   /** Codec for message serialization. Default: JsonCodec. */
   codec?: Codec<T>;
+  schema?: import("@spilne/perfect-core/stream").SchemaParser<T>;
   /** Default visibility timeout in seconds. Default: 30. */
   defaultVtSeconds?: number;
   /** Default batch size for reads. Default: 10. */
@@ -119,11 +128,17 @@ export class PgQueue<T>
     this.queue = config.queue;
     this.tableName = `pgq_${config.queue}`;
     this.table = sql.identifier(this.tableName);
-    this.maxAttempts = config.maxAttempts ?? 3;
-    this.codec = config.codec ?? (JsonCodec as Codec<T>);
-    this.defaultVtSeconds = config.defaultVtSeconds ?? 30;
-    this.defaultBatchSize = config.defaultBatchSize ?? 10;
-    this.pollIntervalMs = config.pollIntervalMs ?? 1000;
+    this.maxAttempts = workerInteger("maxAttempts", config.maxAttempts ?? 3, { max: 2147483647 });
+    this.codec = config.schema
+      ? validatedCodec(config.schema, config.codec)
+      : (config.codec ?? (JsonCodec as Codec<T>));
+    this.defaultVtSeconds = workerInteger("defaultVtSeconds", config.defaultVtSeconds ?? 30, {
+      max: 2147483647,
+    });
+    this.defaultBatchSize = workerInteger("defaultBatchSize", config.defaultBatchSize ?? 10, {
+      max: 2147483647,
+    });
+    this.pollIntervalMs = workerInterval("pollIntervalMs", config.pollIntervalMs ?? 1000, 0);
     this.ackMode = config.ackMode ?? "delete";
   }
 
@@ -177,12 +192,35 @@ export class PgQueue<T>
     value: T,
     params?: { delay?: number; headers?: Record<string, string> },
   ): Eff<void, Throws<PostgresError>> {
+    return this.insert(this.db, value, params);
+  }
+
+  /** Use this queue as an outbox in the caller's transaction. */
+  publishIn<K extends string>(
+    pg: Transactor<K, PgTx, Throws<PostgresError>>,
+    value: T,
+  ): Eff<void, Tx<K, PgTx> | Throws<PostgresError>> {
+    return pg.withHandle(({ db }) => this.insert(db, value));
+  }
+
+  relayTo<S>(
+    sink: Pick<Sinkable<T, S>, "publish">,
+    options: { concurrency?: number; visibilityTimeoutSeconds?: number } = {},
+  ) {
+    return this.worker(options).handle((value) => sink.publish(value));
+  }
+
+  private insert(
+    db: DrizzleDb,
+    value: T,
+    params?: { delay?: number; headers?: Record<string, string> },
+  ): Eff<void, Throws<PostgresError>> {
     return fromPromise(
       async () => {
         const payload = JSON.stringify(this.codec.encode(value));
         const headers = params?.headers ? JSON.stringify(params.headers) : null;
         const delaySeconds = params?.delay ?? 0;
-        await this.db.execute(sql`
+        await db.execute(sql`
           INSERT INTO ${this.table} (payload, headers, visible_at)
           VALUES (${payload}::jsonb, ${headers}::jsonb, NOW() + make_interval(secs => ${delaySeconds}))
         `);
@@ -222,11 +260,22 @@ export class PgQueue<T>
   worker(options: { concurrency?: number; visibilityTimeoutSeconds?: number } = {}) {
     const concurrency = options.concurrency ?? 1;
     const vt = options.visibilityTimeoutSeconds ?? this.defaultVtSeconds;
-    if (!Number.isSafeInteger(vt) || vt < 1)
-      throw new RangeError("visibilityTimeoutSeconds must be a positive integer");
+    workerInteger("visibilityTimeoutSeconds", vt, { max: 2147483647 });
     return queueWorker({
+      depth: async () => {
+        const [row] = await execRaw(
+          this.db,
+          sql`SELECT count(*) AS backlog,
+          EXTRACT(EPOCH FROM (now() - min(created_at))) * 1000 AS age
+          FROM ${this.table} WHERE status IN ('pending','processing')`,
+        );
+        return {
+          backlog: Number(row?.backlog ?? 0),
+          oldestAgeMs: row?.age == null ? null : Number(row.age),
+        };
+      },
       concurrency,
-      source: this.deliveries(vt, concurrency),
+      source: (slots) => this.deliveries(vt, slots),
       context: (delivery) => delivery.metadata,
     });
   }

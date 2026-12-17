@@ -46,6 +46,11 @@ export class AckSubscriptionLifecycle {
           this.activePartitions.add(partition);
           options.monitor?.assigned(partition);
         }
+        options.monitor?.record({
+          kind: "assigned",
+          generation: assignment.generation,
+          partitions: assignment.partitions,
+        });
         this.activeGeneration = assignment.generation;
         await this.lifecycle?.assigned({
           partitions: assignment.partitions,
@@ -133,6 +138,15 @@ export class AckSubscriptionLifecycle {
       try {
         await this.options.consumer.commitOffsets(offsets);
         this.pendingCommit = null;
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+        this.options.monitor?.record({
+          kind: "commit-failed",
+          generation: this.activeGeneration,
+          partitions: offsets.map((row) => row.partition),
+          code: typeof code === "string" || typeof code === "number" ? code : undefined,
+        });
+        throw error;
       } finally {
         if (started !== undefined)
           this.options.monitor?.commit(performance.now() - started, this.pendingCommit === null);
@@ -152,6 +166,11 @@ export class AckSubscriptionLifecycle {
   private async revoke(
     assignment: PartitionAssignment & { readonly lost?: boolean },
   ): Promise<void> {
+    this.options.monitor?.record({
+      kind: this.stopped ? "closing" : assignment.lost ? "lost" : "revoked",
+      generation: assignment.generation,
+      partitions: assignment.partitions,
+    });
     for (const partition of assignment.partitions) this.revoking.add(partition);
     if (assignment.lost) {
       for (const partition of assignment.partitions) this.deliveries.delete(partition);

@@ -1,3 +1,4 @@
+import { type DurationInput } from "../duration.js";
 import { type Eff, type Throws, type ErrorsOf, Suspend, Op } from "../eff.js";
 import { type Fiber } from "../fiber.js";
 import { type Exit } from "../exit.js";
@@ -40,9 +41,14 @@ declare module "../eff.js" {
     ): Eff<A, S | S2>;
     uninterruptible<A, S>(this: Eff<A, S>): Eff<A, S>;
     interruptible<A, S>(this: Eff<A, S>): Eff<A, S>;
-    timeout<A, S, E>(this: Eff<A, S>, ms: number, onTimeout: () => E): Eff<A, S | Throws<E>>;
-    timeoutFail<A, S, E>(this: Eff<A, S>, ms: number, onTimeout: () => E): Eff<A, S | Throws<E>>;
-    timeoutOption<A, S>(this: Eff<A, S>, ms: number): Eff<A | undefined, S>;
+    timeout<A, S, E>(this: Eff<A, S>, ms: DurationInput, onTimeout: () => E): Eff<A, S | Throws<E>>;
+    /** Interrupt the work and fail with a typed error when the duration expires. */
+    timeoutFail<A, S, E>(
+      this: Eff<A, S>,
+      ms: DurationInput,
+      onTimeout: () => E,
+    ): Eff<A, S | Throws<E>>;
+    timeoutOption<A, S>(this: Eff<A, S>, ms: DurationInput): Eff<A | undefined, S>;
     race<A, S1, B, S2>(this: Eff<A, S1>, that: Eff<B, S2>): Eff<A | B, S1 | S2>;
     /** @deprecated Same as `.race`. */
     raceFirst<A, S1, B, S2>(this: Eff<A, S1>, that: Eff<B, S2>): Eff<A | B, S1 | S2>;
@@ -50,7 +56,7 @@ declare module "../eff.js" {
       this: Eff<A, S1>,
       that: Eff<B, S2>,
     ): Eff<{ _tag: "Left"; left: A } | { _tag: "Right"; right: B }, S1 | S2>;
-    delay<A, S>(this: Eff<A, S>, ms: number): Eff<A, S>;
+    delay<A, S>(this: Eff<A, S>, ms: DurationInput): Eff<A, S>;
     scoped<A, S>(this: Eff<A, S>): Eff<A, S>;
     /**
      * Use this resource in `f`, and release it as soon as `f` is done:
@@ -67,6 +73,7 @@ declare module "../eff.js" {
       tag: ServiceTag<T, Name>,
       impl: NoInfer<T>,
     ): Eff<A, ProvidedService<S, T, Name>>;
+    /** Retry typed failures. Retry.exponential("100ms").limit(3) permits four attempts. */
     retry<A, S>(this: Eff<A, S>, policy: RetryPolicy | RetryConfig<ErrorsOf<S>>): Eff<A, S>;
     retryAllBy<A, S, E = ErrorsOf<S>>(this: Eff<A, S>, options: RetryAllByOptions<A, E>): Eff<A, S>;
     repeat<A, S>(this: Eff<A, S>, schedule: Schedule<A>): Eff<A, S>;
@@ -161,7 +168,7 @@ Suspend.prototype.raceEither = function (that) {
   return raceEither(this, that);
 };
 
-Suspend.prototype.delay = function (this: Suspend, ms: number) {
+Suspend.prototype.delay = function (this: Suspend, ms: DurationInput) {
   return new Suspend(Op.FlatMap, sleep(ms), () => this) as Eff<unknown, unknown>;
 } as Suspend["delay"];
 

@@ -65,6 +65,51 @@ StreamTopology.source(readings)
   .to(sink);
 ```
 
+## Scoped execution
+
+Use `.use()` to own the runner for the lifetime of an effect. This alternative
+to manual shutdown also releases the handle on failure or interruption.
+
+```ts
+import { fromPromise } from "@spilne/perfect-core";
+
+const app = TopologyRunner.scoped(topology, { group: ConsumerGroup("analytics") }).use((handle) =>
+  fromPromise(
+    () => handle.awaitExit(),
+    (cause) => cause,
+  ),
+);
+
+const exits = await app.orDie().run({ signal: stop.signal });
+```
+
+Inspect the returned branch exits for processing failures. Startup and shutdown
+failures use `TopologyLifecycleError` with the corresponding `operation`.
+
+## Send one input to several destinations
+
+```ts
+const plan = StreamTopology.source(orders).branch(
+  { sink: audit },
+  { when: (order) => order.total >= 1_000, sink: review },
+);
+```
+
+All matching routes run in declaration order with a single subscription.
+Use `.to(audit, analytics)` to send every record to both. A record with
+no matches is acknowledged as filtered. To produce several values in
+a keyed `process` step, return `{ state: next, emitMany: items }`. An empty
+array produces no output.
+
+The runner acknowledges the input after all its outputs succeed. If a later
+sink fails, earlier writes can replay. Use idempotent sinks or transactional
+delivery with all sinks in the same transaction domain.
+
+Window metrics include the oldest active `watermarkMs` and its
+`watermarkLagMs`. An explicit `.eventTime()` takes precedence over a
+source timestamp such as Kafka record time, then payload fields supply
+the fallback.
+
 ## Features
 
 - **Builder** — `StreamTopology.source(...)` with `map` / `filter` /

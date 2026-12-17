@@ -7,14 +7,13 @@ import {
   KafkaOffset,
   type KafkaClient,
   type KafkaConsumer,
-  type KafkaConsumerSignal,
 } from "../src";
 
 test("health distinguishes idle partitions, stuck lag, progress, and failed admin samples", async () => {
   const topic = TopicName("orders");
   const partition = PartitionId(0);
   const samples: KafkaHealth[] = [];
-  let signal!: (event: KafkaConsumerSignal) => void;
+  let signal!: Parameters<NonNullable<KafkaConsumer["onSignal"]>>[0];
   let removed = false;
   let failed = false;
   let next = "9007199254740993";
@@ -66,7 +65,7 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
   try {
     signal("ok");
     signal("rebalance");
-    signal("stalled");
+    signal("stalled", { code: "ECONNRESET", stalledMs: 12000 });
     monitor.commit(14, true);
     monitor.commit(16, false);
     await monitor.sample(() => 0);
@@ -77,9 +76,12 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
       commitFailures: 1,
       lastCommitMs: 16,
     });
+    expect(samples[0]?.recentEvents.map((e) => e.kind)).toEqual(["rebalance", "heartbeat-stalled"]);
+    expect(samples[0]?.recentEvents[1]).toMatchObject({ code: "ECONNRESET", stalledMs: 12000 });
+    expect(samples[0]?.recentEvents[0]?.heartbeatGapMs).toBeGreaterThanOrEqual(0);
     expect(samples[0]!.partitions[0]).toMatchObject({ lag: "2", stalled: false });
     await monitor.sample(() => 100);
-    expect(samples[1]!.partitions[0]?.stalled).toBe(true);
+    expect(samples[1]!.partitions[0]?.stallReason).toBe("commit-lag");
     next = "9007199254740994";
     await monitor.sample(() => 101);
     expect(samples[2]!.partitions[0]).toMatchObject({ lag: "1", stalled: false });
@@ -94,7 +96,7 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
     const delivered = KafkaOffset("9007199254740995");
     monitor.delivered(partition, delivered);
     await monitor.sample(() => Date.now() + 150);
-    expect(samples.at(-1)?.partitions[0]?.stalled).toBe(true);
+    expect(samples.at(-1)?.partitions[0]).toMatchObject({ stallReason: "awaiting-ack", delivered });
     monitor.acknowledged(partition, delivered);
     await monitor.sample(() => Date.now() + 200);
     expect(samples.at(-1)?.partitions[0]?.stalled).toBe(false);

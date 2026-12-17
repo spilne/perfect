@@ -56,7 +56,7 @@ Streams. Return the effect that performs the write. Starting detached work
 inside the handler can acknowledge the message before the write finishes.
 
 ```ts
-const app = orders.worker({ concurrency: 4 }).handle(order => saveOrder(order));
+const app = orders.worker().parallel(4).handle(saveOrder);
 await app.orDie().run({ signal: stop.signal });
 ```
 
@@ -72,6 +72,198 @@ read. A failed handler stops the worker and leaves its delivery unacknowledged.
 Successful siblings may already be acknowledged. An interrupt can also land
 between writing and acknowledging, so use idempotent writes. Use
 `app.runExit({ signal })` to inspect failures or interruption at the boundary.
+
+### Finish active work on shutdown
+
+For a rolling deployment, give each attempt a deadline and leave time for
+the last acknowledgement. Register the signal handler once at the boundary.
+
+```ts
+import { Retry } from "@spilne/perfect-core";
+
+const app = orders.worker()
+  .parallel(4)
+  .retry(Retry.exponential("100ms").limit(2))
+  .timeout("3s")
+  .drainWithin("15s")
+  .handle(saveOrder);
+
+const handle = app.start();
+process.once("SIGTERM", () => { void handle.stop(); });
+const result = await handle.exit;
+if (result._tag === "Failure") throw new Error("Worker stopped", { cause: result.cause });
+```
+
+Configure monitoring, Kafka recovery and parallelism before handler policies.
+Retry and timeout can appear in either order. Both apply to each delivery
+before acknowledgement. Kafka recovery reopens a failed subscription.
+A handler retry stays on the same record. Use an idempotency key for writes.
+
+`drainWithin` turns the handler into an application. You can also call
+`app.runExit({ signal })` to trigger the same drain from an existing signal.
+Allow extra time for final commits, disconnects and other cleanup. A failed
+final commit surfaces in the exit.
+
+### Route exhausted deliveries to a dead-letter topic
+
+Use `withWorkerPolicy` for a custom fallback and `drainOn` to keep the result
+as a composable effect with a separate shutdown signal.
+
+```ts
+import { withWorkerPolicy } from "@spilne/perfect-core/connect";
+
+const stop = new AbortController();
+process.once("SIGTERM", () => stop.abort());
+
+const handleOrder = withWorkerPolicy(saveOrder, {
+  timeoutMs: 3_000,
+  retry: { times: 2, delay: 100, backoff: "exponential" },
+  deadLetter: ({ value, error }) =>
+    failedOrders.publish({ order: value, reason: String(error) }),
+});
+
+const app = orders.worker({ concurrency: 4 })
+  .drainOn(stop.signal, "15s")
+  .handle(handleOrder);
+
+const exit = await app.runExit();
+if (exit._tag === "Failure") throw new Error("Order worker failed", { cause: exit.cause });
+```
+
+Each attempt gets its own deadline. Typed handler failures, including
+`HandlerTimeout`, can retry. Use `retry.when` to narrow which errors qualify.
+After retries, the delivery is acknowledged only if the dead-letter write
+succeeds. Defects, interruptions, decoding, and acknowledgement failures
+bypass that policy. Keep writes idempotent. A timed-out remote operation
+may already have taken effect.
+
+Call `drainOn` after monitoring or recovery configuration. It stops admitting
+handlers, waits for active work and acknowledgements, then closes the source.
+Kafka flushes eligible offsets on close. Any prefetched work left unacknowledged
+can replay. The deadline interrupts active work with `DrainTimeout`. Allow
+additional shutdown time for uninterruptible cleanup and driver disconnects.
+Passing the same signal to `runExit` would interrupt the entire worker immediately.
+
+### Limit concurrent calls to a downstream service
+
+Use a separate controller per downstream resource. Start with fixed worker
+concurrency. Try this opt-in limit when load tests show that a downstream
+service slows down under pressure.
+
+```ts
+import { AdaptiveConcurrency } from "@spilne/perfect-core/connect";
+
+const writes = new AdaptiveConcurrency({
+  min: 2, max: 8, targetMs: 150, samples: 32,
+});
+const app = orders.worker({ concurrency: 8 }).handle(writes.wrap(saveOrder));
+await app.runExit();
+```
+
+The limit starts at the minimum. After a full sample window of fast successes
+that reached capacity, it adds one slot. If at least 20% of calls failed or
+exceeded the target, it halves the limit, rounding down. Active calls finish
+normally. Interruptions are excluded. Inspect `writes.limit` and
+`writes.inFlight` to see the current state.
+
+Only the wrapped call is limited. Kafka partition ordering, fetch sizes,
+worker concurrency and commit policy stay unchanged. Claimed queue entries
+can wait for a slot, so include that wait when sizing leases. For PGMQ
+consider automatic renewal. Apply the limiter inside a retry policy to
+sample individual attempts.
+
+### Test redelivery without a broker
+
+```ts
+import { TestRuntime, sleep } from "@spilne/perfect-core";
+import { TestQueue } from "@spilne/perfect-core/connect";
+
+const clock = TestRuntime.make();
+const queue = new TestQueue(["first", "second"]).failOnce("ack", 1);
+const app = queue.worker().handle(() => sleep(30_000));
+
+const first = await clock.runAdvancing(app.exit());
+expect(first._tag).toBe("Failure");
+expect(queue.pending).toEqual(["second"]);
+await clock.runAdvancing(app.orDie());
+expect(queue.acknowledged).toEqual(["first", "second"]);
+```
+
+The queue uses zero-based message indexes and keeps acknowledgements across
+runs. Use `failOnce("read", index)` to simulate a read failure. Handler context
+includes `index` and the delivery `attempt`. Use real brokers to test
+partition ownership, lease expiry, driver callbacks and group offsets.
+
+### Monitor a worker
+
+```ts
+const app = jobs.worker({ concurrency: 4 })
+  .monitor({
+    intervalMs: 10_000,
+    onSample: ({ inFlight, handledPerSecond, handlerFailures, ackFailures, backlog }) => {
+      console.log({ inFlight, handledPerSecond, handlerFailures, ackFailures, backlog });
+    },
+  })
+  .handle(job => saveOrder(job));
+
+await app.orDie().run();
+```
+
+Monitoring is opt-in. `handled` counts successful handlers before acknowledgement.
+`handledPerSecond` is the average since this run started. `lastHandlerMs`
+measures the last completed attempt. Check `ackFailures` independently.
+Sampling failures appear in `sampleError`. The final `closed` callback is
+best effort and does not wait for an async metrics exporter.
+
+| Source | Backlog | Oldest age |
+| --- | --- | --- |
+| Kafka | Sum of known partition lag when every assigned partition has a checkpoint | Unavailable |
+| PGMQ | Queue length | Oldest message |
+| PgQueue | Pending and processing rows | Oldest unfinished job |
+| Redis Streams | Pending entries plus group lag when available | Earliest pending stream ID timestamp |
+
+Unavailable fields are `null`. Sampling runs at most once per interval and
+performs extra broker or database queries. Use a longer interval on large
+queues. Kafka also includes per-partition lag, heartbeats and rebalance counts.
+
+### Export worker metrics to OpenTelemetry
+
+```ts
+import { metrics } from "@opentelemetry/api";
+import { workerMetrics } from "@spilne/perfect-otel";
+import { withWorkerPolicy } from "@spilne/perfect-core/connect";
+
+const telemetry = workerMetrics(metrics.getMeter("orders"), "billing");
+const app = orders.worker({ concurrency: 4 })
+  .monitor(telemetry)
+  .handle(withWorkerPolicy(saveOrder, {
+    retry: { times: 2, delay: 100 },
+    onRetry: telemetry.onRetry,
+  }));
+await app.runExit();
+```
+
+Use a stable worker name. Handler failures and acknowledgements are
+cumulative gauges for the current run. The retry counter increments only
+when another attempt is scheduled. Partition lag is omitted if it cannot
+be represented as a safe integer.
+
+### Diagnose Kafka stalls
+
+Inspect `sample.recentEvents` for the last 32 ownership changes, rebalance
+signals, heartbeat faults and failed commits in this subscription. Each entry
+includes a wall-clock time and the gap since the last observed heartbeat.
+Generation, partitions and broker error codes appear when available.
+Log the instance name alongside each sample to correlate deployments.
+
+- `awaiting-ack` means a delivered offset is still outstanding. Compare
+  `delivered` and `acknowledged` with handler latency and retries.
+- `commit-lag` means the group checkpoint has stopped advancing while lag
+  remains positive. Check commit failures, group churn and the commit interval.
+  Kafka commits the next offset, so acknowledging offset 41 can commit 42.
+- A `closing` event is local shutdown. A `lost` event means ownership was
+  lost and old offsets must not be committed. A rebalance signal alone
+  cannot identify the initiating member or the broker's reason.
 
 ## Acknowledgement
 
@@ -127,7 +319,7 @@ const orders = kafkaConfig<Order>()
 try {
   await orders.publish({ id: "o-1", amount: 42 }, { key: "o-1" }).orDie().run();
   const [first] = await orders
-    .subscribeFrom({ group: GroupId("preview"), offset: { type: "earliest" } })
+    .replayFrom({ group: GroupId("preview"), offset: { type: "earliest" } })
     .take(1)
     .toArray()
     .orDie()
@@ -141,6 +333,30 @@ try {
 `KafkaConfigBuilder` validates that client, topic, and group are present and
 brands their identifiers. `batchEmit(true)` preserves callback-driver fetch
 batches as native Stream chunks.
+
+For a validated topic, supply a schema with `safeParse`. A Zod object schema
+works directly. TypeScript infers the handler input and checks published values.
+
+```ts
+const orders = kafkaConfig({
+  client: createKafkajsClient("localhost:9092"),
+  topic: "orders",
+  group: "billing",
+  schema: OrderSchema,
+});
+
+const app = orders.worker({ concurrency: 8 })
+  .handle(order => saveOrder(order));
+
+await app.orDie().run();
+```
+
+The fluent builder also checks that client, topic and group are present
+before `.worker()`, `.build()` or `.toConfig()`. Builder steps return new
+configurations. Keep the returned value when deriving a different group.
+Use `.replayFrom({ group, offset })` with a dedicated group for intentional
+replays. Running it again repeats the seek. For normal starts,
+`onMissingOffset` applies only to partitions without a saved checkpoint.
 
 ### Build a long-running worker
 
@@ -196,7 +412,7 @@ const worker = orders.processPartitioned(
   { concurrency: 8, maxInFlight: 128, commitIntervalMs: 1_000 },
   (order, { topic, partition, offset }) =>
     fromPromise(
-      () => saveOrder(order, { idempotencyKey: `${topic}/${partition}/${offset}` }),
+      () => saveOrderAsync(order, { idempotencyKey: `${topic}/${partition}/${offset}` }),
       (cause) => cause,
     ),
 );

@@ -34,3 +34,4 @@ export {
   RedisPartitionedStateBackend,
   type RedisPartitionedStateBackendConfig,
 } from "./redis-partitioned-state-backend.js";
+export { fromIoredis, type IoredisDriver } from "./ioredis.js";

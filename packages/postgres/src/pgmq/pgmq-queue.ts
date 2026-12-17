@@ -8,6 +8,8 @@
 // ---------------------------------------------------------------------------
 
 import {
+  sleep,
+  suspend,
   fromPromise,
   succeed,
   type Eff,
@@ -16,7 +18,12 @@ import {
   type Tx,
 } from "@spilne/perfect-core";
 import { Stream, type SchemaParser } from "@spilne/perfect-core/stream";
-import { JsonCodec, queueWorker } from "@spilne/perfect-core/connect";
+import {
+  workerInteger,
+  workerInterval,
+  JsonCodec,
+  queueWorker,
+} from "@spilne/perfect-core/connect";
 import type {
   Streamable,
   Sinkable,
@@ -123,6 +130,8 @@ export interface PgmqQueueConfig<T> {
 }
 
 export interface PgmqWorkerOptions {
+  /** Renew at half the visibility timeout, or specify a shorter interval in ms. */
+  readonly autoRenew?: boolean | { intervalMs: number };
   readonly concurrency?: number;
   readonly visibilityTimeoutSeconds?: number;
   readonly pollIntervalMs?: number;
@@ -174,9 +183,13 @@ export class PgmqQueue<T>
     this.transactionDomain = config.db;
     this.queue = config.queue;
     this.codec = config.codec ?? (JsonCodec as Codec<T>);
-    this.defaultVt = config.defaultVt ?? 30;
-    this.defaultQty = config.defaultQty ?? 10;
-    this.defaultPollIntervalMs = config.defaultPollIntervalMs ?? 1000;
+    this.defaultVt = workerInteger("defaultVt", config.defaultVt ?? 30, { max: 2147483647 });
+    this.defaultQty = workerInteger("defaultQty", config.defaultQty ?? 10, { max: 2147483647 });
+    this.defaultPollIntervalMs = workerInterval(
+      "defaultPollIntervalMs",
+      config.defaultPollIntervalMs ?? 1000,
+      0,
+    );
     this.defaultAckMode = config.defaultAckMode ?? "delete";
     this.fifo = config.fifo ?? false;
     this.schema = config.schema;
@@ -354,17 +367,42 @@ export class PgmqQueue<T>
     const concurrency = options.concurrency ?? 1;
     const vt = options.visibilityTimeoutSeconds ?? this.defaultVt;
     const pollIntervalMs = options.pollIntervalMs ?? this.defaultPollIntervalMs;
-    if (!Number.isSafeInteger(vt) || vt < 1)
-      throw new RangeError("visibilityTimeoutSeconds must be a positive integer");
-    if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 0)
-      throw new RangeError("pollIntervalMs must be a non-negative integer");
+    workerInteger("visibilityTimeoutSeconds", vt, { max: 2147483647 });
+    workerInterval("pollIntervalMs", pollIntervalMs, 0);
+    const interval =
+      typeof options.autoRenew === "object" ? options.autoRenew.intervalMs : vt * 500;
+    if (
+      options.autoRenew &&
+      (!Number.isSafeInteger(interval) ||
+        interval < 1 ||
+        interval >= vt * 1000 ||
+        interval > 2147483647)
+    )
+      throw new RangeError("Renewal interval must be positive and shorter than visibility");
+    const renew = (delivery: PgmqEnvelope<T>): Eff<never, Throws<PgmqQueueError>> => {
+      const loop: Eff<never, Throws<PgmqQueueError>> = suspend(() =>
+        sleep(interval)
+          .flatMap(() => delivery.extendVisibility(vt).uninterruptible())
+          .flatMap(() => loop),
+      );
+      return loop;
+    };
     return queueWorker({
+      renew: options.autoRenew ? renew : undefined,
+      depth: async () => {
+        const { queueLength, oldestMsgAgeSec } = await this.metrics();
+        return {
+          backlog: queueLength,
+          oldestAgeMs: oldestMsgAgeSec === null ? null : oldestMsgAgeSec * 1000,
+        };
+      },
       concurrency,
-      source: this.subscribeAck({
-        readMode: { _tag: this.fifo ? "grouped-head" : "standard", vt, qty: concurrency },
-        pollIntervalMs,
-        ackMode: options.ackMode,
-      }),
+      source: (slots) =>
+        this.subscribeAck({
+          readMode: { _tag: this.fifo ? "grouped-head" : "standard", vt, qty: slots },
+          pollIntervalMs,
+          ackMode: options.ackMode,
+        }),
       context: ({ metadata, extendVisibility }) => ({ ...metadata, extendVisibility }),
     });
   }

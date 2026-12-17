@@ -2,6 +2,7 @@ import { closeIdleConnections } from "../src/internal";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { fail, fromPromise, run, succeed } from "@spilne/perfect-core";
 import {
+  ConsumerGroup,
   CheckpointName,
   LeaseEpoch,
   Partition,
@@ -14,6 +15,7 @@ import {
 import Redis from "ioredis";
 import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
 import {
+  fromIoredis,
   RedisBarrier,
   RedisCacheStore,
   RedisCircuitBreaker,
@@ -69,7 +71,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
       lazyConnect: true,
     });
     await driver.connect();
-    redis = driver as unknown as RedisClient;
+    redis = fromIoredis(driver);
     await driver.flushdb();
   }, 180_000);
 
@@ -77,6 +79,52 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     if (redis) closeIdleConnections(redis);
     driver?.disconnect();
     await container?.stop();
+  });
+
+  test("closing a duplicate leaves the borrowed ioredis driver usable", async () => {
+    const duplicate = await redis.duplicate();
+    await duplicate.set("isolated", "ok");
+    duplicate.disconnect?.();
+    expect(await driver.get("isolated")).toBe("ok");
+  });
+
+  test("monitor reports Redis group backlog during processing", async () => {
+    const jobs = RedisStream.make({
+      redis,
+      stream: "observed",
+      group: "workers",
+      schema: {
+        safeParse(v) {
+          return typeof v === "string"
+            ? { success: true, data: v }
+            : { success: false, error: "invalid" };
+        },
+      },
+    });
+    await jobs.publish("first").orDie().run();
+    await jobs.publish("second").orDie().run();
+    const observed = Promise.withResolvers<void>();
+    const samples: unknown[] = [];
+    const app = jobs
+      .worker()
+      .monitor({
+        intervalMs: 20,
+        onSample: (s) => {
+          if (s.inFlight) {
+            samples.push(s);
+            observed.resolve();
+          }
+        },
+      })
+      .handle((job) =>
+        fromPromise(async () => {
+          await observed.promise;
+          return job.toUpperCase();
+        }, String).flatMap(() => fail("pause")),
+      );
+    const result = await app.either().run({ signal: AbortSignal.timeout(3000) });
+    expect(result).toMatchObject({ _tag: "Left", left: "pause" });
+    expect(samples[0]).toMatchObject({ backlog: 2, inFlight: 1 });
   });
 
   test("ref mutations are atomic across concurrent callers", async () => {
@@ -241,7 +289,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     expect(
       await run(
         messages
-          .subscribeFrom({ offset: { type: "earliest" } })
+          .replayFrom({ group: ConsumerGroup("stream-group"), offset: { type: "earliest" } })
           .take(2)
           .toArray()
           .orDie(),

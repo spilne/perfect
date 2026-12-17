@@ -394,6 +394,13 @@ source and the recovery stream.
 | `.runSink(sink)` | run a reusable terminal postprocessor |
 | `.toAsyncIterable()` | consume with `for await` from Promise-based code |
 
+### Process a native batch
+
+`stream.forEachChunk(chunk => persistBatch(chunk.toArray()))` waits for the
+returned effect before pulling the next nonempty chunk. This preserves the
+source's batch boundaries and avoids buffering a second read during a write.
+Use `.rechunk(size)` first only when the sink needs a particular batch size.
+
 ### Consume with `for await`
 
 `toAsyncIterable()` hands a stream to Promise-based code, such as an SDK

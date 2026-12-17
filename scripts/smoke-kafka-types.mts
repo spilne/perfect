@@ -1,0 +1,65 @@
+// Check the emitted declarations because TypeScript erases private field types.
+import {
+  kafkaConfig,
+  type KafkaClient,
+  type KafkaError,
+} from "../packages/kafka/dist/types/index.js";
+import {
+  Retry,
+  type Eff,
+  type Exit,
+  type Needs,
+  type Throws,
+} from "../packages/core/dist/types/index.js";
+import {
+  AdaptiveConcurrency,
+  type DrainTimeout,
+  type HandlerTimeout,
+} from "../packages/core/dist/types/connect/index.js";
+
+declare const client: KafkaClient;
+const partial = kafkaConfig<string>().topic("orders").client(client);
+// @ts-expect-error a missing consumer group must prevent execution
+partial.worker();
+partial.group("workers").worker();
+
+const orders = kafkaConfig({
+  client,
+  topic: "orders",
+  group: "workers",
+  schema: { safeParse: (value) => ({ success: true, data: String(value) }) },
+}).build();
+orders.publish("order");
+// @ts-expect-error schema output constrains the publisher
+orders.publish(123);
+// @ts-expect-error a replay must name its consumer group
+orders.replayFrom({ offset: { type: "earliest" } });
+
+declare const save: (order: string) => Eff<number, Throws<"offline">>;
+const limit = new AdaptiveConcurrency({ min: 1, max: 4, targetMs: 100 });
+const bounded = limit.wrap(save);
+const saved: Eff<number, Throws<"offline">> = bounded("order");
+// @ts-expect-error wrapping a handler preserves its argument type
+bounded(1);
+// @ts-expect-error the typed write failure must still be handled
+saved.run();
+orders.worker({ commitIntervalMs: 1000 }).handle(bounded);
+
+const plan = orders.worker().parallel(8).retry(Retry.exponential("100ms").limit(3)).timeout("3s");
+const app = plan.drainWithin("15s").handle(save);
+app.start().stop();
+app.runExit();
+// @ts-expect-error typed delivery, timeout and transport failures must be handled
+app.run();
+declare const needsDb: (order: string) => Eff<void, Needs<{ write(): void }, "Db">>;
+// @ts-expect-error the worker application still needs Db
+plan.drainWithin("5s").handle(needsDb).start();
+
+const _result: Promise<Exit<"offline" | KafkaError | DrainTimeout | HandlerTimeout, void>> =
+  app.start().exit;
+// @ts-expect-error a failed save is still a possible exit
+const _missingSaveFailure: Promise<Exit<KafkaError | DrainTimeout | HandlerTimeout, void>> =
+  app.runExit();
+
+// @ts-expect-error unknown error tags cannot silently miss their handler
+app.catchTag("HandlerTimout", () => save("order"));

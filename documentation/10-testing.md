@@ -346,6 +346,33 @@ supply candidates in preferred order, for example
 `Gen.withShrink(Gen.constant(10), n => n > 0 ? [0, n - 1] : [])`.
 Keep candidates inside the domain of the property.
 
+### Check a recovery invariant
+
+Use fresh state for every generated example and every shrink. A failed
+acknowledgement can repeat the write, but it must never skip a message.
+
+```ts
+import { Gen, forAll, sync } from "@spilne/perfect-core";
+import { TestQueue } from "@spilne/perfect-core/connect";
+
+const recovery = forAll(Gen.int(0, 8), 40, index => {
+  const input = Array.from({ length: 8 }, (_, i) => i);
+  const queue = new TestQueue(input).failOnce("ack", index);
+  const writes: number[] = [];
+  const work = queue.worker().handle(n => sync(() => { writes.push(n); }));
+  return work.exit().flatMap(first => work.exit().map(second =>
+    first._tag === "Failure" && second._tag === "Success" &&
+    queue.pending.length === 0 && writes.filter(n => n === index).length === 2,
+  ));
+}, { seed: 19372, maxShrinks: 50 });
+
+await recovery.orDie().run();
+```
+
+The repository uses the same generators for effect laws, stream chunking,
+permit release, and compacted Kafka offsets. Keep a focused regression case
+when a property exposes a bug.
+
 ## Pitfalls
 
 - **`runSync` doesn't work with TestClock + sleep.** Sleeps suspend; use

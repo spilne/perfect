@@ -8,9 +8,32 @@ export interface KafkaPartitionHealth {
   /** Offset distance as a decimal string, including any compacted gaps. */
   readonly lag: string | null;
   readonly stalled: boolean;
+  readonly stallReason: "awaiting-ack" | "commit-lag" | null;
+  readonly delivered: KafkaOffset | null;
+  readonly acknowledged: KafkaOffset | null;
+}
+
+export interface KafkaDiagnostic {
+  readonly at: number;
+  readonly kind:
+    | "assigned"
+    | "revoked"
+    | "lost"
+    | "rebalance"
+    | "heartbeat-error"
+    | "heartbeat-stalled"
+    | "commit-failed"
+    | "closing";
+  readonly generation?: number;
+  readonly memberId?: string;
+  readonly stalledMs?: number;
+  readonly partitions?: readonly PartitionId[];
+  readonly heartbeatGapMs: number | null;
+  readonly code?: string | number;
 }
 
 export interface KafkaHealth {
+  readonly recentEvents: readonly KafkaDiagnostic[];
   readonly closed: boolean;
   readonly topic: TopicName;
   readonly group: GroupId;
@@ -40,6 +63,7 @@ interface Progress {
 
 export class SubscriptionMonitor {
   private readonly progress = new Map<PartitionId, Progress>();
+  private readonly events: KafkaDiagnostic[] = [];
   private commits = 0;
   private failures = 0;
   private duration: number | null = null;
@@ -60,13 +84,30 @@ export class SubscriptionMonitor {
     },
   ) {}
 
+  record(event: Omit<KafkaDiagnostic, "at" | "heartbeatGapMs">): void {
+    const at = Date.now();
+    if (this.events.length === 32) this.events.shift();
+    this.events.push({
+      ...event,
+      at,
+      heartbeatGapMs: this.lastHeartbeatAt === null ? null : at - this.lastHeartbeatAt,
+    });
+  }
+
   start(): void {
     if (this.closed) return;
-    this.unsubscribe = this.config.consumer.onSignal?.((event: KafkaConsumerSignal) => {
-      if (event === "rebalance") this.rebalances++;
-      else {
+    this.unsubscribe = this.config.consumer.onSignal?.((event: KafkaConsumerSignal, details) => {
+      if (event === "rebalance") {
+        this.rebalances++;
+        this.record({ ...details, kind: "rebalance" });
+      } else {
         this.heartbeat = event;
         if (event === "ok") this.lastHeartbeatAt = Date.now();
+        else
+          this.record({
+            ...details,
+            kind: event === "error" ? "heartbeat-error" : "heartbeat-stalled",
+          });
       }
     });
     this.timer = setInterval(() => void this.sample(), this.config.intervalMs ?? 10000);
@@ -146,7 +187,21 @@ export class SubscriptionMonitor {
           state.pendingSince !== undefined && now - state.pendingSince >= stallAfterMs;
         const lagging =
           lag !== null && state.lagSince !== undefined && now - state.lagSince >= stallAfterMs;
-        return { partition, committed, end, lag, stalled: blocked || lagging };
+        const stallReason: KafkaPartitionHealth["stallReason"] = blocked
+          ? "awaiting-ack"
+          : lagging
+            ? "commit-lag"
+            : null;
+        return {
+          partition,
+          committed,
+          end,
+          lag,
+          stalled: stallReason !== null,
+          stallReason,
+          delivered: state.delivered ?? null,
+          acknowledged: state.acknowledged ?? null,
+        };
       });
       await this.report(partitions, sampleError);
     } finally {
@@ -164,6 +219,7 @@ export class SubscriptionMonitor {
         topic: this.config.topic,
         group: this.config.group,
         partitions,
+        recentEvents: this.events.slice(),
         rebalances: this.rebalances,
         commits: this.commits,
         commitFailures: this.failures,

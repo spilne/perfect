@@ -47,7 +47,7 @@ const orders = kafkaConfig<Order>()
 try {
   await orders.publish({ id: "o-1", amount: 42 }, { key: "o-1" }).orDie().run();
   const [first] = await orders
-    .subscribeFrom({ group: GroupId("preview"), offset: { type: "earliest" } })
+    .replayFrom({ group: GroupId("preview"), offset: { type: "earliest" } })
     .take(1)
     .toArray()
     .orDie()
@@ -58,7 +58,37 @@ try {
 }
 ```
 
+For a validated topic, supply a schema with `safeParse`. A Zod object schema
+works directly. TypeScript infers the handler input and checks published values.
+
+```ts
+const orders = kafkaConfig({
+  client: createKafkajsClient("localhost:9092"),
+  topic: "orders",
+  group: "billing",
+  schema: OrderSchema,
+});
+
+const app = orders.worker({ concurrency: 8 }).handle((order) => saveOrder(order));
+
+await app.orDie().run();
+```
+
+The fluent builder also checks that client, topic and group are present
+before `.worker()`, `.build()` or `.toConfig()`. Builder steps return new
+configurations. Keep the returned value when deriving a different group.
+Use `.replayFrom({ group, offset })` with a dedicated group for intentional
+replays. Running it again repeats the seek. For normal starts,
+`onMissingOffset` applies only to partitions without a saved checkpoint.
+
 ## Run a worker
+
+For a rolling restart, use
+`orders.worker().parallel(8).timeout("3s").drainWithin("15s").handle(saveOrder)`.
+Start with `const handle = app.start()` and call `await handle.stop()` during
+shutdown. Inspect `handle.exit` for final commit failures. Add
+`.retry(Retry.exponential("100ms").limit(2))` before the drain for idempotent
+writes. Import `Retry` from `@spilne/perfect-core`.
 
 Finish a topic configuration with `.worker()` to build a consumer application.
 If you already have a topic, start with `orders.worker(...)`. Both paths use
@@ -113,6 +143,60 @@ option maps to that same setting. Neither option sets a handler deadline.
 Platformatic's `consumer` protocol bypasses these classic group overrides.
 Check handler latency, heartbeat gaps and group membership changes together
 before changing timeouts.
+
+### Finish active work on shutdown
+
+Use a separate shutdown signal for a rolling deployment. Register the
+signal handler once at the application boundary.
+
+```ts
+import { withWorkerPolicy } from "@spilne/perfect-core/connect";
+
+const stop = new AbortController();
+process.once("SIGTERM", () => stop.abort());
+
+const handleOrder = withWorkerPolicy(saveOrder, {
+  timeoutMs: 3_000,
+  retry: { times: 2, delay: 100, backoff: "exponential" },
+  deadLetter: ({ value, error }) => failedOrders.publish({ order: value, reason: String(error) }),
+});
+
+const app = orders.worker({ concurrency: 4 }).drainOn(stop.signal, 15_000).handle(handleOrder);
+
+const exit = await app.runExit();
+if (exit._tag === "Failure") throw new Error("Order worker failed", { cause: exit.cause });
+```
+
+Each attempt gets its own deadline. Typed handler failures, including
+`HandlerTimeout`, can retry. Use `retry.when` to narrow which errors qualify.
+After retries, the delivery is acknowledged only if the dead-letter write
+succeeds. Defects, interruptions, decoding, and acknowledgement failures
+bypass that policy. Keep writes idempotent. A timed-out remote operation
+may already have taken effect.
+
+Call `drainOn` after monitoring or recovery configuration. It stops admitting
+handlers, waits for active work and acknowledgements, then closes the source.
+Kafka flushes eligible offsets on close. Any prefetched work left unacknowledged
+can replay. The deadline interrupts active work with `DrainTimeout`. Allow
+additional shutdown time for uninterruptible cleanup and driver disconnects.
+Passing the same signal to `runExit` would interrupt the entire worker immediately.
+
+### Diagnose Kafka stalls
+
+Inspect `sample.recentEvents` for the last 32 ownership changes, rebalance
+signals, heartbeat faults and failed commits in this subscription. Each entry
+includes a wall-clock time and the gap since the last observed heartbeat.
+Generation, partitions and broker error codes appear when available.
+Log the instance name alongside each sample to correlate deployments.
+
+- `awaiting-ack` means a delivered offset is still outstanding. Compare
+  `delivered` and `acknowledged` with handler latency and retries.
+- `commit-lag` means the group checkpoint has stopped advancing while lag
+  remains positive. Check commit failures, group churn and the commit interval.
+  Kafka commits the next offset, so acknowledging offset 41 can commit 42.
+- A `closing` event is local shutdown. A `lost` event means ownership was
+  lost and old offsets must not be committed. A rebalance signal alone
+  cannot identify the initiating member or the broker's reason.
 
 ## Choosing a consumer
 

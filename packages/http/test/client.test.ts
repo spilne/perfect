@@ -413,3 +413,15 @@ describe("postMultipart", () => {
     expect(fd!.get("file")).toBeInstanceOf(Blob);
   });
 });
+
+test("client and request durations reach the transport in milliseconds", async () => {
+  const transport = new RecordingTransport(() => json({ id: 1, name: "a" }));
+  const client = new DefaultHttpClient({
+    baseUrl: "https://api.example.com",
+    timeoutMs: "2s",
+    transport,
+  });
+  await client.get("/user", UserParser).orDie().app().run();
+  await client.get("/user", UserParser, { timeoutMs: "250ms" }).orDie().run();
+  expect(transport.calls.map((call) => call.timeoutMs)).toEqual([2000, 250]);
+});

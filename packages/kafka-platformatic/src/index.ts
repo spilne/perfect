@@ -230,8 +230,22 @@ export function createPlatformaticClient(
         },
         onSignal(listener) {
           const ok = () => listener("ok");
-          const error = () => listener("error");
-          const stalled = () => listener("stalled");
+          const codeOf = (cause?: Error) => {
+            const code = cause && "code" in cause ? cause.code : undefined;
+            return typeof code === "string" || typeof code === "number" ? code : undefined;
+          };
+          const error = (event: {
+            error: Error;
+            memberId?: string | null;
+            generationId?: number;
+          }) =>
+            listener("error", {
+              code: codeOf(event.error),
+              generation: event.generationId,
+              memberId: event.memberId ?? undefined,
+            });
+          const stalled = (event: { lastError?: Error; stalledFor: number }) =>
+            listener("stalled", { code: codeOf(event.lastError), stalledMs: event.stalledFor });
           const rebalance = () => listener("rebalance");
           consumer.on("consumer:heartbeat:end", ok);
           consumer.on("consumer:heartbeat:error", error);

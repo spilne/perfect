@@ -1,4 +1,5 @@
 import {
+  TaggedError,
   type Eff,
   type ExitT,
   type Fiber,
@@ -57,9 +58,32 @@ import type {
   TopologyHandle,
   TopologyMetrics,
   TopologyNode,
+  SinkNode,
 } from "./types.js";
 
+export class TopologyLifecycleError extends TaggedError("TopologyLifecycleError")<{
+  operation: "start" | "shutdown";
+  cause: unknown;
+}>() {}
+
 export class TopologyRunner {
+  static scoped(
+    topology: BuiltTopology,
+    config: TopologyConfig,
+  ): Eff<TopologyHandle, Throws<TopologyLifecycleError>> {
+    return fromPromise(
+      () => TopologyRunner.run(topology, config),
+      (cause) => new TopologyLifecycleError({ operation: "start", cause }),
+    )
+      .acquireRelease((handle) =>
+        fromPromise(
+          () => handle.shutdown(),
+          (cause) => new TopologyLifecycleError({ operation: "shutdown", cause }),
+        ),
+      )
+      .uninterruptible();
+  }
+
   static async run(topology: BuiltTopology, config: TopologyConfig): Promise<TopologyHandle> {
     return new TopologyRunnerInstance(topology, config).start();
   }
@@ -136,7 +160,7 @@ interface TopologyRecord {
   readonly partition: Partition;
   readonly completion: RecordCompletion;
   readonly skip: boolean;
-  /** Set by an eventTime() step; otherwise read from the value when needed. */
+  /** Explicit event time overrides the source timestamp. */
   readonly eventTime?: number;
   /**
    * A marker sent after the last record of a source that has ended: window
@@ -158,7 +182,10 @@ class WindowOperatorState {
   /** Newest event time seen in the partition; the watermark follows it. */
   newestEventTime = -Infinity;
 
-  constructor(readonly manager: WindowManager<unknown, unknown, unknown>) {}
+  constructor(
+    readonly manager: WindowManager<unknown, unknown, unknown>,
+    readonly lateness: number,
+  ) {}
 }
 
 class TopologyRunnerInstance {
@@ -247,14 +274,18 @@ class TopologyRunnerInstance {
         let pipeline = this.compile(sink.parent);
         const sinkTarget = sink.sink as Sinkable<unknown, unknown>;
         this.validateSink(sinkTarget);
+        const routes = sink.routes;
+        for (const route of routes ?? []) this.validateSink(route.sink);
         if (this.config.deadLetter) {
           this.validateSink(this.config.deadLetter as Sinkable<unknown, unknown>);
         }
         if (this.config.maxBufferSize) pipeline = pipeline.buffer(this.config.maxBufferSize);
 
         drains.push(
-          pipeline
-            .evalMap((record) => this.deliverRecord(record, sinkTarget))
+          (routes
+            ? pipeline.flatMap((record) => this.routeRecord(record, routes))
+            : pipeline.evalMap((record) => this.deliverRecord(record, sinkTarget))
+          )
             .drain()
             .flatMap(() => this.commitPendingBatches()),
         );
@@ -564,7 +595,7 @@ class TopologyRunnerInstance {
       this.putMutation(record, migrated, true);
     };
 
-    const step = (record: TopologyRecord): TopologyRecord => {
+    const step = (record: TopologyRecord): TopologyRecord[] => {
       const context = record.completion.context;
       const key = encodeURIComponent(keyFn(record.value));
       const stateKey = prefix + key;
@@ -611,10 +642,13 @@ class TopologyRunnerInstance {
         if (expiry) this.putMutation(record, touched + key, expiry.refresh(key));
         else if (context.values.has(touched + key)) this.deleteMutation(record, touched + key);
       }
-      return result.emit === undefined ? this.skipped(record) : this.withValue(record, result.emit);
+      if (result.emitMany) return this.branch(record, result.emitMany);
+      return [
+        result.emit === undefined ? this.skipped(record) : this.withValue(record, result.emit),
+      ];
     };
-    return this.compile(node.parent).map((record) =>
-      record.skip ? record : this.guard(record, () => step(record)),
+    return this.compile(node.parent).flatMap((record) =>
+      Stream.fromArray(record.skip ? [record] : this.guardMany(record, () => step(record))),
     );
   }
 
@@ -643,7 +677,7 @@ class TopologyRunnerInstance {
     const windowsOf = (context: PartitionContext): WindowOperatorState => {
       let state = context.operatorCaches.get(operatorId) as WindowOperatorState | undefined;
       if (state) return state;
-      state = new WindowOperatorState(new WindowManager(window.windowType, node.spec));
+      state = new WindowOperatorState(new WindowManager(window.windowType, node.spec), lateness);
       const legacy = context.values.get(operatorId);
       if (Array.isArray(legacy) && context.values.get(migratedMarker) !== true) {
         // Saved by this step in the old format; read back as written.
@@ -863,8 +897,14 @@ class TopologyRunnerInstance {
     const tracksSource = sourceId !== undefined && !duplicate;
     if (tracksSource) context.inflightSources.add(sourceId);
 
+    const raw = envelope.metadata.timestamp;
+    const timestamp = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
     context.inflight += 1;
     return {
+      eventTime:
+        typeof timestamp === "number" && Number.isSafeInteger(timestamp) && timestamp >= 0
+          ? timestamp
+          : undefined,
       value: envelope.value,
       partition,
       skip: duplicate,
@@ -912,6 +952,23 @@ class TopologyRunnerInstance {
         failedAt: Date.now(),
       },
     };
+  }
+
+  private routeRecord(
+    record: TopologyRecord,
+    routes: NonNullable<SinkNode<unknown>["routes"]>,
+  ): Stream<void, unknown> {
+    if (record.skip) return Stream.fromEffect(this.deliverRecord(record));
+    let targets: typeof routes;
+    try {
+      targets = routes.filter((route) => !route.when || route.when(record.value));
+    } catch (error) {
+      if (!this.config.deadLetter) throw error;
+      return Stream.fromEffect(this.deliverRecord(this.failed(record, error)));
+    }
+    if (!targets.length) return Stream.fromEffect(this.deliverRecord(this.skipped(record)));
+    record.completion.pending += targets.length - 1;
+    return Stream.fromArray(targets).evalMap((route) => this.deliverRecord(record, route.sink));
   }
 
   private deliverRecord(
@@ -1234,6 +1291,11 @@ class TopologyRunnerInstance {
   }
 
   private getMetrics(): TopologyMetrics {
+    let oldest = Infinity;
+    for (const cache of this.operatorCaches()) {
+      if (cache instanceof WindowOperatorState && Number.isFinite(cache.newestEventTime))
+        oldest = Math.min(oldest, cache.newestEventTime - cache.lateness);
+    }
     const elapsed = (Date.now() - this.metricsStartTime) / 1000;
     return {
       itemsProcessed: this.itemsProcessed,
@@ -1251,6 +1313,8 @@ class TopologyRunnerInstance {
         return stats.leftItems + stats.rightItems;
       }),
       lateRecords: this.lateRecords,
+      watermarkMs: Number.isFinite(oldest) ? oldest : null,
+      watermarkLagMs: Number.isFinite(oldest) ? Math.max(0, Date.now() - oldest) : null,
       deadLetters: this.deadLetters,
     };
   }
@@ -1406,7 +1470,7 @@ class TopologyRunnerInstance {
     throw new Error("stateful operator requires keyBy");
   }
 
-  /** The record's event time: from an eventTime() step, else from its value. */
+  /** The record's event time: explicit step, source timestamp, then payload fallback. */
   private timeOf(record: TopologyRecord): number {
     return record.eventTime ?? this.extractTimestamp(record.value);
   }

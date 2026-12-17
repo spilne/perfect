@@ -10,6 +10,22 @@ service, use exponential backoff with jitter to spread out retries.
 Before retrying a write, decide how the server will recognize a duplicate.
 A lost response can hide a successful commit.
 
+## Share a retry budget
+
+```ts
+import { Retry } from "@spilne/perfect-core";
+
+const retryReads = Retry.exponential("100ms").limit(3).withMaxDelay("1s");
+```
+
+Pass `retryReads` to `.retry(retryReads)` on an effect or worker. The first
+attempt runs immediately. The next three wait 100, 200 and 400 milliseconds.
+`Retry` is the short name for `RetryPolicy`. Both accept milliseconds, a
+`Duration` value or a string with units such as `"250ms"`, `"1.5s"` or `"2m"`.
+Use the same notation for sleep, effect and stream timers, HTTP client
+timeouts and topology windows. Driver settings with explicit units such as
+PGMQ's `visibilityTimeoutSeconds` still take numbers.
+
 ## Inline config
 
 :::: syntax-tabs

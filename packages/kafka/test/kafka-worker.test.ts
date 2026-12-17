@@ -1,20 +1,21 @@
 import { expect, test } from "bun:test";
-import { fail, run, runExit, sync } from "@spilne/perfect-core";
+import { Retry, fail, run, runExit, sync } from "@spilne/perfect-core";
 import {
   kafkaConfig,
   KafkaError,
   KafkaOffset,
   PartitionId,
   TopicName,
-  type KafkaHealth,
+  type KafkaWorkerHealth,
   type KafkaClient,
   type KafkaConsumer,
 } from "../src";
 
 const topic = TopicName("orders");
 const transient = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
-function setup(failures: number) {
+function setup(failures: number, failCommit = false, live = false) {
   const events: string[] = [];
+  const disconnected = Promise.withResolvers<void>();
   const kafka: KafkaClient = {
     admin() {
       throw new Error("monitoring disabled");
@@ -30,12 +31,14 @@ function setup(failures: number) {
         },
         async disconnect() {
           events.push("close");
+          disconnected.resolve();
         },
         async subscribe(params) {
           expect(params.fromBeginning).toBe(true);
         },
         async commitOffsets(rows) {
           events.push("commit " + rows[0]!.offset);
+          if (failCommit) throw transient;
         },
         async *stream() {
           yield {
@@ -43,6 +46,7 @@ function setup(failures: number) {
             partition: PartitionId(0),
             message: { key: null, value: '{"id":42}', offset: KafkaOffset("5"), timestamp: "0" },
           };
+          if (live) await disconnected.promise;
         },
       };
     },
@@ -104,7 +108,7 @@ test("a Kafka failure returned by the handler is not a subscription restart", as
 
 test("a short-lived worker reports the shutdown commit before its first sampling interval", async () => {
   const { worker, events } = setup(0);
-  const samples: KafkaHealth[] = [];
+  const samples: KafkaWorkerHealth[] = [];
   const job = worker
     .monitor({
       intervalMs: 60000,
@@ -116,6 +120,71 @@ test("a short-lived worker reports the shutdown commit before its first sampling
   await run(job.orDie());
   expect(events).toEqual(["open", "commit 6", "close"]);
   expect(samples).toHaveLength(1);
-  expect(samples[0]).toMatchObject({ closed: true, commits: 1, commitFailures: 0, partitions: [] });
+  expect(samples[0]).toMatchObject({
+    closed: true,
+    handled: 1,
+    handlerFailures: 0,
+    inFlight: 0,
+    ackFailures: 0,
+    commits: 1,
+    commitFailures: 0,
+    partitions: [],
+  });
   expect(typeof samples[0]?.lastCommitMs).toBe("number");
+});
+
+test("draining waits for the in-flight write before the last offset flush", async () => {
+  const { events, worker } = setup(0);
+  const stop = new AbortController();
+  const result = await runExit(
+    worker.drainOn(stop.signal, 1000).handle(() =>
+      sync(() => {
+        stop.abort();
+        events.push("written");
+      }),
+    ),
+  );
+  expect(result._tag).toBe("Success");
+  expect(events).toEqual(["open", "written", "commit 6", "close"]);
+});
+
+test("drain reports a failed final offset flush", async () => {
+  const { worker, events } = setup(0, true, true);
+  const samples: KafkaWorkerHealth[] = [];
+  worker.monitor({
+    onSample: (sample) => {
+      samples.push(sample);
+    },
+  });
+  const stop = new AbortController();
+  const handle = worker
+    .parallel(2)
+    .drainWithin("1s")
+    .handle(() => sync(() => stop.abort()))
+    .start({ signal: stop.signal });
+  const result = await handle.exit;
+  expect(handle.state).toBe("failed");
+  expect(events).toEqual(["open", "commit 6", "close"]);
+  expect(samples.at(-1)?.recentEvents.at(-1)).toMatchObject({
+    kind: "commit-failed",
+    partitions: [0],
+    code: "ECONNRESET",
+  });
+  expect(result._tag).toBe("Failure");
+});
+
+test("retrying one delivery keeps the consumer and commits once after success", async () => {
+  const { worker, events } = setup(0);
+  let attempts = 0;
+  const app = worker
+    .parallel(3)
+    .retry(Retry.recurs(1))
+    .timeout("2s")
+    .drainWithin("1s")
+    .handle(({ id }) => {
+      events.push("save " + id);
+      return attempts++ === 0 ? fail("busy") : sync(() => {});
+    });
+  await app.orDie().run();
+  expect(events).toEqual(["open", "save 42", "save 42", "commit 6", "close"]);
 });

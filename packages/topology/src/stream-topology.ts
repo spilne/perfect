@@ -1,3 +1,4 @@
+import { resolveMs, type DurationInput } from "@spilne/perfect-core";
 // ---------------------------------------------------------------------------
 // StreamTopology — stateful stream processing with windows, joins, and checkpointing
 //
@@ -67,6 +68,11 @@ function erase<T, R>(fn: (value: T) => R): (value: unknown) => R {
   return fn as (value: unknown) => R;
 }
 
+export interface SinkRoute<T> {
+  readonly when?: (value: T) => boolean;
+  readonly sink: Sinkable<T, unknown>;
+}
+
 export class StreamTopology<T> {
   constructor(readonly node: TopologyNode<T>) {}
 
@@ -100,7 +106,7 @@ export class StreamTopology<T> {
    * the epoch. Windows and joins after this step use it. The time stays with
    * the record, so a later `map` that drops the field doesn't lose it.
    *
-   * Without this step, the time is read from the value's `ts`, `timestamp`
+   * Without this step, a valid source timestamp takes precedence over the value's `ts`, `timestamp`
    * or `eventTime` number, or its `createdAt` date string, falling back to
    * the current time.
    */
@@ -114,8 +120,20 @@ export class StreamTopology<T> {
   }
 
   /** Sink to any Sinkable. Returns a BuiltTopology ready to run. */
-  to<S>(sink: Sinkable<T, S>): BuiltTopology {
+  to<S>(sink: Sinkable<T, S>, ...others: Sinkable<T, unknown>[]): BuiltTopology {
+    if (others.length) return this.branch({ sink }, ...others.map((target) => ({ sink: target })));
     const sinkNode = { type: "sink" as const, parent: this.node, sink };
+    return new BuiltTopology({ nodes: [this.node, sinkNode], sinks: [sinkNode] });
+  }
+
+  /** Send to every matching sink using a single source subscription. */
+  branch(...routes: [SinkRoute<T>, ...SinkRoute<T>[]]): BuiltTopology {
+    const sinkNode = {
+      type: "sink" as const,
+      parent: this.node,
+      sink: routes[0].sink,
+      routes: routes.map(({ when, sink }) => ({ when: when && erase(when), sink })),
+    };
     return new BuiltTopology({ nodes: [this.node, sinkNode], sinks: [sinkNode] });
   }
 
@@ -162,7 +180,7 @@ export class KeyedTopology<K extends string, T> {
    * the epoch. Windows and joins after this step use it. The time stays with
    * the record, so a later `map` that drops the field doesn't lose it.
    *
-   * Without this step, the time is read from the value's `ts`, `timestamp`
+   * Without this step, a valid source timestamp takes precedence over the value's `ts`, `timestamp`
    * or `eventTime` number, or its `createdAt` date string, falling back to
    * the current time.
    */
@@ -193,35 +211,39 @@ export class KeyedTopology<K extends string, T> {
   }
 
   /** Tumbling window — fixed-size, non-overlapping. */
-  tumbling(windowMs: number, options: WindowOptions = {}): WindowedTopology<K, T> {
+  tumbling(windowMs: DurationInput, options: WindowOptions = {}): WindowedTopology<K, T> {
     return new WindowedTopology({
       type: "window",
       parent: this.node,
-      windowType: { type: "tumbling", windowMs },
-      allowedLatenessMs: options.allowedLatenessMs,
+      windowType: { type: "tumbling", windowMs: resolveMs(windowMs) },
+      allowedLatenessMs:
+        options.allowedLatenessMs === undefined ? undefined : resolveMs(options.allowedLatenessMs),
       name: options.name,
     });
   }
 
   /** Sliding window — fixed-size, overlapping. */
-  sliding(params: { windowMs: number; slideMs: number } & WindowOptions): WindowedTopology<K, T> {
+  sliding(
+    params: { windowMs: DurationInput; slideMs: DurationInput } & WindowOptions,
+  ): WindowedTopology<K, T> {
     const { windowMs, slideMs, allowedLatenessMs, name } = params;
     return new WindowedTopology({
       type: "window",
       parent: this.node,
-      windowType: { type: "sliding", windowMs, slideMs },
-      allowedLatenessMs,
+      windowType: { type: "sliding", windowMs: resolveMs(windowMs), slideMs: resolveMs(slideMs) },
+      allowedLatenessMs: allowedLatenessMs === undefined ? undefined : resolveMs(allowedLatenessMs),
       name,
     });
   }
 
   /** Session window — a key's session ends after `gapMs` without records. */
-  session(gapMs: number, options: WindowOptions = {}): WindowedTopology<K, T> {
+  session(gapMs: DurationInput, options: WindowOptions = {}): WindowedTopology<K, T> {
     return new WindowedTopology({
       type: "window",
       parent: this.node,
-      windowType: { type: "session", gapMs },
-      allowedLatenessMs: options.allowedLatenessMs,
+      windowType: { type: "session", gapMs: resolveMs(gapMs) },
+      allowedLatenessMs:
+        options.allowedLatenessMs === undefined ? undefined : resolveMs(options.allowedLatenessMs),
       name: options.name,
     });
   }
@@ -247,9 +269,12 @@ export class KeyedTopology<K extends string, T> {
   }
 
   /** Sink to any Sinkable. */
-  to<S>(sink: Sinkable<T, S>): BuiltTopology {
-    const sinkNode = { type: "sink" as const, parent: this.node, sink };
-    return new BuiltTopology({ nodes: [this.node, sinkNode], sinks: [sinkNode] });
+  to<S>(sink: Sinkable<T, S>, ...others: Sinkable<T, unknown>[]): BuiltTopology {
+    return new StreamTopology<T>(this.node).to(sink, ...others);
+  }
+
+  branch(...routes: [SinkRoute<T>, ...SinkRoute<T>[]]): BuiltTopology {
+    return new StreamTopology<T>(this.node).branch(...routes);
   }
 
   /** Build without a sink. */

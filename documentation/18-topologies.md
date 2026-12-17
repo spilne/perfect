@@ -77,6 +77,26 @@ failure before the process exits.
 The example assumes Kafka is running on `localhost:9092` and the two topics
 exist (or broker-side topic auto-creation is enabled).
 
+## Scoped execution
+
+Use `.use()` to own the runner for the lifetime of an effect. This alternative
+to manual shutdown also releases the handle on failure or interruption.
+
+```ts
+import { fromPromise } from "@spilne/perfect-core";
+
+const app = TopologyRunner.scoped(topology, { group: ConsumerGroup("analytics") })
+  .use(handle => fromPromise(() => handle.awaitExit(), cause => cause))
+  .app();
+
+const exits = await app.orDie().run({ signal: stop.signal });
+```
+
+Use `app.start()` when a supervisor needs a handle. Calling `handle.stop()`
+interrupts the scoped effect and waits for runner cleanup.
+Inspect the returned branch exits for processing failures. Startup and shutdown
+failures use `TopologyLifecycleError` with the corresponding `operation`.
+
 ## Operators
 
 | Stage | Operators |
@@ -87,7 +107,7 @@ exist (or broker-side topic auto-creation is enabled).
 | Windows | `tumbling`, `sliding`, `session` |
 | Aggregation | `aggregate`, `count`, `sum` |
 | Correlation | time-windowed keyed `join` |
-| Terminal | `to(sink)` / `build()` |
+| Terminal | `to(...sinks)` / `branch(...routes)` / `build()` |
 
 `keyBy` is a logical key. Keyed state is kept **per source partition**: with
 `TopologyRunner`, a key that appears in two partitions of the source has two
@@ -95,6 +115,25 @@ separate counts or windows. Make sure the source is partitioned by the same
 key (for Kafka, produce with that key), or use `DistributedRunner` with
 `shuffle()` so a `ShuffleTransport` routes equal keys to the same partition
 before stateful operators. (`TopologyRunner` ignores `shuffle()`.)
+
+## Send one input to several destinations
+
+```ts
+const plan = StreamTopology.source(orders).branch(
+  { sink: audit },
+  { when: order => order.total >= 1_000, sink: review },
+);
+```
+
+All matching routes run in declaration order with a single subscription.
+Use `.to(audit, analytics)` to send every record to both. A record with
+no matches is acknowledged as filtered. To produce several values in
+a keyed `process` step, return `{ state: next, emitMany: items }`. An empty
+array produces no output.
+
+The runner acknowledges the input after all its outputs succeed. If a later
+sink fails, earlier writes can replay. Use idempotent sinks or transactional
+delivery with all sinks in the same transaction domain.
 
 ## Event time and when windows close
 
@@ -114,9 +153,17 @@ function that returns something other than a finite number fails the
 topology. With `DistributedRunner`, call `eventTime` after `shuffle()`: only
 the value travels through the repartition channel.
 
-Without `eventTime`, the time is read from the value: the first of `ts`,
+Without `eventTime`, a nonnegative integer timestamp in envelope metadata
+wins, including Kafka decimal millisecond strings. To preserve a payload
+timestamp when migrating, set `.eventTime(row => row.ts)` explicitly.
+Otherwise the runner falls back to the first payload field among `ts`,
 `timestamp` or `eventTime` that is a number, or `createdAt` as an ISO date
 string, and otherwise the current time.
+
+`metrics().watermarkMs` is the oldest known window watermark across
+active partitions and stages. `watermarkLagMs` measures its distance behind
+wall time. Both are null until a window sees an event. An idle partition
+can hold this metric back even when broker lag is zero.
 
 ### When windows close
 
@@ -191,9 +238,9 @@ tests. Omit `ttlMs` for unlimited retention.
 Give every stateful step (`process`, `dedupe`, a window, `join`) a name:
 
 ```ts
-.process(spec, { name: "running-average" })
-.tumbling(60_000, { name: "clicks-per-minute" })
-.join(other, { windowMs: 5_000, name: "orders-with-customers" })
+keyed.process(spec, { name: "running-average" })
+keyed.tumbling(60_000, { name: "clicks-per-minute" })
+keyed.join(other, { windowMs: 5_000, name: "orders-with-customers" })
 ```
 
 Its saved state is kept under that name. Without one, the state is kept

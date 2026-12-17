@@ -36,6 +36,10 @@ export class InProcessSemaphore implements Semaphore {
   private waiters = new WaiterList<PermitWaiter>();
 
   constructor(permits: number) {
+    if (!Number.isSafeInteger(permits) || permits < 0)
+      throw new RangeError(
+        `Semaphore permits must be a non-negative safe integer, received ${permits}`,
+      );
     this.permits = permits;
   }
 
@@ -86,7 +90,9 @@ export class InProcessSemaphore implements Semaphore {
   }
 
   withPermits<A, S>(n: number, eff: Eff<A, S>): Eff<A, S> {
-    if (n <= 0) return eff;
+    if (!Number.isSafeInteger(n) || n < 0)
+      throw new RangeError(`Semaphore weight must be a non-negative safe integer, received ${n}`);
+    if (n === 0) return eff;
     return this.acquireMany(n).flatMap(() =>
       ensuring(
         eff,

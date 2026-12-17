@@ -1,3 +1,4 @@
+import { resolveMs, type DurationInput } from "./duration.js";
 // Unified retry policy. Fluent builder over Schedule + additional metadata
 // (predicates, hooks, time budget) that Schedule alone can't express.
 //
@@ -41,36 +42,42 @@ export class RetryPolicy {
   }
 
   /** Retry forever with a fixed delay between attempts. */
-  static spaced(ms: number): RetryPolicy {
+  static spaced(input: DurationInput): RetryPolicy {
+    const ms = resolveMs(input);
     return new RetryPolicy({ schedule: Schedule.spaced(ms) });
   }
 
   /** Alias for spaced. */
-  static constant(ms: number): RetryPolicy {
+  static constant(input: DurationInput): RetryPolicy {
+    const ms = resolveMs(input);
     return RetryPolicy.spaced(ms);
   }
 
   /** Exponential backoff: initial * factor^attempt. */
-  static exponential(options: { readonly initial: number; readonly factor?: number }): RetryPolicy;
-  static exponential(initial: number, factor?: number): RetryPolicy;
+  static exponential(options: {
+    readonly initial: DurationInput;
+    readonly factor?: number;
+  }): RetryPolicy;
+  static exponential(initial: DurationInput, factor?: number): RetryPolicy;
   static exponential(
-    optionsOrInitial: number | { readonly initial: number; readonly factor?: number },
+    optionsOrInitial: DurationInput | { readonly initial: DurationInput; readonly factor?: number },
     factor = 2,
   ): RetryPolicy {
-    const initial =
-      typeof optionsOrInitial === "number" ? optionsOrInitial : optionsOrInitial.initial;
-    const resolvedFactor =
-      typeof optionsOrInitial === "number" ? factor : (optionsOrInitial.factor ?? 2);
+    const config = typeof optionsOrInitial === "object" && "initial" in optionsOrInitial;
+    const initial = resolveMs(config ? optionsOrInitial.initial : optionsOrInitial);
+    const resolvedFactor = config ? (optionsOrInitial.factor ?? 2) : factor;
     return new RetryPolicy({ schedule: Schedule.exponential(initial, resolvedFactor) });
   }
 
   /** Fibonacci backoff: base * fib(attempt). Smoother than exponential. */
-  static fibonacci(base: number): RetryPolicy {
+  static fibonacci(input: DurationInput): RetryPolicy {
+    const base = resolveMs(input);
     return new RetryPolicy({ schedule: Schedule.fibonacci(base) });
   }
 
   /** Linear backoff: base * (attempt + 1). */
-  static linear(base: number): RetryPolicy {
+  static linear(input: DurationInput): RetryPolicy {
+    const base = resolveMs(input);
     return new RetryPolicy({ schedule: Schedule.linear(base) });
   }
 
@@ -114,7 +121,7 @@ export class RetryPolicy {
     if (jitter) policy = policy.withJitter(0.5, 1.5).withMaxDelay(maxDelay);
     policy = policy.withMaxRetries(times);
     if (when !== undefined) policy = policy.whenError(when);
-    if (timeBudgetMs !== undefined && Number.isFinite(timeBudgetMs)) {
+    if (timeBudgetMs !== undefined && Number.isFinite(resolveMs(timeBudgetMs))) {
       policy = policy.withWallClockBudget(timeBudgetMs);
     }
     return policy;
@@ -122,13 +129,21 @@ export class RetryPolicy {
 
   // ── Fluent modifiers ──────────────────────────────────────────────
 
-  /** Cap the number of retries at n. Intersects with the current schedule. */
+  /** Maximum retries after the initial attempt. */
+  limit(n: number): RetryPolicy {
+    if (!Number.isSafeInteger(n) || n < 0)
+      throw new RangeError("Retry limit must be a non-negative integer");
+    return this.withMaxRetries(n);
+  }
+
+  /** Cap retries by intersecting with the current schedule. */
   withMaxRetries(n: number): RetryPolicy {
     return this.copy({ schedule: Schedule.intersect(this.impl.schedule, Schedule.recurs(n)) });
   }
 
   /** Cap individual delay durations at `ms`. */
-  withMaxDelay(ms: number): RetryPolicy {
+  withMaxDelay(input: DurationInput): RetryPolicy {
+    const ms = resolveMs(input);
     return this.copy({ schedule: Schedule.maxDelay(this.impl.schedule, ms) });
   }
 
@@ -140,7 +155,8 @@ export class RetryPolicy {
    * Use {@link withWallClockBudget} when the attempts' own runtime should
    * count against the budget too.
    */
-  withTimeBudget(ms: number): RetryPolicy {
+  withTimeBudget(input: DurationInput): RetryPolicy {
+    const ms = resolveMs(input);
     const bounded = Schedule.whileOutput(
       Schedule.cumulativeDelay(this.impl.schedule),
       (total) => total < ms,
@@ -158,7 +174,8 @@ export class RetryPolicy {
    * re-failed instead of sleeping again. An attempt already in flight is not
    * interrupted — compose with `timeout()` for that.
    */
-  withWallClockBudget(ms: number): RetryPolicy {
+  withWallClockBudget(input: DurationInput): RetryPolicy {
+    const ms = resolveMs(input);
     return this.copy({ wallClockBudgetMs: ms });
   }
 

@@ -27,8 +27,40 @@ describe("KafkaConfigBuilder", () => {
   });
 
   it("reports missing required settings", () => {
+    // @ts-expect-error incomplete builders are also guarded at runtime for JS callers
     expect(() => kafkaConfig().topic("events").group("workers").toConfig()).toThrow(
       "requires a client",
     );
   });
+});
+
+it("infers schema output, validates wire data and keeps derived builders independent", () => {
+  const config = kafkaConfig({
+    client,
+    topic: "orders",
+    group: "primary",
+    schema: {
+      safeParse(value) {
+        return typeof value === "string"
+          ? { success: true, data: value.toUpperCase() }
+          : { success: false, error: new TypeError("expected a string") };
+      },
+    },
+  });
+  const preview = config.group("preview");
+  expect(String(preview.toConfig().groupId)).toBe("preview");
+  expect(String(config.toConfig().groupId)).toBe("primary");
+  const decoded: string = config.toConfig().codec!.decode("ok");
+  expect(decoded).toBe("OK");
+  expect(() => config.toConfig().codec!.decode(42)).toThrow("expected a string");
+});
+
+it("defaults to one slot with partial options and validates before starting", () => {
+  const orders = kafkaConfig<string>().client(client).topic("orders").group("worker");
+  expect(() => orders.worker({ commitIntervalMs: 1000 })).not.toThrow();
+  expect(() => orders.worker({ concurrency: 4, maxInFlight: 2 })).toThrow("maxInFlight");
+  expect(() => orders.worker().recover({ times: -1 })).toThrow("recover.times");
+  expect(() => orders.worker().monitor({ stallAfterMs: Infinity, onSample: () => {} })).toThrow(
+    "monitor.stallAfterMs",
+  );
 });

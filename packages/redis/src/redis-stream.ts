@@ -11,7 +11,13 @@ import type {
   Replayable,
   Streamable,
 } from "@spilne/perfect-core/connect";
-import { JsonCodec, queueWorker } from "@spilne/perfect-core/connect";
+import {
+  workerInteger,
+  workerInterval,
+  JsonCodec,
+  queueWorker,
+  validatedCodec,
+} from "@spilne/perfect-core/connect";
 import { Stream } from "@spilne/perfect-core/stream";
 import { decode, encode, redisEff } from "./internal.js";
 import { closeRedisClient, type RedisClient } from "./redis-client.js";
@@ -37,6 +43,7 @@ export interface RedisStreamConfig<T> {
   group: string;
   consumer?: string;
   codec?: Codec<T>;
+  schema?: import("@spilne/perfect-core/stream").SchemaParser<T>;
   blockMs?: number;
   count?: number;
   recovery?: RedisStreamRecoveryConfig;
@@ -97,9 +104,11 @@ export class RedisStream<T>
     this.stream = config.stream;
     this.group = config.group;
     this.consumer = config.consumer ?? crypto.randomUUID();
-    this.codec = config.codec ?? (JsonCodec as Codec<T>);
-    this.blockMs = config.blockMs ?? 5000;
-    this.count = config.count ?? 10;
+    this.codec = config.schema
+      ? validatedCodec(config.schema, config.codec)
+      : (config.codec ?? (JsonCodec as Codec<T>));
+    this.blockMs = workerInterval("blockMs", config.blockMs ?? 5000, 0);
+    this.count = workerInteger("count", config.count ?? 10, { max: 2147483647 });
     this.recovery = config.recovery;
     if (this.recovery) this.validateRecovery(this.recovery);
   }
@@ -152,20 +161,45 @@ export class RedisStream<T>
     return this.createReadStream({ group: params?.group, autoAck: true });
   }
 
+  /** Explicitly reposition a named group. Re-running this stream repeats the replay. */
+  replayFrom(params: { group: ConsumerGroup; offset: Offset }) {
+    if (!params.group?.trim()) throw new TypeError("Replay requires a named consumer group");
+    return this.subscribeFrom(params);
+  }
+
   subscribeFrom(params: { offset: Offset; group?: ConsumerGroup }): Stream<T, Throws<RedisError>> {
     return this.createReadStream({ group: params.group, offset: params.offset, autoAck: true });
   }
 
   worker(options: AcknowledgeOptions & { concurrency?: number } = {}) {
     const concurrency = options.concurrency ?? 1;
+    const group = options.group ?? this.group;
     return queueWorker({
+      depth: async () => {
+        const groups = await this.redis.xinfo("GROUPS", this.stream);
+        if (!Array.isArray(groups)) throw new TypeError("Invalid XINFO GROUPS response");
+        const row = groups.find((r) => Array.isArray(r) && r[r.indexOf("name") + 1] === group);
+        if (!Array.isArray(row)) throw new Error("Missing Redis consumer group");
+        const lag = row.indexOf("lag");
+        const pending = Number(row[row.indexOf("pending") + 1]);
+        const first = pending ? await this.redis.xpending(this.stream, group, "-", "+", 1) : null;
+        const timestamp =
+          Array.isArray(first) && Array.isArray(first[0])
+            ? Number(String(first[0][0]).split("-")[0])
+            : NaN;
+        return {
+          backlog: lag < 0 || row[lag + 1] == null ? null : pending + Number(row[lag + 1]),
+          oldestAgeMs: Number.isFinite(timestamp) ? Math.max(0, Date.now() - timestamp) : null,
+        };
+      },
       concurrency,
-      source: this.createReadStream({
-        group: options.group,
-        offset: options.offset,
-        autoAck: false,
-        count: concurrency,
-      }),
+      source: (slots) =>
+        this.createReadStream({
+          group: options.group,
+          offset: options.offset,
+          autoAck: false,
+          count: slots,
+        }),
       context: (delivery) => delivery.metadata,
     });
   }

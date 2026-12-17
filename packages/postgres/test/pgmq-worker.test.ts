@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Barrier, fail, succeed, sync, type Eff, type Throws } from "@spilne/perfect-core";
+import { sleep, Barrier, fail, succeed, sync, type Eff, type Throws } from "@spilne/perfect-core";
 import { pgmqConfig, type PgmqQueueError } from "../src/pgmq";
 import { fakeDb } from "./fake-db";
 
@@ -31,16 +31,19 @@ test("FIFO workers finish one bounded batch before reading again and archive onl
   const config = pgmqConfig<{ n: number }>({ db, queue: "jobs" })
     .fifo()
     .consumer({ visibilityTimeoutSeconds: 60, ackMode: "archive" });
-  const app = config.worker({ concurrency: 2 }).handle(({ n }, { msgId, readCt }) => {
-    if (n === 3) return fail("stop" as const);
-    expect(readCt).toBe(1);
-    expect(msgId).toBe(n);
-    return gate.await.flatMap(() =>
-      sync(() => {
-        done.push(n);
-      }),
-    );
-  });
+  const app = config
+    .worker()
+    .parallel(2)
+    .handle(({ n }, { msgId, readCt }) => {
+      if (n === 3) return fail("stop" as const);
+      expect(readCt).toBe(1);
+      expect(msgId).toBe(n);
+      return gate.await.flatMap(() =>
+        sync(() => {
+          done.push(n);
+        }),
+      );
+    });
   const typed: Eff<void, Throws<PgmqQueueError> | Throws<"stop">> = app;
   expect(await typed.either().run({ signal: AbortSignal.timeout(2000) })).toEqual({
     _tag: "Left",
@@ -125,4 +128,44 @@ test("an unsafe bigint delivery ID cannot acknowledge a neighbouring message", a
     left: { operation: "pgmq.read" },
   });
   expect(fake.queries).toHaveLength(1);
+});
+
+test("renewal failure interrupts a slow handler without deleting its job", async () => {
+  const { db, fake } = fakeDb((sql) => (sql.includes("pgmq.read") ? [row(5)] : []));
+  let finished = false;
+  const app = pgmqConfig({ db, queue: "jobs" })
+    .worker({ autoRenew: { intervalMs: 5 } })
+    .handle(() =>
+      sleep(200).map(() => {
+        finished = true;
+      }),
+    );
+  expect(await app.either().run({ signal: AbortSignal.timeout(1000) })).toMatchObject({
+    _tag: "Left",
+    left: { operation: "pgmq.extendVisibility" },
+  });
+  expect(finished).toBe(false);
+  expect(fake.allSql).not.toContain("pgmq.delete");
+});
+
+test("auto-renew stops before ack and reports failures without polling for short runs", async () => {
+  const { db, fake } = fakeDb((sql) =>
+    sql.includes("pgmq.delete") ? [{ deleted: false }] : [row(1)],
+  );
+  const samples: unknown[] = [];
+  const app = pgmqConfig({ db, queue: "jobs" })
+    .worker({ autoRenew: { intervalMs: 5 } })
+    .monitor({
+      onSample: (s) => {
+        samples.push(s);
+      },
+    })
+    .handle(() => sleep(30));
+  await app.either().run();
+  expect(fake.allSql).toContain("pgmq.set_vt");
+  const count = fake.queries.length;
+  await new Promise((r) => setTimeout(r, 20));
+  expect(fake.queries).toHaveLength(count);
+  expect(fake.allSql).not.toContain("pgmq.metrics");
+  expect(samples).toMatchObject([{ closed: true, handled: 1, inFlight: 0, ackFailures: 1 }]);
 });

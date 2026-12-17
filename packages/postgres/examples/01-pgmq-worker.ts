@@ -19,7 +19,7 @@ if (import.meta.main) {
     await jobs.publish({ orderId: "o-42" }).orDie().run();
 
     const app = jobs
-      .worker({ concurrency: 4 })
+      .worker({ concurrency: 4, autoRenew: true })
       .handle((job, { msgId, readCt }) =>
         sync(() => console.log("Processing", job.orderId, { msgId, readCt })),
       );

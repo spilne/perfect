@@ -20,10 +20,10 @@ used by the integration suite but is not bundled at runtime.
 ```ts
 import { succeed } from "@spilne/perfect-core";
 import Redis from "ioredis";
-import { RedisRef, type RedisClient } from "@spilne/perfect-redis";
+import { RedisRef, fromIoredis } from "@spilne/perfect-redis";
 
 const driver = new Redis("redis://localhost:6379");
-const redis = driver as unknown as RedisClient;
+const redis = fromIoredis(driver);
 
 const value = await RedisRef.make({ redis, key: "counter", initial: 0 })
   .flatMap((counter) => counter.updateAndGet((n) => n + 1))
@@ -71,10 +71,6 @@ const events = RedisStream.make<{ id: string }>({
   },
 });
 
-await events
-  .ensureGroup({ offset: { type: "earliest" } })
-  .orDie()
-  .run();
 await events.publish({ id: "e-1" }, { key: "account-1" }).orDie().run();
 
 const app = events
@@ -84,8 +80,24 @@ const app = events
 await app.orDie().run();
 ```
 
-Run the explicit earliest setup once when provisioning the demo group.
-Repeating a replay offset resets an existing group. The worker acknowledges
+The worker resumes the group on restart. Use a separate group for a replay
+because Redis resets that group's cursor each time the stream runs.
+
+```ts
+import { ConsumerGroup } from "@spilne/perfect-core/connect";
+
+const preview = events.replayFrom({
+  group: ConsumerGroup("preview"),
+  offset: { type: "earliest" },
+});
+const first = await preview.take(1).toArray().orDie().run();
+```
+
+`fromIoredis(driver)` borrows the client. The application closes the original
+driver at shutdown. Subscriptions use separate connections. The adapter
+uses `XAUTOCLAIM` for recovery, so use Redis 6.2 or later for that feature.
+
+The worker acknowledges
 each successful handler. For manual control, use `subscribeAck()`.
 
 `RedisStream.subscribe()` auto-acknowledges each Redis read batch. Use
@@ -109,3 +121,9 @@ source system's replay/retention horizon.
 
 See [Redis and PostgreSQL backends](../../documentation/17-distributed-backends.md)
 and [Stateful topologies](../../documentation/18-topologies.md).
+
+Use `.worker().parallel(4).drainWithin("15s").handle(handler)` to wait for
+active writes and acknowledgements on shutdown. Run it with `app.runExit({ signal })`.
+Wrap the handler with `withWorkerPolicy` from `@spilne/perfect-core/connect`
+for retry, per-attempt timeout and dead-letter handling. Budget the full
+retry window when sizing the minimum idle time for reclaiming pending entries.

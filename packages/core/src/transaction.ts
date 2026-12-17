@@ -48,7 +48,7 @@ export type ForeignTx<S, K extends string> =
 export type NoForeignTx<S, K extends string> = [ForeignTx<S, K>] extends [never]
   ? unknown
   : {
-      "Cannot use another resource's transaction inside this one": ForeignTx<S, K>;
+      "Foreign transaction — use separate transact() calls for these resources": ForeignTx<S, K>;
       "Transaction resource": K;
     };
 

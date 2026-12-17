@@ -150,7 +150,7 @@ export const adapterSuite: readonly SuiteCase[] = [
         await run(kt.publish({ orderId: "o-1" }).orDie());
         const items = await run(
           kt
-            .subscribeFrom({ offset: { type: "earliest" }, group: ConsumerGroup(uniqueName("g")) })
+            .replayFrom({ offset: { type: "earliest" }, group: ConsumerGroup(uniqueName("g")) })
             .take(1)
             .toArray()
             .orDie(),

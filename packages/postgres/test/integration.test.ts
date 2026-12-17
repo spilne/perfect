@@ -35,6 +35,7 @@ import {
   TopologyInstanceId,
 } from "@spilne/perfect-core/connect";
 import type { DrizzleDb } from "../src/lib/drizzle-db";
+import { PgInbox } from "../src/lib/pg-inbox";
 import { PgQueue } from "../src/lib/pg-queue";
 import { PgChangeStream } from "../src/lib/pg-change-stream";
 import { PgLeaderElection } from "../src/lib/pg-leader-election";
@@ -113,6 +114,26 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     expect(again?.value).toEqual({ n: 2 });
     await again!.ack().orDie().run();
   }, 15000);
+
+  it("worker monitoring samples pending and processing rows", async () => {
+    const queue = await PgQueue.create<number>(db, "monitored");
+    await queue.publish(1).orDie().run();
+    await queue.publish(2).orDie().run();
+    const observed = Promise.withResolvers<number | null>();
+    const app = queue
+      .worker()
+      .monitor({
+        intervalMs: 20,
+        onSample: (s) => {
+          if (s.inFlight) observed.resolve(s.backlog);
+        },
+      })
+      .handle(() => fromPromise(() => observed.promise, String).flatMap((n) => fail(n)));
+    expect(await app.either().run({ signal: AbortSignal.timeout(3000) })).toMatchObject({
+      _tag: "Left",
+      left: 2,
+    });
+  });
 
   it("pg-queue: SKIP LOCKED claim → ack empties the queue", async () => {
     const queue = await PgQueue.create<{ userId: string }>(db, "jobs", { pollIntervalMs: 50 });
@@ -486,6 +507,38 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
       ).orDie(),
     );
 
+  it("outbox rollback releases the inbox key and concurrent duplicates write once", async () => {
+    await sqlClient`CREATE TABLE inbox_orders (id text PRIMARY KEY)`;
+    const pg = PgTransactor.make({ db });
+    const inbox = await PgInbox.create(db, "orders");
+    const outbox = await PgQueue.create<string>(db, "outbox", { pollIntervalMs: 10 });
+    const write = inbox.once(
+      pg,
+      "id-1",
+      insertItem(pg, "inbox_orders", "one").flatMap(() => outbox.publishIn(pg, "created")),
+    );
+    const rolledBack = pg.transact(write.flatMap(() => fail("rollback")));
+    expect((await rolledBack.runExit())._tag).toBe("Failure");
+    expect(await countItems(sqlClient, "inbox_orders")).toBe(0);
+    expect(await countItems(sqlClient, "pgq_outbox")).toBe(0);
+    const results = await Promise.all([
+      pg.transact(write).orDie().run(),
+      pg.transact(write).orDie().run(),
+    ]);
+    expect(results.sort()).toEqual([false, true]);
+    expect(await countItems(sqlClient, "inbox_orders")).toBe(1);
+    expect(await countItems(sqlClient, "pgq_outbox")).toBe(1);
+    const failed = await outbox
+      .relayTo({ publish: () => fail("offline") }, { visibilityTimeoutSeconds: 1 })
+      .runExit();
+    expect(failed._tag).toBe("Failure");
+    expect(await countItems(sqlClient, "pgq_outbox")).toBe(1);
+    const [retry] = await outbox.subscribeAck().take(1).toArray().orDie().run();
+    expect(retry?.value).toBe("created");
+    await retry!.ack().orDie().run();
+    expect(await countItems(sqlClient, "pgq_outbox")).toBe(0);
+  }, 20000);
+
   it("pg-transactor: commit makes all writes visible", async () => {
     await sqlClient`CREATE TABLE tx_commit (id text PRIMARY KEY)`;
     const pg = PgTransactor.make({ db });
@@ -632,6 +685,44 @@ describe.skipIf(!dockerAvailable)("integration — pgmq (ghcr.io/pgmq/pg17-pgmq)
       .run({ signal: AbortSignal.timeout(5000) });
     expect(again?.value).toEqual({ n: 2 });
     await again!.ack().orDie().run();
+  }, 15000);
+
+  it("a second reader cannot claim a job while its worker renews visibility", async () => {
+    const jobs = await pgmqConfig<{ id: number }>({ db, queue: "renewal_jobs" }).create();
+    await jobs.publish({ id: 42 }).orDie().run();
+    const started = Promise.withResolvers<void>();
+    const stop = new AbortController();
+    const observed: unknown[] = [];
+    const app = jobs
+      .worker({ visibilityTimeoutSeconds: 1, autoRenew: { intervalMs: 200 } })
+      .monitor({
+        intervalMs: 100,
+        onSample: (s) => {
+          if (s.inFlight) observed.push(s);
+        },
+      })
+      .handle(() =>
+        fromPromise(async () => {
+          started.resolve();
+          await new Promise((resolve) => setTimeout(resolve, 5000));
+        }, String),
+      );
+    const exit = app.runExit({ signal: stop.signal });
+    try {
+      await started.promise;
+      await new Promise((resolve) => setTimeout(resolve, 1450));
+      expect(observed[0]).toMatchObject({ inFlight: 1, backlog: 1 });
+      expect(await pgmq.read(db, "renewal_jobs", { _tag: "standard", vt: 1, qty: 1 })).toHaveLength(
+        0,
+      );
+    } finally {
+      stop.abort();
+      await exit;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(await pgmq.read(db, "renewal_jobs", { _tag: "standard", vt: 1, qty: 1 })).toHaveLength(
+      1,
+    );
   }, 15000);
 
   it("send / read / ack (delete) drains the queue", async () => {

@@ -8,7 +8,17 @@
 // The interface is `Eff`-typed so distributed / proxy / test implementations
 // drop in wherever an HttpClient is needed (typically via Layer).
 
-import { type Eff, type Throws, Cause, onExit, succeed, suspend, sync } from "@spilne/perfect-core";
+import {
+  resolveMs,
+  type DurationInput,
+  type Eff,
+  type Throws,
+  Cause,
+  onExit,
+  succeed,
+  suspend,
+  sync,
+} from "@spilne/perfect-core";
 import type { HttpClientError } from "./errors.js";
 import type { HttpProxyConfig, HttpTransport } from "./transport.js";
 import type { HttpMiddleware, HttpRequestContext } from "./middleware.js";
@@ -23,7 +33,7 @@ import { httpFetchOk, httpRequest, httpRequestText } from "./fetch.js";
 /** Options common to every request (no body). */
 export interface RequestOptions<E = string> {
   readonly headers?: Record<string, string>;
-  readonly timeoutMs?: number;
+  readonly timeoutMs?: DurationInput;
   /** Label for metrics/logs — avoids high-cardinality raw URLs. */
   readonly tag?: string;
   readonly acceptStatus?: (status: number) => boolean;
@@ -59,7 +69,7 @@ export interface HttpRequestParams<T, E = string> {
   readonly json?: unknown;
   readonly body?: string | ArrayBuffer | ReadableStream | Blob | FormData;
   readonly headers?: Record<string, string>;
-  readonly timeoutMs?: number;
+  readonly timeoutMs?: DurationInput;
   readonly acceptStatus?: (status: number) => boolean;
   readonly tag?: string;
   /** Parse non-OK response body into typed `HttpStatusError<E>`. */
@@ -145,7 +155,7 @@ export interface HttpClientConfig {
   /** Default headers sent with every request. */
   readonly headers?: Record<string, string>;
   /** Default per-request timeout in ms. Defaults to 30 000. */
-  readonly timeoutMs?: number;
+  readonly timeoutMs?: DurationInput;
   /** Sync observability hooks applied to every request. */
   readonly middleware?: readonly HttpMiddleware[];
   /** Override the transport layer (default: global fetch). */
@@ -345,6 +355,10 @@ export abstract class AbstractHttpClient implements HttpClient {
 
 // ── DefaultHttpClient — real HTTP via fetch ───────────────────────
 
+function timeoutMillis(input: DurationInput | undefined) {
+  return input === undefined ? undefined : resolveMs(input);
+}
+
 export class DefaultHttpClient extends AbstractHttpClient {
   constructor(protected readonly config: HttpClientConfig = {}) {
     super();
@@ -381,7 +395,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
         headers: this.mergeHeaders(params.headers),
         json: params.json,
         body: params.body,
-        timeoutMs: params.timeoutMs ?? this.config.timeoutMs,
+        timeoutMs: timeoutMillis(params.timeoutMs ?? this.config.timeoutMs),
         schema: params.schema,
         acceptStatus: params.acceptStatus,
         errorSchema: (params.errorSchema ?? this.config.errorSchema) as
@@ -405,7 +419,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
         url,
         method: "GET",
         headers: this.mergeHeaders(options?.headers),
-        timeoutMs: options?.timeoutMs ?? this.config.timeoutMs,
+        timeoutMs: timeoutMillis(options?.timeoutMs ?? this.config.timeoutMs),
         acceptStatus: options?.acceptStatus,
         errorSchema: (options?.errorSchema ?? this.config.errorSchema) as
           | ResponseParser<E>
@@ -437,7 +451,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
         url,
         method: "GET",
         headers: this.mergeHeaders(options?.headers),
-        timeoutMs: options?.timeoutMs ?? this.config.timeoutMs,
+        timeoutMs: timeoutMillis(options?.timeoutMs ?? this.config.timeoutMs),
         acceptStatus: options?.acceptStatus,
         errorSchema: (options?.errorSchema ?? this.config.errorSchema) as
           | ResponseParser<E>

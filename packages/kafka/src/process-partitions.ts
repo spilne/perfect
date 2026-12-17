@@ -7,6 +7,7 @@ import type { KafkaEnvelope, KafkaRecordMetadata } from "./kafka-topic.js";
 const revoked = Symbol("revoked");
 
 export function processPartitions<T, B, S>(params: {
+  gate?: import("@spilne/perfect-core/connect").WorkerDrain;
   source: () => Stream<KafkaEnvelope<T>, Throws<KafkaError>>;
   concurrency: number;
   maxInFlight: number;
@@ -36,7 +37,13 @@ export function processPartitions<T, B, S>(params: {
         )
         .parEvalMapUnordered(params.maxInFlight, ({ record, previous, done }) =>
           (previous?.await ?? succeed(undefined))
-            .flatMap(() => permits.withPermit(suspend(() => process(record))))
+            .flatMap(() =>
+              permits.withPermit(
+                params.gate
+                  ? params.gate.admit(() => process(record))
+                  : suspend(() => process(record)),
+              ),
+            )
             // On failure the stream cancels waiting workers. Never unblock
             // the next handler on this partition after a failed write.
             .flatMap((result) =>

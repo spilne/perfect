@@ -1,0 +1,68 @@
+import type { Meter } from "@opentelemetry/api";
+import { workerInterval, type WorkerHealth } from "@spilne/perfect-core/connect";
+
+interface Sample extends WorkerHealth {
+  readonly partitions?: readonly { partition: number; lag: string | null; stalled: boolean }[];
+  readonly rebalances?: number;
+}
+
+interface Topology {
+  metrics(): {
+    itemsProcessed: number;
+    activeWindows: number;
+    lateRecords: number;
+    watermarkLagMs: number | null;
+  };
+}
+
+/** Per-worker instruments. Supply a stable service label, never a message ID. */
+export function workerMetrics(meter: Meter, worker: string) {
+  const labels = { worker };
+  const active = meter.createGauge("perfect.worker.in_flight");
+  const rate = meter.createGauge("perfect.worker.handled_per_second");
+  const backlog = meter.createGauge("perfect.worker.backlog");
+  const failures = meter.createGauge("perfect.worker.handler_failures");
+  const ackFailures = meter.createGauge("perfect.worker.ack_failures");
+  const lag = meter.createGauge("perfect.kafka.partition_lag");
+  const stalled = meter.createGauge("perfect.kafka.stalled");
+  const rebalances = meter.createGauge("perfect.kafka.rebalances");
+  const retries = meter.createCounter("perfect.worker.retries");
+  const retryDelay = meter.createHistogram("perfect.worker.retry_delay", { unit: "ms" });
+  const processed = meter.createGauge("perfect.topology.processed");
+  const windows = meter.createGauge("perfect.topology.active_windows");
+  const late = meter.createGauge("perfect.topology.late_records");
+  const watermark = meter.createGauge("perfect.topology.watermark_lag", { unit: "ms" });
+
+  return {
+    onSample(sample: Sample) {
+      active.record(sample.inFlight, labels);
+      rate.record(sample.handledPerSecond, labels);
+      failures.record(sample.handlerFailures, labels);
+      ackFailures.record(sample.ackFailures, labels);
+      if (sample.backlog !== null) backlog.record(sample.backlog, labels);
+      if (sample.rebalances !== undefined) rebalances.record(sample.rebalances, labels);
+      for (const p of sample.partitions ?? []) {
+        const attrs = { worker, partition: p.partition };
+        stalled.record(Number(p.stalled), attrs);
+        if (p.lag !== null && Number.isSafeInteger(Number(p.lag))) lag.record(Number(p.lag), attrs);
+      }
+    },
+    onRetry({ delayMs }: { delayMs: number }) {
+      retries.add(1, labels);
+      retryDelay.record(delayMs, labels);
+    },
+    observeTopology(topology: Topology, intervalMs = 10000) {
+      workerInterval("topology.intervalMs", intervalMs);
+      const collect = () => {
+        const snapshot = topology.metrics();
+        processed.record(snapshot.itemsProcessed, labels);
+        windows.record(snapshot.activeWindows, labels);
+        late.record(snapshot.lateRecords, labels);
+        if (snapshot.watermarkLagMs !== null) watermark.record(snapshot.watermarkLagMs, labels);
+      };
+      collect();
+      const timer = setInterval(collect, intervalMs);
+      return () => clearInterval(timer);
+    },
+  };
+}

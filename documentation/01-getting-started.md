@@ -42,6 +42,27 @@ Try removing `.catchTag(...)`. TypeScript will flag the calls to `.run()`
 because `NoRate` can still reach the caller. In a larger application you
 can return the effect and let a page or request handler pick the fallback.
 
+## Choose how to run it
+
+For a single request, use `.run()` once you have supplied its services and
+handled its errors. Use `.runExit()` to inspect success, failure or interruption.
+When another part of the program needs to stop the work, keep a handle.
+
+```ts
+import { sleep } from "@spilne/perfect-core";
+
+const refresh = sleep("30s").map(() => "ready").app();
+const handle = refresh.start();
+console.log(handle.state); // running
+await handle.stop();
+console.log(handle.state); // interrupted
+```
+
+Every start has its own signal. Repeated calls to `stop()` return the same
+`handle.exit` promise. A running handle describes the lifecycle. For backlog,
+stalled partitions and commit failures, use [worker monitoring](./16-messaging.md).
+For a worker that must finish active writes, use `.drainWithin("15s")`.
+
 ## Run synchronous work
 
 <!-- @embed packages/core/examples/01-hello.ts#hello-sync -->

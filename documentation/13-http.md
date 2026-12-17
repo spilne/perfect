@@ -165,6 +165,10 @@ Pass `identityParser` as the schema to skip checking the body (you get
 read into memory); a decoder is just `(response) => Promise<T>`, so you can
 write your own (for protobuf, say).
 
+Use `timeoutMs: "2s"` on a client or a single request. Request options take
+precedence. For a cancellable request, call `client.get("/users/1", UserSchema).app().start()`
+and keep the returned handle. Await `handle.stop()` when the caller disconnects.
+
 Every method takes `headers`, `timeoutMs`, `tag` (a short name for logs and
 metrics instead of the full URL), `acceptStatus` (which statuses count as
 success; default 200–299) and `errorSchema`. The body methods also take

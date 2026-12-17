@@ -1,6 +1,14 @@
 import { recordWait } from "./fiber-diagnostics.js";
 import { Cause } from "./cause.js";
-import { type Eff, type EffectCheck, type ErrorsOf, Suspend, Cont, Op } from "./eff.js";
+import {
+  type Eff,
+  type EffectCheck,
+  type ErrorsOf,
+  type ExitErrors,
+  Suspend,
+  Cont,
+  Op,
+} from "./eff.js";
 import { type Context, emptyContext, mergeContexts } from "./service.js";
 import {
   Fiber,
@@ -1161,6 +1169,10 @@ export function runFiber<A, S>(
  * Use this when you want to pattern-match on success vs every flavour of
  * failure (typed error, defect, interrupt) and inspect the full Cause tree.
  */
+export function runExit<A, S = unknown>(
+  eff: Eff<A, S>,
+  options?: Scheduler | RunOptions,
+): Promise<Exit<ExitErrors<S>, A>>;
 export function runExit<A>(
   eff: Eff<A, unknown>,
   options?: Scheduler | RunOptions,

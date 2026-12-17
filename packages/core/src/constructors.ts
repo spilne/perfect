@@ -1,3 +1,4 @@
+import { resolveMs, type DurationInput } from "./duration.js";
 import { Cause } from "./cause.js";
 import type { WithError } from "./either.js";
 import {
@@ -229,14 +230,15 @@ export const yieldNow: Eff<void, never> = new Suspend(Op.YieldNow, null, null) a
 // Clock is seeded to a real default in runtime.ts, so no user provide() is
 // needed. Tests swap in a TestClock via provide(eff, Clock, testClock).
 const CLOCK_KEY = Symbol.for("spilne/svc/Clock");
-export function sleep(ms: number): Eff<void, never> {
+export function sleep(input: DurationInput): Eff<void, never> {
+  const ms = resolveMs(input);
   // Op.FlatMap directly so we don't depend on the fluent prototype being installed.
   return new Suspend(Op.FlatMap, new Suspend(Op.GetCtx, CLOCK_KEY, null), (clock: Clock) =>
     clock.sleep(ms),
   ) as Eff<void, never>;
 }
 
-export function delay<A, S>(eff: Eff<A, S>, ms: number): Eff<A, S> {
+export function delay<A, S>(eff: Eff<A, S>, ms: DurationInput): Eff<A, S> {
   return new Suspend(Op.FlatMap, sleep(ms), () => eff) as Eff<A, S>;
 }
 
@@ -316,7 +318,7 @@ export function raceEither(...args: unknown[]): Eff<unknown, unknown> {
 
 export { allSettled, raceAll } from "./combinators.js";
 
-export function timeoutOption<A, S>(eff: Eff<A, S>, ms: number): Eff<A | undefined, S> {
+export function timeoutOption<A, S>(eff: Eff<A, S>, ms: DurationInput): Eff<A | undefined, S> {
   return race([
     eff,
     new Suspend(Op.FlatMap, sleep(ms), () => succeed(undefined)) as Eff<undefined, never>,
@@ -326,7 +328,7 @@ export function timeoutOption<A, S>(eff: Eff<A, S>, ms: number): Eff<A | undefin
 // Like timeout but with a custom typed error instead of Option<A>.
 export function timeoutFail<A, S, E>(
   eff: Eff<A, S>,
-  ms: number,
+  ms: DurationInput,
   onTimeout: () => E,
 ): Eff<A, S | Throws<E>> {
   return race([
@@ -338,7 +340,7 @@ export function timeoutFail<A, S, E>(
 // Race against a timer; timeout produces a typed failure.
 export function timeout<A, S, E>(
   eff: Eff<A, S>,
-  ms: number,
+  ms: DurationInput,
   onTimeout: () => E,
 ): Eff<A, S | Throws<E>> {
   return timeoutFail(eff, ms, onTimeout);
@@ -389,9 +391,9 @@ export function use<A, S, B, S2>(resource: Eff<A, S>, f: (a: A) => Eff<B, S2>): 
 
 export interface RetryConfig<E = unknown> {
   times: number;
-  delay?: number;
+  delay?: DurationInput;
   backoff?: "fixed" | "exponential";
-  maxDelay?: number;
+  maxDelay?: DurationInput;
   /**
    * Predicate on the typed error. Only retry when it returns true.
    * Defaults to always-true (retry all typed errors).
@@ -407,7 +409,7 @@ export interface RetryConfig<E = unknown> {
    * Total wall-clock budget across all attempts — sleeping and the time each
    * attempt spends running. Anchored when the effect runs. Fail when exceeded.
    */
-  timeBudgetMs?: number;
+  timeBudgetMs?: DurationInput;
 }
 
 // Two spellings, one implementation: the declarative config dict is

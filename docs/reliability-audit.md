@@ -28,7 +28,7 @@ also closes the SQL client on exit.
   processing or a commit failure. Confirm with handler and broker logs.
 - For PostgreSQL and Redis queues, size visibility or minimum idle time above
   the observed tail latency of work plus acknowledgement. A long handler can
-  overlap a redelivery. PGMQ permits manual extensions. Redis recovery must
+  overlap a redelivery. PGMQ supports manual extensions and opt-in automatic renewal. Redis recovery must
   be configured for abandoned entries.
 
 ## Results by module
@@ -39,7 +39,7 @@ also closes the SQL client on exit.
 | Core streams and connect | Queue workers reuse stream finalization and bounded parallel traversal. Each handler finishes before its acknowledgement. The next batch waits for the current one. | One slow job can delay the next batch. This favors bounded lease exposure over speculative reads. |
 | Kafka | Guarded connect, subscribe and seek against closing during startup. Checked per-partition order, failure watermarks, replay and shutdown sampling. | A subscription handle owns a single consumer. Use a fresh handle for another run. |
 | KafkaJS | Redpanda and Apache Kafka conformance covered callback consumption, seek, batch emission and commits. A broker restart drill checked resumed progress. | Rebalance timeout controls group rejoin. Set processing deadlines separately. |
-| Platformatic | A Node subprocess exercised Apache Kafka with both classic and consumer protocols while another member joined a backlog. Both runs reached 5,040 distinct records. | Native streaming has no callback fetch batches. The batch emission test is intentionally skipped. Classic timing overrides do not apply to the consumer protocol. |
+| Platformatic | A Node subprocess exercised Apache Kafka with both classic and consumer protocols while another member joined a backlog. Five replacements under load brought each protocol to 10,040 distinct records with final committed offsets 5,073 and 5,007 including 40 warmup records. | Native streaming has no callback fetch batches. The batch emission test is intentionally skipped. Classic timing overrides do not apply to the consumer protocol. |
 | Topology | Managed shutdown propagates subscription close failures after draining. A regression test checks the commit, acknowledgement and release sequence. | Exactly-once delivery requires a shared transaction domain. Inspect branch exits as well as shutdown. |
 | PostgreSQL | Real queue tests cover failed work becoming visible again. Change stream matching pairs one notification with one equal poll row, preserving repeated inserts. | Payload matching cannot prove event identity. Commits behind the polling cursor can escape replay. Prefer an outbox or queue for durable work. |
 | PGMQ | Tested actual visibility expiry, ordered group reads, parallel handlers, failed acknowledgements, typed decode errors, and missed visibility extensions. Unsafe numeric delivery IDs fail before acknowledgement. | The public ID type is still numeric. A full bigint API needs a migration. An acknowledgement by ID cannot fence an expired lease. |
@@ -51,29 +51,15 @@ also closes the SQL client on exit.
 | TypeScript transform | Regression coverage for regex character classes, braces, statement separators and ordinary division. | Slash recognition is heuristic. Generator syntax remains the portable choice for complex control flow. |
 | Integration and tooling | Kafka chaos tests have explicit time budgets. Node fixtures cover ESM main-module detection and execute a Node-targeted bundle under Node. Checked package exports, examples, playground scenarios and documentation embeds. | The VS Code and Zed extensions received static review only. SWC implementation work remains deferred. |
 
-## API proposals
+## API follow-up
 
-These are design recommendations. Only the APIs documented in the package
-guides are available today.
-
-1. **Make replay a deliberate action.** A separate `orders.replayFrom(offset)`
-   would keep a normal worker restart distinct from an offset reset.
-   Require a group for destructive resets and retain the existing low-level
-   subscription methods for migrations.
-2. **Infer message types from validated input.** Support a schema-first Kafka
-   factory with required client, topic and group supplied together. Derive the
-   handler value from the schema, preserve codec errors and reject incomplete
-   configurations at compile time. Keep builder steps for optional tuning.
-3. **Remove the Redis driver cast.** A small typed ioredis adapter should map
-   overloaded commands to the connector's narrow signatures and test duplicate
-   connection ownership. This would remove the double assertion in the guide.
-4. **Unify scoped ownership.** Offer a scoped topology entry point with
-   `.use(handle => ...)` like network connections. Specify how simultaneous
-   processing and close failures compose before adding a convenience runner.
-5. **Make queue health comparable.** Expose pending count, oldest delivery age,
-   handler duration and failed acknowledgements through an opt-in sample hook.
-   Keep Kafka partition lag and heartbeat data specific to Kafka. Measure
-   sampling overhead separately from handler throughput.
+The [worker guide](../documentation/16-messaging.md) covers explicit replay,
+schema inference and common monitoring. The [database guide](../documentation/17-distributed-backends.md)
+uses the typed ioredis adapter and shows opt-in PGMQ renewal. The
+[topology guide](../documentation/18-topologies.md#scoped-execution) covers
+scoped execution. Monitoring adds work on each message and sampling adds
+driver queries. Measure both with the same handler and traffic mix before
+choosing a production interval.
 
 ## Reproducing checks
 
@@ -93,3 +79,85 @@ PERFECT_INTEGRATION=1 KAFKA_FULL=1 KAFKA_CHAOS=1 bun test packages/integration
 Use a local Docker daemon for the database and broker tests and the repository's
 Node version for the compatibility suite. The failure drills use test containers.
 No production group or production database is needed.
+
+## Rolling deployments and shutdown
+
+Run the live handoff test with extra replacements under load.
+
+```sh
+KAFKA_CHAOS=1 PERFECT_INTEGRATION=1 KAFKA_SOAK_ROUNDS=5 bun test packages/integration/test/kafka-chaos.test.ts
+```
+
+Each round publishes another 1,000 records and replaces the active consumer
+during processing. The test checks distinct values and the two final committed
+offsets. Duplicates remain possible. A separate KafkaJS test restarts the
+broker. These short container runs cannot establish an incident's root cause
+or predict production latency. Node's negative timeout warning in the handoff
+fixture was traced to KafkaJS 2.2.4 request scheduling during topic setup.
+
+The [worker guide](../documentation/16-messaging.md#finish-active-work-on-shutdown)
+explains how to allow active handlers to acknowledge before disconnect.
+Use the [transactional inbox and outbox](../documentation/17-distributed-backends.md#deduplicate-an-order-and-publish-through-an-outbox)
+when replaying a database write could create duplicate events.
+
+## Worker load profile
+
+A local Bun 1.4.4 CPU profile put 17.2% of self time in the fiber loop and
+12.8% in effect node construction. A parallel queue worker was creating a
+batch wrapper and scheduling parallel traversal even for a single message.
+The worker now consumes native chunks and processes a singleton directly.
+With eight slots and single-message reads, a five-round profile measured
+1.31 million deliveries/s before and 2.54 million after the change. For
+eight-message reads the same short run measured 4.31 million before and
+3.87 million after. These are single-machine observations with profiling
+enabled, so they cannot establish a general speedup.
+
+A separate unprofiled run used 16 measured rounds of 250,000 messages per
+configuration plus one warmup. It verified 25.5 million handler completions
+and acknowledgements across six configurations. The final post-GC heap
+reading in every configuration was within 50 KiB of its first reading.
+
+| Slots | Read size | Median deliveries/s | With monitoring |
+| --- | --- | --- | --- |
+| 1 | 1 | 2,429,298 | 1,543,386 |
+| 8 | 1 | 2,723,050 | 1,648,417 |
+| 8 | 8 | 5,015,255 | 2,270,876 |
+
+Monitoring has a measurable cost when the handler only increments a counter.
+The test excludes external I/O and does not predict broker throughput or
+long-term memory use. See the [load harness](../scripts/perf/README.md#queue-worker-throughput-and-heap).
+
+## 0.9.0 candidate review
+
+Run `bun run ci` and `VERSION=0.9.0 bun scripts/release.ts --dry-run`.
+The release tooling accepts stable versions and the preview leaves all
+manifests and tags untouched.
+
+- `smoke:packages` checks 683 named exports across 21 entry points from
+  v0.8.0 against built declarations. The Kafka consumer fixture also checks
+  type inference and expected compilation failures. Other signature changes
+  and behavioral compatibility still need review.
+- `documentation:check` verifies embedded regions against their source,
+  compiles the example projects and checks inline TypeScript against
+  typed application fixtures. Snippets containing `yield*` use generator
+  context. PostgreSQL compiles its examples in its own package type check.
+- The [property tests](../packages/core/test/hardening.test.ts) and
+  [Kafka cursor model](../packages/kafka/test/partition-progress-property.test.ts)
+  use fixed seeds and bounded shrinking. Reproduce the generated sequence
+  with the same seed and count. Preserve the smallest counterexample as a
+  regression test when fixing a failure.
+
+### Upgrade considerations
+
+Keep the return value of each Kafka configuration step. For event-time
+windows, specify `.eventTime()` if payload timestamps must win over Kafka
+timestamps. Invalid worker settings now fail early with `WorkerConfigError`.
+A new offset frontier clears previously buffered completions. Stop callbacks
+from old ownership before resetting a tracker. Use a separate tracker per
+generation when old work may still finish.
+
+Adaptive concurrency is opt-in. With synthetic service capacity reduced from
+eight to three, 26 of 192 calls exceeded the latency target with adaptation,
+compared with 120 at a fixed eight slots. The initial unconstrained batch took
+210 virtual milliseconds with adaptation and 120 with fixed concurrency.
+These are simulation results only.

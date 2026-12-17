@@ -536,7 +536,7 @@ const _ok9: Eff<number, never> = _largeUnionHandled;
 // @ts-expect-error
 const _err1 = run(UserRepo.get.flatMap((repo) => repo.find("1")));
 
-// Unhandled error → "Unhandled errors — use .catch() or .catchTag()": NotFound
+// Unhandled error → "Unhandled errors — use .catch(), .catchTag() or .runExit()": NotFound
 // @ts-expect-error
 const _err2 = run(fail(new NotFound()));
 
@@ -914,3 +914,12 @@ STM.gen(function* () {
 const _unsafeRef: TRef<number | string> = stockRef;
 // @ts-expect-error shrinkers must preserve the generated type
 Gen.withShrink(Gen.bool, () => [0]);
+
+declare const needsBilling: Eff<number, Needs<{ pay(): void }, "Billing"> | Throws<"declined">>;
+// @ts-expect-error runExit allows failures but still requires Billing
+needsBilling.app().runExit();
+// @ts-expect-error converting errors to defects cannot supply Billing
+needsBilling.app().orDie().start();
+// @ts-expect-error run requires explicit handling of typed errors
+fail("declined").app().run();
+fail("declined").app().runExit();

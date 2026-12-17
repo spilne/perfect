@@ -3,9 +3,11 @@
 // (streaming-typeclasses.test.ts, offset-tracker.test.ts).
 
 import { describe, test, expect } from "bun:test";
-import { fail, run, succeed, sync, type Throws } from "../src";
+import { fromPromise, fail, run, succeed, sync, type Throws } from "../src";
 import { Stream } from "../src/stream";
 import {
+  queueWorker,
+  type WorkerHealth,
   isStreamable,
   isSinkable,
   isKeyedSinkable,
@@ -298,4 +300,57 @@ describe("autoCommitBatchWithin", () => {
 
     expect(result).toBe("ack failed");
   });
+});
+
+test("forEachChunk preserves reads, skips empty chunks and closes on failure", async () => {
+  const seen: number[][] = [];
+  let closed = 0;
+  const job = Stream.of(0)
+    .filter(() => false)
+    .concat(Stream.of(1, 2))
+    .concat(Stream.of(3))
+    .concat(Stream.of(4))
+    .onFinalize(
+      sync(() => {
+        closed++;
+      }),
+    )
+    .forEachChunk((chunk) => {
+      seen.push(chunk.toArray());
+      return chunk.get(0) === 3 ? fail("stop") : succeed(undefined);
+    });
+  expect(await job.either().run()).toEqual({ _tag: "Left", left: "stop" });
+  expect(seen).toEqual([[1, 2], [3]]);
+  expect(closed).toBe(1);
+});
+
+test("queue monitor isolates sample failures and resets counters on reuse", async () => {
+  const samples: WorkerHealth[] = [];
+  let started = Promise.withResolvers<void>();
+  const worker = queueWorker({
+    source: Stream.of({
+      value: 1,
+      metadata: {},
+      ack: () => succeed(undefined),
+      nack: () => succeed(undefined),
+    }),
+    context: (e) => e.metadata,
+    concurrency: 2,
+    depth: async () => {
+      throw new Error("unavailable");
+    },
+  }).monitor({
+    intervalMs: 5,
+    onSample: (sample) => {
+      samples.push(sample);
+      started.resolve();
+    },
+  });
+  const job = worker.handle(() => fromPromise(() => started.promise, String));
+  for (let i = 0; i < 2; i++) {
+    started = Promise.withResolvers<void>();
+    await job.orDie().run({ signal: AbortSignal.timeout(1000) });
+  }
+  expect(samples.filter((s) => s.closed).map((s) => s.handled)).toEqual([1, 1]);
+  expect(samples[0]?.sampleError).toBeInstanceOf(Error);
 });

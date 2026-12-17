@@ -18,12 +18,13 @@ export {
 
 export {
   StreamTopology,
+  type SinkRoute,
   KeyedTopology,
   WindowedTopology,
   BuiltTopology,
 } from "./stream-topology.js";
 
-export { TopologyRunner } from "./topology-runner.js";
+export { TopologyRunner, TopologyLifecycleError } from "./topology-runner.js";
 
 export { DistributedRunner } from "./distributed-runner.js";
 export type { DistributedTopologyConfig } from "./distributed-runner.js";

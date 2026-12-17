@@ -294,3 +294,40 @@ inside tolerance.
 | `gate.ts`         | absolute-threshold check                                                                        |
 | `history.ts`      | append a run, render the trend                                                                  |
 | `tests/`          | the verdict logic, against fixed numbers                                                        |
+
+## Queue worker throughput and heap
+
+```sh
+ROUNDS=16 MESSAGES=250000 bun scripts/perf/worker-load.ts
+bun --cpu-prof-md --cpu-prof-dir=/tmp scripts/perf/worker-load.ts
+```
+
+The load script reuses the same application across rounds, with one warmup per
+configuration. Every run verifies the handler and acknowledgement counts.
+It compares single deliveries and batches of eight, both with and without
+monitoring. The median rate excludes explicit garbage collection. Heap samples
+are taken after each collection in KiB. Compare the trend within a single
+configuration since later configurations share a warmed process.
+
+The handler and acknowledgement are in-memory counters. Use these measurements
+to locate scheduling or allocation regressions. Production throughput also
+depends on handler latency, driver round trips, batch sizes and heartbeat load.
+
+### Worker regression checks
+
+Run `bun run perf:workers` for the three checks used in CI.
+
+- The load harness records median throughput, p95 elapsed time per round,
+  throughput relative to the unmonitored worker, and heap deltas. The largest
+  before/after heap delta is a proxy for allocation pressure. Collections
+  during a round can hide allocation volume.
+- `ROUNDS=1000 bun scripts/perf/worker-endurance.ts` reuses an abort signal
+  and semaphore across runs. It checks that listeners detach, every active
+  call releases its permit, and post-collection heap growth stays below 8 MiB.
+- `bun scripts/perf/worker-pressure.ts` simulates a downstream service whose
+  capacity changes from eight calls to three and back to eight. The virtual
+  clock makes the response reproducible. Measure actual workloads before
+  choosing a latency target.
+
+The default floors catch severe regressions. Use identical message counts,
+hardware and runtime versions for comparisons across changes.

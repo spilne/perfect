@@ -10,7 +10,7 @@ import {
   MetricsRegistry,
 } from "@spilne/perfect-core";
 import type { Meter, Tracer as OtelApiTracer } from "@opentelemetry/api";
-import { OtelTracer, OtelMetricsExporter } from "../src";
+import { workerMetrics, OtelTracer, OtelMetricsExporter } from "../src";
 
 // ── Fakes over the otel API surface we touch ───────────────────────
 
@@ -220,4 +220,44 @@ test("counter baselines reset when the registry is cleared between exports", () 
     registry.clear();
   }
   expect(counters.get("reqs")!.map((r) => r.value)).toEqual([3, 3, 1]);
+});
+
+test("worker instruments report retries, safe partition lag and topology snapshots", async () => {
+  const { meter, counters, gauges, histograms } = makeFakeMeter();
+  const metrics = workerMetrics(meter, "billing");
+  const { TestQueue, withWorkerPolicy } = await import("@spilne/perfect-core/connect");
+  const result = await new TestQueue([1])
+    .worker()
+    .monitor(metrics)
+    .handle(
+      withWorkerPolicy(() => fail("offline"), { retry: { times: 2 }, onRetry: metrics.onRetry }),
+    )
+    .runExit();
+  expect(result._tag).toBe("Failure");
+  expect(counters.get("perfect.worker.retries")?.length).toBe(2);
+  expect(histograms.get("perfect.worker.retry_delay")?.length).toBe(2);
+  expect(gauges.get("perfect.worker.handler_failures")?.[0]?.value).toBe(1);
+  metrics.onSample({
+    closed: false,
+    inFlight: 1,
+    handled: 1,
+    handledPerSecond: 2,
+    handlerFailures: 0,
+    ackFailures: 0,
+    lastHandlerMs: 5,
+    oldestAgeMs: null,
+    backlog: null,
+    partitions: [
+      { partition: 3, lag: "99", stalled: true },
+      { partition: 4, lag: "9007199254740993", stalled: false },
+    ],
+  });
+  expect(gauges.get("perfect.kafka.partition_lag")).toEqual([
+    { value: 99, labels: { worker: "billing", partition: 3 } },
+  ]);
+  const stop = metrics.observeTopology({
+    metrics: () => ({ itemsProcessed: 5, activeWindows: 2, lateRecords: 1, watermarkLagMs: 25 }),
+  });
+  stop();
+  expect(gauges.get("perfect.topology.watermark_lag")?.[0]?.value).toBe(25);
 });

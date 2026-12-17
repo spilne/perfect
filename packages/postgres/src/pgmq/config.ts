@@ -9,7 +9,7 @@ export class PgmqConfigBuilder<T> {
   fifo(enabled = true): PgmqConfigBuilder<T> {
     return pgmqConfig({ ...this.config, fifo: enabled });
   }
-  consumer(options: Omit<PgmqWorkerOptions, "concurrency">): PgmqConfigBuilder<T> {
+  consumer(options: Omit<PgmqWorkerOptions, "concurrency" | "autoRenew">): PgmqConfigBuilder<T> {
     return pgmqConfig({
       ...this.config,
       defaultVt: options.visibilityTimeoutSeconds ?? this.config.defaultVt,

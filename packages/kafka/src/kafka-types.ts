@@ -72,7 +72,17 @@ export interface KafkaOutgoingMessage {
 export type KafkaConsumerSignal = "ok" | "error" | "stalled" | "rebalance";
 
 export interface KafkaConsumer {
-  onSignal?(listener: (signal: KafkaConsumerSignal) => void): () => void;
+  onSignal?(
+    listener: (
+      signal: KafkaConsumerSignal,
+      details?: {
+        generation?: number;
+        memberId?: string;
+        code?: number | string;
+        stalledMs?: number;
+      },
+    ) => void,
+  ): () => void;
   /** Connect to the broker. No-op if already connected or auto-connecting. */
   connect(): Promise<void>;
   /** Disconnect from the broker. */
