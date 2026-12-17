@@ -773,7 +773,7 @@ export class Stream<A, S = never> {
   }
 
   collect<B>(f: (a: A) => B | undefined): Stream<B, S> {
-    return this.map(f).filter((b): b is B => b !== undefined);
+    return this.filterMap(f);
   }
 
   flatMap<B, S2>(f: (a: A) => Stream<B, S2>): Stream<B, S | S2> {

@@ -407,29 +407,37 @@ export const adapterSuite: readonly SuiteCase[] = [
       }),
   },
 
-  {
-    name: "processPartitioned commits successful handlers on close",
+  ...["processPartitioned", "partitionedRecords"].map((mode): SuiteCase => ({
+    name: `${mode} commits successful handlers on close`,
     run: (ctx) =>
       withTopic<number, void>(ctx, { prefix: "ordered", partitions: 2 }, async (kt) => {
         const group = GroupId(uniqueName("g"));
         const records = Array.from({ length: 32 }, (_, value) => ({ value, key: String(value) }));
         await run(kt.publishBatch(records).orDie());
         const next: Record<number, number> = {};
-        const values = await run(
-          kt
-            .processPartitioned(
-              { group, concurrency: 2, fromBeginning: true },
-              (value, { partition, offset }) =>
-                sync(() => {
-                  assert.equal(offset, String(next[partition] ?? 0));
-                  next[partition] = Number(offset) + 1;
-                  return value;
-                }),
-            )
-            .take(records.length)
-            .toArray()
-            .orDie(),
-        );
+        const check = (
+          value: number,
+          { partition, offset }: { partition: number; offset: string },
+        ) =>
+          sync(() => {
+            assert.equal(offset, String(next[partition] ?? 0));
+            next[partition] = Number(offset) + 1;
+            return value;
+          });
+        const stream =
+          mode === "partitionedRecords"
+            ? kt
+                .partitionedRecords({ group, onMissingOffset: "earliest", bufferPerPartition: 2 })
+                .map((lane) =>
+                  lane.evalMap((record) =>
+                    check(record.value, record.metadata).flatMap((value) =>
+                      record.ack().map(() => value),
+                    ),
+                  ),
+                )
+                .parJoinUnbounded()
+            : kt.processPartitioned({ group, concurrency: 2, onMissingOffset: "earliest" }, check);
+        const values = await run(stream.take(records.length).toArray().orDie());
         assert.deepEqual(
           values.sort((a, b) => a - b),
           records.map((record) => record.value),
@@ -440,7 +448,7 @@ export const adapterSuite: readonly SuiteCase[] = [
           1: String(next[1]),
         });
       }),
-  },
+  })),
   // -- ack + commit flows ---------------------------------------------------
   {
     name: "subscribeAck + autoCommitBatchWithin commits the full watermark",

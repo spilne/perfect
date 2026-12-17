@@ -11,6 +11,8 @@ registry; application code can replace any of them with `provide` or `Layer`.
 
 ## Check a running application
 
+Use `FiberDiagnostics.waitingFor(ms)` on a diagnostics instance to list fibers waiting at least that long, longest first.
+
 A supervisor can read local counters from the same handle it uses for
 shutdown. For a topology, the runner owns branch lifetimes and checkpoints.
 
@@ -46,6 +48,7 @@ Use these fields for logs. Raw metrics can include a private `sampleError`.
 | `sample-failed` | Check the monitor's access to broker or queue statistics. |
 | `metrics-unavailable` | A metrics reader threw. Health stays degraded while it keeps failing. |
 | `typed-failure` | Inspect the exit cause for an unhandled domain error. |
+| `missing-service` | Check the exit cause for the service tag and supply its implementation with `app.provide`. |
 | `defect` | Check unexpected exceptions, including finalizer failures. |
 
 Use `appTelemetry({ name, meter, tracer })` from `@spilne/perfect-otel` as

@@ -25,6 +25,8 @@ test("diagnostics show a live tree, distinguish waits and remove finished fibers
   );
   try {
     scheduler.flush();
+    expect(monitor.waitingFor(0).some((row) => row.wait === "Queue.take")).toBe(true);
+    expect(monitor.waitingFor(60000)).toEqual([]);
     const rows = monitor.snapshot();
     const parent = rows.find((f) => f.wait === "all")!;
     expect(parent.parentId).toBeNull();

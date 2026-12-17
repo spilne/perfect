@@ -419,6 +419,7 @@ import {
   type ShardFrame, type ShardMessage,
 } from "@spilne/perfect-net";
 
+import type { PartitionedStateBackend } from "@spilne/perfect-core/connect";
 type Frame = ShardFrame<number, number>;
 declare const gossip: Gossip<null>;
 declare function peer(member: Member<null>): Eff<Multiplexer<Frame>, never>;
@@ -433,6 +434,13 @@ const counters = ShardedEntities.make({
 });
 
 const increment = counters.flatMap(shards => shards.ask("customer-42", 1));
+
+declare const backend: PartitionedStateBackend<number>;
+const persistentCounters = ShardedEntities.durable({
+  gossip, peer, namespace: "counters", backend, leaseMs: 5000, timeoutMs: 2000,
+  initial: () => 0,
+  transition: (count, delta: number) => ({ state: count + delta, reply: count + delta }),
+});
 ```
 
 Acquire the router once in the application scope. On each accepted
@@ -442,9 +450,13 @@ dedicated multiplexer and validate incoming frames at the codec boundary.
 An expired deadline leaves the outcome unknown, so avoid blind retries.
 
 Use a gossip group containing only participants in this protocol. Membership
-changes retire actors that moved. The new owner starts from `initial`.
-State transfer and fencing during a network partition require a separate
-durable store. Gossip alone cannot guarantee exclusive ownership.
+changes retire actors that moved. With `make`, the new owner starts from
+`initial`. With `durable`, each command acquires a lease, loads state from
+the shared backend and commits under that lease before replying. A stale
+lease cannot overwrite a newer commit. Keep transitions pure and use the
+same namespace on all nodes. Fencing protects writes while membership
+views disagree. It cannot prevent a later lease acquisition or a duplicate
+command after a lost reply.
 
 ### Finding members
 

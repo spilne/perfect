@@ -9,6 +9,7 @@ import {
 } from "@spilne/perfect-core";
 import { execRaw, type DrizzleDb } from "./drizzle-db.js";
 import { toPostgresError, type PostgresError } from "./postgres-error.js";
+import type { PgQueue } from "./pg-queue.js";
 import type { PgTx } from "./pg-transactor.js";
 
 /** Store the deduplication key in the same transaction as the business write. */
@@ -28,6 +29,22 @@ export class PgInbox {
   static wrap(consumer: string) {
     if (!consumer.trim()) throw new TypeError("Expected a consumer name");
     return new PgInbox(consumer);
+  }
+
+  /** Claim the input and enqueue the business write's result in the caller's transaction. */
+  onceAndPublish<K extends string, T, S>(
+    pg: Transactor<K, PgTx, Throws<PostgresError>>,
+    params: {
+      eventId: string;
+      work: Eff<T, S>;
+      outbox: PgQueue<T>;
+    },
+  ) {
+    return this.once(
+      pg,
+      params.eventId,
+      params.work.flatMap((value) => params.outbox.publishIn(pg, value)),
+    );
   }
 
   once<K extends string, S>(

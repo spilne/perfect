@@ -1,4 +1,5 @@
 import type { RegisterMetrics } from "../app.js";
+import { AdaptiveConcurrency, type AdaptiveOptions } from "./adaptive-concurrency.js";
 import { WorkerPlan } from "./worker-plan.js";
 import { resolveMs, type DurationInput } from "../duration.js";
 import { workerInteger, workerInterval } from "./worker-settings.js";
@@ -17,8 +18,9 @@ import {
 
 export interface QueueWorker<T, S, Context> extends Pick<
   WorkerPlan<T, S, Context>,
-  "retry" | "timeout" | "drainWithin"
+  "retry" | "timeout" | "drainWithin" | "deadLetter"
 > {
+  adaptive(options: AdaptiveOptions): WorkerPlan<T, S, Context>;
   /** Bound concurrent deliveries and the number leased per read. */
   parallel(slots: number): QueueWorker<T, S, Context>;
   drainOn(
@@ -48,6 +50,13 @@ export function queueWorker<S, D extends Envelope<unknown, S>, M>(options: {
   ): QueueWorker<D["value"], S, M> => ({
     parallel(slots) {
       return build(monitor, gate, workerInteger("concurrency", slots));
+    },
+    adaptive(options) {
+      const controller = new AdaptiveConcurrency(options);
+      return WorkerPlan.from<D["value"], S, M>(this.parallel(options.max), controller);
+    },
+    deadLetter(sink) {
+      return WorkerPlan.from<D["value"], S, M>(this).deadLetter(sink);
     },
     retry(policy) {
       return WorkerPlan.from<D["value"], S, M>(this).retry(policy);

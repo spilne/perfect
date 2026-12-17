@@ -44,6 +44,7 @@ import { type TopicName, type GroupId, PartitionId, KafkaOffset } from "./brands
 import { KafkaError, toKafkaError } from "./kafka-error.js";
 import { KafkaWorkerBuilder, type KafkaWorkerOptions } from "./kafka-worker.js";
 import { SubscriptionMonitor, type KafkaMonitorOptions } from "./subscription-monitor.js";
+import { partitionedStream } from "./partitioned-stream.js";
 import { processPartitions } from "./process-partitions.js";
 import { AckSubscriptionLifecycle } from "./ack-subscription-lifecycle.js";
 
@@ -239,6 +240,22 @@ export class KafkaTopic<T>
   // =========================================================================
   // Acknowledgeable — manual ack/nack
   // =========================================================================
+
+  /** A stream of deliveries. Keep the envelope until the write succeeds and you call ack(). */
+  records(options?: KafkaAckOptions) {
+    return this.subscribeAck(options);
+  }
+
+  /**
+   * One stream per active partition, scoped to this subscription. Consume all streams
+   * with parJoinUnbounded(). For a fixed worker limit use processPartitioned().
+   */
+  partitionedRecords({
+    bufferPerPartition = 32,
+    ...options
+  }: KafkaAckOptions & { bufferPerPartition?: number } = {}) {
+    return partitionedStream(() => this.subscribeAckWithHandle(options), bufferPerPartition);
+  }
 
   subscribeAck(params?: KafkaAckOptions): Stream<KafkaEnvelope<T>, Throws<KafkaError>> {
     return Stream.suspend(() => {

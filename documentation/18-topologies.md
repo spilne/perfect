@@ -123,6 +123,14 @@ await graph.test(readings, counts)
   .run();
 ```
 
+For a durable keyed processor, add `.crashBeforeAck()` immediately after
+a `.publish(...)` to simulate a lost acknowledgement. The test restarts at
+the first pending input with the same in-memory state backend. Add
+`.replayFrom(0)` to redeliver the whole script once. Assert the exact output
+sequence to detect duplicate writes. The result includes the attempt count
+and simulated restart offsets. This exercises recovery logic in process.
+Use a broker test to verify driver commits and rebalances.
+
 The first two inputs share a window. The third closes that window, and
 end of input flushes the last one. Advancing time sets the timestamp of
 subsequent inputs and the process TTL clock. An explicit event-time extractor

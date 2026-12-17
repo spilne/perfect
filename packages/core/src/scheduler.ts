@@ -1,3 +1,4 @@
+import { Deque } from "./internal/deque.js";
 export interface Scheduler {
   schedule(task: () => void): void;
   flush(): void;
@@ -14,16 +15,11 @@ const scheduleAsync: (fn: () => void) => void =
       ? (() => {
           // Browser
           const ch = new MessageChannel();
-          let pending: (() => void) | null = null;
-          ch.port1.onmessage = () => {
-            if (pending) {
-              const fn = pending;
-              pending = null;
-              fn();
-            }
-          };
+          // Several scheduler instances can request a turn before the first message arrives.
+          const pending = new Deque<() => void>();
+          ch.port1.onmessage = () => pending.shift()?.();
           return (fn: () => void) => {
-            pending = fn;
+            pending.push(fn);
             ch.port2.postMessage(null);
           };
         })()

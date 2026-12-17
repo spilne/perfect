@@ -407,6 +407,10 @@ export class PgmqQueue<T>
     });
   }
 
+  records(options?: Parameters<PgmqQueue<T>["subscribeAck"]>[0]) {
+    return this.subscribeAck(options);
+  }
+
   subscribeAck(params?: {
     group?: ConsumerGroup;
     readMode?: ReadMode;

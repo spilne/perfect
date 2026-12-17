@@ -32,19 +32,25 @@ export function createKafkajsClient(
         rebalanceTimeout: config.rebalanceTimeout ?? config.maxPollInterval,
       });
       const tracker = new AssignmentTracker();
+      // KafkaJS can resolve run() while retrying startup. Seeking requires a joined group.
+      let joining: PromiseWithResolvers<void> | undefined;
       let reportCrash: ((cause: unknown) => void) | undefined;
       consumer.on(consumer.events.CRASH, ({ payload }) => {
-        if (!payload.restart) reportCrash?.(payload.error);
+        if (payload.restart) return;
+        joining?.reject(payload.error);
+        reportCrash?.(payload.error);
       });
 
       consumer.on(consumer.events.GROUP_JOIN, ({ payload }) => {
         tracker.assignAll(Object.entries(payload.memberAssignment));
+        joining?.resolve();
       });
       consumer.on(consumer.events.REBALANCING, () => tracker.revokeAll());
 
       return {
         connect: () => consumer.connect(),
         disconnect: async () => {
+          joining?.reject(new Error("Disconnected before joining the consumer group"));
           reportCrash = undefined;
           tracker.revokeAll();
           let failure: unknown;
@@ -61,47 +67,59 @@ export function createKafkajsClient(
           if (failure !== undefined) throw failure;
         },
         subscribe: (params) => consumer.subscribe(params),
-        run: (params) => {
+        run: async (params) => {
           reportCrash = params.onCrash;
-          return consumer.run({
-            autoCommit: params.autoCommit,
-            eachMessage: params.eachMessage
-              ? async (payload) => {
-                  const wait = tracker.ensureAssigned(payload.topic, payload.partition);
-                  if (wait) await wait;
-                  await params.eachMessage!({
-                    topic: TopicName(payload.topic),
-                    partition: PartitionId(payload.partition),
-                    message: {
-                      key: payload.message.key,
-                      value: payload.message.value,
-                      offset: KafkaOffset(payload.message.offset),
-                      timestamp: payload.message.timestamp ?? "",
-                      headers: payload.message.headers,
-                    },
-                  });
-                }
-              : undefined,
-            eachBatch: params.eachBatch
-              ? async (payload) => {
-                  const wait = tracker.ensureAssigned(payload.batch.topic, payload.batch.partition);
-                  if (wait) await wait;
-                  await params.eachBatch!({
-                    batch: {
-                      topic: TopicName(payload.batch.topic),
-                      partition: PartitionId(payload.batch.partition),
-                      messages: payload.batch.messages.map((message) => ({
-                        key: message.key,
-                        value: message.value,
-                        offset: KafkaOffset(message.offset),
-                        timestamp: message.timestamp ?? "",
-                        headers: message.headers,
-                      })),
-                    },
-                  });
-                }
-              : undefined,
-          });
+          const ready = Promise.withResolvers<void>();
+          joining = ready;
+          try {
+            await Promise.all([
+              ready.promise,
+              consumer.run({
+                autoCommit: params.autoCommit,
+                eachMessage: params.eachMessage
+                  ? async (payload) => {
+                      const wait = tracker.ensureAssigned(payload.topic, payload.partition);
+                      if (wait) await wait;
+                      await params.eachMessage!({
+                        topic: TopicName(payload.topic),
+                        partition: PartitionId(payload.partition),
+                        message: {
+                          key: payload.message.key,
+                          value: payload.message.value,
+                          offset: KafkaOffset(payload.message.offset),
+                          timestamp: payload.message.timestamp ?? "",
+                          headers: payload.message.headers,
+                        },
+                      });
+                    }
+                  : undefined,
+                eachBatch: params.eachBatch
+                  ? async (payload) => {
+                      const wait = tracker.ensureAssigned(
+                        payload.batch.topic,
+                        payload.batch.partition,
+                      );
+                      if (wait) await wait;
+                      await params.eachBatch!({
+                        batch: {
+                          topic: TopicName(payload.batch.topic),
+                          partition: PartitionId(payload.batch.partition),
+                          messages: payload.batch.messages.map((message) => ({
+                            key: message.key,
+                            value: message.value,
+                            offset: KafkaOffset(message.offset),
+                            timestamp: message.timestamp ?? "",
+                            headers: message.headers,
+                          })),
+                        },
+                      });
+                    }
+                  : undefined,
+              }),
+            ]);
+          } finally {
+            joining = undefined;
+          }
         },
         commitOffsets: (offsets) => consumer.commitOffsets(offsets),
         seek: (params) => consumer.seek(params),

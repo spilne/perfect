@@ -57,6 +57,14 @@ export class FiberDiagnostics {
     return rows;
   }
 
+  /** Long waits are candidates for inspection. An idle queue can be healthy. */
+  waitingFor(ms: number): FiberInfo[] {
+    if (!Number.isFinite(ms) || ms < 0) throw new RangeError("Invalid wait threshold");
+    return this.snapshot()
+      .filter((row) => row.wait !== null && row.waitMs >= ms)
+      .sort((a, b) => b.waitMs - a.waitMs);
+  }
+
   dump(): string {
     const children = new Map<number | null, FiberInfo[]>();
     for (const row of this.snapshot()) {

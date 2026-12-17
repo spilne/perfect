@@ -1,6 +1,8 @@
 import { App, type RegisterMetrics } from "../app.js";
 import { resolveMs, type DurationInput } from "../duration.js";
 import type { Eff, Throws } from "../eff.js";
+import type { AdaptiveConcurrency } from "./adaptive-concurrency.js";
+import type { Sinkable } from "./contracts.js";
 import type { RetryPolicy } from "../retry-policy.js";
 import { workerInterval } from "./worker-settings.js";
 import {
@@ -26,9 +28,15 @@ export interface WorkerAppBuilder<T, S, C> {
 
 /** Handler policies run before acknowledgement. Set transport options first. */
 export class WorkerPlan<T, S, C> implements Target<T, S, C> {
-  static from<T, S, C>(target: Target<T, S, C>): WorkerPlan<T, S, C> {
-    return new WorkerPlan<T, S, C>(target, (handler, policy) =>
-      policy ? withWorkerPolicy(handler, { retry: policy }) : handler,
+  static from<T, S, C>(
+    target: Target<T, S, C>,
+    controller?: AdaptiveConcurrency,
+  ): WorkerPlan<T, S, C> {
+    return new WorkerPlan<T, S, C>(
+      target,
+      (handler, policy) => (policy ? withWorkerPolicy(handler, { retry: policy }) : handler),
+      undefined,
+      controller,
     );
   }
   private constructor(
@@ -38,11 +46,12 @@ export class WorkerPlan<T, S, C> implements Target<T, S, C> {
       policy?: RetryPolicy,
     ) => Handler<T, C, H | S>,
     private readonly policy?: RetryPolicy,
+    private readonly controller?: AdaptiveConcurrency,
   ) {}
 
   /** Retry the current delivery. The handler can run more than once. */
   retry(policy: RetryPolicy): WorkerPlan<T, S, C> {
-    return new WorkerPlan(this.target, this.applyPolicy, policy);
+    return new WorkerPlan(this.target, this.applyPolicy, policy, this.controller);
   }
 
   /** Give each attempt its own time limit, including retries. */
@@ -52,7 +61,33 @@ export class WorkerPlan<T, S, C> implements Target<T, S, C> {
       this.target,
       (handler, retry) => withWorkerPolicy(handler, { retry, timeoutMs }),
       this.policy,
+      this.controller,
     );
+  }
+
+  private prepare<H>(handler: Handler<T, C, H>) {
+    const run = this.applyPolicy(handler, this.policy);
+    return this.controller?.wrap(run) ?? run;
+  }
+
+  /** Publish exhausted typed failures before allowing the original delivery to be acknowledged. */
+  deadLetter<D>(sink: Pick<Sinkable<T, D>, "publish">) {
+    const recover = <H>(handler: Handler<T, C, H>) => {
+      const run = this.prepare(handler);
+      return (value: T, context: C) => run(value, context).catch(() => sink.publish(value));
+    };
+    return {
+      handle: <H>(handler: Handler<T, C, H>) => this.target.handle(recover(handler)),
+      drainWithin: (input: DurationInput) => {
+        const ms = workerInterval("drainWithin", resolveMs(input));
+        return {
+          handle: <H>(handler: Handler<T, C, H>) =>
+            App.draining((signal, register) =>
+              this.target.drainOn(signal, ms, register).handle(recover(handler)),
+            ),
+        };
+      },
+    };
   }
 
   /** Stop admitting deliveries on shutdown and wait for active acknowledgements. */
@@ -70,10 +105,10 @@ export class WorkerPlan<T, S, C> implements Target<T, S, C> {
     register?: RegisterMetrics,
   ): DrainingWorker<T, S, C> {
     const worker = this.target.drainOn(signal, input, register);
-    return { handle: (handler) => worker.handle(this.applyPolicy(handler, this.policy)) };
+    return { handle: (handler) => worker.handle(this.prepare(handler)) };
   }
 
   handle<H>(handler: Handler<T, C, H>): Eff<void, S | H> {
-    return this.target.handle(this.applyPolicy(handler, this.policy));
+    return this.target.handle(this.prepare(handler));
   }
 }

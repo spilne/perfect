@@ -87,7 +87,7 @@ export { TestQueue, TestQueueError } from "./test-queue.js";
 export { AdaptiveConcurrency, type AdaptiveOptions } from "./adaptive-concurrency.js";
 export { workerInteger, workerInterval, WorkerConfigError } from "./worker-settings.js";
 export { WorkerPlan, type WorkerAppBuilder } from "./worker-plan.js";
-export { BrokerQueue, BrokerError } from "./broker-queue.js";
+export { BrokerQueue, BrokerError, type Quarantine } from "./broker-queue.js";
 export { sqsQueue } from "./sqs.js";
 export { jetStreamQueue } from "./jetstream.js";
 export { rabbitQueue } from "./rabbitmq.js";

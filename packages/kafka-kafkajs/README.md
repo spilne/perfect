@@ -28,4 +28,9 @@ replay/seek, commits, topic administration, and managed partition lifecycle.
 `createKafkajsTopic(config, topic, partitions?)` is the convenience helper for
 creating a topic in tests, examples, or application bootstrap code.
 
+The adapter waits for the first group join before seeking. A retriable startup
+failure keeps that wait open until KafkaJS joins, disconnects or reports a
+terminal error. Use `onMissingOffset: "earliest"` for a new group that should
+resume saved progress on later runs. Use an explicit rewind for reprocessing.
+
 See [Messaging contracts and Kafka](../../documentation/16-messaging.md).

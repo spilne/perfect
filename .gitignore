@@ -31,3 +31,6 @@ docs/
 
 # swc compiled-plugin cache
 .swc/
+
+# Temporary driver bundles created by integration tests
+/packages/integration/.suite-*

@@ -204,6 +204,10 @@ export class RedisStream<T>
     });
   }
 
+  records(options?: Parameters<RedisStream<T>["subscribeAck"]>[0]) {
+    return this.subscribeAck(options);
+  }
+
   subscribeAck(params?: AcknowledgeOptions): Stream<RedisStreamEnvelope<T>, Throws<RedisError>> {
     return this.createReadStream({ group: params?.group, offset: params?.offset, autoAck: false });
   }

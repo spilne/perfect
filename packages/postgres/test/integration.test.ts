@@ -526,11 +526,11 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     const pg = PgTransactor.make({ db });
     const inbox = await PgInbox.create(db, "orders");
     const outbox = await PgQueue.create<string>(db, "outbox", { pollIntervalMs: 10 });
-    const write = inbox.once(
-      pg,
-      "id-1",
-      insertItem(pg, "inbox_orders", "one").flatMap(() => outbox.publishIn(pg, "created")),
-    );
+    const write = inbox.onceAndPublish(pg, {
+      eventId: "id-1",
+      outbox,
+      work: insertItem(pg, "inbox_orders", "one").map(() => "created"),
+    });
     const rolledBack = pg.transact(write.flatMap(() => fail("rollback")));
     expect((await rolledBack.runExit())._tag).toBe("Failure");
     expect(await countItems(sqlClient, "inbox_orders")).toBe(0);

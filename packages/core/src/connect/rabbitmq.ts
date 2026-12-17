@@ -1,4 +1,4 @@
-import { BrokerQueue } from "./broker-queue.js";
+import { type Quarantine, BrokerQueue } from "./broker-queue.js";
 import type { Codec } from "./codec.js";
 
 interface RabbitMessage {
@@ -22,17 +22,20 @@ export function rabbitQueue<T, M extends RabbitMessage>({
   channel,
   queue,
   codec,
+  quarantine,
   idleMs,
 }: {
   channel: ConfirmChannel<M>;
   queue: string;
   codec: Codec<T>;
+  quarantine?: Quarantine;
   idleMs?: number;
 }) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   return new BrokerQueue({
     name: "RabbitMQ",
     codec,
+    quarantine,
     idleMs,
     send: (body) =>
       new Promise<void>((resolve, reject) => {

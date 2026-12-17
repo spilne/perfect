@@ -1,5 +1,6 @@
 import {
   Entities,
+  fromPromise,
   TaggedError,
   acquireRelease,
   awaitFiber,
@@ -13,6 +14,14 @@ import {
   type Reply,
   type Throws,
 } from "@spilne/perfect-core";
+import {
+  Partition,
+  StageId,
+  TopologyId,
+  TopologyInstanceId,
+  workerInteger,
+  type PartitionedStateBackend,
+} from "@spilne/perfect-core/connect";
 import type { Gossip, Member } from "./gossip.js";
 import { HashRing } from "./hash-ring.js";
 import type { Multiplexer } from "./multiplexer.js";
@@ -23,7 +32,7 @@ export type ShardFrame<C, R> =
   | { type: "ask" | "tell"; key: string; command: C }
   | { type: "reply"; value: R }
   | { type: "accepted" }
-  | { type: "error"; reason: "moved" | "rejected" };
+  | { type: "error"; reason: "moved" | "rejected" | "unavailable" };
 
 export class ShardError extends TaggedError("ShardError")<{
   reason: "unavailable" | "timeout" | "moved" | "rejected" | "protocol";
@@ -93,7 +102,16 @@ function make<Meta, State, C, R, E = never>(
             : local
                 .tell(key, { command, reply: () => succeed(undefined) })
                 .map((): Frame => ({ type: "accepted" }));
-        return work.catch(() => succeed<Frame>({ type: "error", reason: "rejected" }));
+        return work.catch((cause) =>
+          succeed<Frame>({
+            type: "error",
+            reason:
+              cause instanceof ShardError &&
+              (cause.reason === "moved" || cause.reason === "unavailable")
+                ? cause.reason
+                : "rejected",
+          }),
+        );
       };
       const first = (channel: Connection<Frame>): Result<Frame> =>
         channel.messages
@@ -163,4 +181,68 @@ function make<Meta, State, C, R, E = never>(
   );
 }
 
-export const ShardedEntities = { make };
+export interface DurableShardOptions<Meta, State, C, R> extends Omit<
+  ShardOptions<Meta, undefined, C, R, never>,
+  "behavior"
+> {
+  namespace: string;
+  backend: PartitionedStateBackend<State>;
+  leaseMs: number;
+  initial(key: string): State;
+  transition(state: State, command: C, key: string): { state: State; reply: R };
+}
+
+/** Acquire a fresh fenced lease for each command. A moved actor can therefore recover
+ * from the shared store without depending on the previous process for a handoff.
+ */
+function durable<Meta, State, C, R>(
+  options: DurableShardOptions<Meta, State, C, R>,
+): Eff<ShardedEntities<C, R>, never> {
+  const { backend, namespace, leaseMs } = options;
+  workerInteger("leaseMs", leaseMs);
+  if (!namespace.trim()) throw new TypeError("Expected a shard namespace");
+  const topologyId = TopologyId("shard/" + encodeURIComponent(namespace));
+  return make<Meta, undefined, C, R, ShardError>({
+    ...options,
+    behavior: (key) => ({
+      initial: undefined,
+      receive: (_, { command, reply }) =>
+        fromPromise(
+          async () => {
+            const scope = {
+              topologyId,
+              stageId: StageId("key/" + encodeURIComponent(key)),
+              partition: Partition(0),
+            };
+            const lease = await backend.acquire({
+              scope,
+              leaseMs,
+              ownerId: TopologyInstanceId(crypto.randomUUID()),
+            });
+            if (!lease) throw error("unavailable");
+            try {
+              const snapshot = await backend.load(lease);
+              if (!snapshot) throw error("moved");
+              const state = snapshot.values.has("state")
+                ? snapshot.values.get("state")!
+                : options.initial(key);
+              const next = options.transition(state, command, key);
+              const result = await backend.commit({
+                lease,
+                mutations: [{ type: "put", key: "state", value: next.state }],
+              });
+              if (result !== "committed") throw error("moved");
+              return next.reply;
+            } finally {
+              await backend.release(lease);
+            }
+          },
+          (cause) => (cause instanceof ShardError ? cause : error("rejected")),
+        )
+          .flatMap(reply)
+          .map(() => undefined),
+    }),
+  });
+}
+
+export const ShardedEntities = { make, durable };

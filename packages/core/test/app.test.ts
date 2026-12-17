@@ -239,3 +239,48 @@ test("a finalizer defect does not hide the original typed failure", async () => 
   await handle.exit;
   expect(handle.diagnostics().issues.map(({ code }) => code)).toEqual(["typed-failure", "defect"]);
 });
+
+test("missing dependency diagnostics identify the remedy without logging service names", async () => {
+  const tag = service<string>()("private-db");
+  // Untyped consumers can bypass the compile-time requirement.
+  // @ts-expect-error missing service
+  const handle = tag.get.app().start();
+  await handle.exit;
+  const hints = handle.diagnostics().issues;
+  expect(hints.map((item) => item.code)).toEqual(["missing-service"]);
+  expect(JSON.stringify(hints)).not.toContain("private-db");
+});
+
+test("adaptive retries publish exhausted records before acknowledgement", async () => {
+  const jobs = new TestQueue([1, 2]);
+  const failed: number[] = [];
+  let attempts = 0;
+  const app = jobs
+    .worker()
+    .adaptive({ min: 1, max: 2, targetMs: 10, samples: 1 })
+    .retry(Retry.recurs(1))
+    .deadLetter({
+      publish: (value) =>
+        sync(() => {
+          expect(jobs.pending).toContain(value);
+          failed.push(value);
+        }),
+    })
+    .drainWithin("1s")
+    .handle((value) => {
+      attempts++;
+      return value === 1 ? fail("bad") : succeed(value);
+    });
+  await app.orDie().run();
+  expect(attempts).toBe(3);
+  expect(failed).toEqual([1]);
+  expect(jobs.pending).toEqual([]);
+  const retry = new TestQueue([3]);
+  const result = await retry
+    .worker()
+    .deadLetter({ publish: () => fail("offline") })
+    .handle(() => fail("bad"))
+    .runExit();
+  expect(result).toMatchObject({ _tag: "Failure", cause: { error: "offline" } });
+  expect(retry.pending).toEqual([3]);
+});

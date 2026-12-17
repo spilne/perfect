@@ -9,7 +9,7 @@ import {
   Cont,
   Op,
 } from "./eff.js";
-import { type Context, emptyContext, mergeContexts } from "./service.js";
+import { MissingServiceDefect, type Context, emptyContext, mergeContexts } from "./service.js";
 import {
   Fiber,
   FiberState,
@@ -457,7 +457,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         if (val === undefined) {
           cur = new Suspend(
             Op.Fail,
-            Cause.die(new Error(`Service not provided: ${key.description}`)),
+            Cause.die(new MissingServiceDefect(key.description ?? "unknown")),
             null,
           );
         } else {

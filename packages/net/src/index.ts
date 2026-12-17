@@ -53,6 +53,7 @@ export { WebSocketClient, type WebSocketOptions } from "./websocket.js";
 export {
   ShardedEntities,
   ShardError,
+  type DurableShardOptions,
   type ShardOptions,
   type ShardFrame,
   type ShardMessage,

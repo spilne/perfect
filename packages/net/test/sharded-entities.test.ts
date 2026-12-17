@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { all, eff, fail, scoped, succeed, sync } from "@spilne/perfect-core";
+import { all, fromPromise, eff, fail, scoped, succeed, sync } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import {
   BinaryCodec,
@@ -79,6 +79,65 @@ test("shard channels correlate concurrent replies and retire former owners", asy
       expect(yield* client.ask(key, 1)).toBe(1);
       members = [];
       expect((yield* client.ask(key, 1).exit())._tag).toBe("Failure");
+    }),
+  )
+    .orDie()
+    .run();
+});
+
+import { InMemoryPartitionedState, type PartitionStateCommit } from "@spilne/perfect-core/connect";
+
+test("durable shards recover after a move and fence a writer paused across lease loss", async () => {
+  const paused = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  class Store extends InMemoryPartitionedState<number> {
+    override async commit(change: PartitionStateCommit<number>) {
+      const mutation = change.mutations[0];
+      if (mutation?.type === "put" && mutation.value === 100) {
+        await this.release(change.lease);
+        paused.resolve();
+        await resume.promise;
+      }
+      return super.commit(change);
+    }
+  }
+  const backend = new Store();
+  const start = (id: string) => {
+    const self: Member<null> = {
+      id,
+      address: { host: id, port: 8000 },
+      incarnation: 0,
+      state: "alive",
+      metadata: null,
+    };
+    return ShardedEntities.durable({
+      gossip: { self: succeed(self), members: succeed([self]), changes: Stream.empty<never>() },
+      namespace: "counters",
+      leaseMs: 3000,
+      timeoutMs: 2000,
+      backend,
+      peer: () => fail(new ShardError({ reason: "unavailable", message: "offline" })),
+      initial: () => 0,
+      transition: (state: number, command: number) => ({
+        state: state + command,
+        reply: state + command,
+      }),
+    });
+  };
+  await scoped(
+    eff(function* () {
+      const old = yield* start("old");
+      const next = yield* start("new");
+      expect(yield* old.ask("key", 3)).toBe(3);
+      const stale = old.ask("key", 97).runExit();
+      yield* fromPromise(() => paused.promise, String);
+      expect(yield* next.ask("key", 4)).toBe(7);
+      resume.resolve();
+      expect(yield* fromPromise(() => stale, String)).toMatchObject({
+        _tag: "Failure",
+        cause: { error: { reason: "moved" } },
+      });
+      expect(yield* next.ask("key", 0)).toBe(7);
     }),
   )
     .orDie()

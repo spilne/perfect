@@ -280,6 +280,10 @@ export class PgQueue<T>
     });
   }
 
+  records(options?: Parameters<PgQueue<T>["subscribeAck"]>[0]) {
+    return this.subscribeAck(options);
+  }
+
   subscribeAck(params?: {
     group?: ConsumerGroup;
     vtSeconds?: number;

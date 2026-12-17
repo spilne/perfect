@@ -289,9 +289,11 @@ const outbox = await PgQueue.create<Order>(db, "billing_events");
 
 const saveOnce = (order: Order) =>
   pg.transact(
-    inbox.once(pg, order.eventId,
-      saveOrderIn(pg, order).flatMap(() => outbox.publishIn(pg, order)),
-    ),
+    inbox.onceAndPublish(pg, {
+      eventId: order.eventId,
+      work: saveOrderIn(pg, order).map(() => order),
+      outbox,
+    }),
   );
 
 // Run the relay in a supervised worker process.

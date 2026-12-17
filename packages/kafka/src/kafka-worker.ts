@@ -17,6 +17,9 @@ import {
   workerInterval,
   WorkerDrain,
   WorkerPlan,
+  AdaptiveConcurrency,
+  type AdaptiveOptions,
+  type Sinkable,
   type DrainingWorker,
   WorkerStats,
   type WorkerHealth,
@@ -91,6 +94,16 @@ export class KafkaWorkerBuilder<T> {
     worker.recovery = this.recovery;
     worker.monitoring = this.monitoring;
     return worker;
+  }
+  adaptive(options: AdaptiveOptions) {
+    const controller = new AdaptiveConcurrency(options);
+    return WorkerPlan.from<T, Throws<KafkaError>, KafkaRecordMetadata>(
+      this.parallel(options.max),
+      controller,
+    );
+  }
+  deadLetter<D>(sink: Pick<Sinkable<T, D>, "publish">) {
+    return this.plan().deadLetter(sink);
   }
   private plan() {
     return WorkerPlan.from<T, Throws<KafkaError>, KafkaRecordMetadata>(this);

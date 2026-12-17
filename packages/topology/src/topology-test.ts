@@ -2,6 +2,7 @@ import { deepStrictEqual, strictEqual } from "node:assert";
 import { Cause, fail, resolveMs, succeed, sync, type DurationInput } from "@spilne/perfect-core";
 import {
   ConsumerGroup,
+  InMemoryPartitionedState,
   type Acknowledgeable,
   type Streamable,
   type Sinkable,
@@ -16,6 +17,23 @@ export type TestSource<T> = Streamable<T, unknown> & Acknowledgeable<T, unknown>
 /** Bind the real endpoints by identity. Only the transformation functions run. */
 export class TopologyTest<T, U> {
   private time = 0;
+  private readonly crashes = new Set<number>();
+  private replay?: number;
+
+  /** Stop after the most recently published record commits, before its source ack. */
+  crashBeforeAck() {
+    if (!this.records.length) throw new Error("Publish a record before simulating a crash");
+    this.crashes.add(this.records.length - 1);
+    return this;
+  }
+
+  /** Rewind once after processing the script. Offsets remain stable across attempts. */
+  replayFrom(index: number) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= this.records.length)
+      throw new RangeError("Invalid replay offset");
+    this.replay = index;
+    return this;
+  }
   private readonly records: { value: T; timestamp: number }[] = [];
   private readonly expected: U[] = [];
   private checkOutput = false;
@@ -70,18 +88,29 @@ export class TopologyTest<T, U> {
   async run() {
     const items = this.records.slice();
     const outputs: U[] = [];
+    const backend = new InMemoryPartitionedState();
+    const crashes = new Set(this.crashes);
+    const crash = new Error("Simulated loss of acknowledgement");
+    const checkpoints: number[] = [];
+    let replay = this.replay;
+    let start = 0;
+    let attempts = 0;
+    const acknowledgedThisRun = new Set<number>();
     const acked = new Set<number>();
     const input: TestSource<T> = {
       codec: this.source.codec,
       subscribe: () => Stream.fromArray(items.map((item) => item.value)),
       subscribeAck: () =>
         Stream.fromArray(
-          items.map(({ value, timestamp }, index) => ({
+          items.slice(start).map(({ value, timestamp }, relative) => ({
             value,
-            metadata: { partition: 0, offset: String(index), timestamp },
+            metadata: { partition: 0, offset: String(start + relative), timestamp },
             ack: () =>
               sync(() => {
-                if (acked.has(index)) throw new Error("Duplicate acknowledgement");
+                const index = start + relative;
+                if (crashes.delete(index)) throw crash;
+                if (acknowledgedThisRun.has(index)) throw new Error("Duplicate acknowledgement");
+                acknowledgedThisRun.add(index);
                 acked.add(index);
               }),
             nack: () => succeed(undefined),
@@ -120,29 +149,49 @@ export class TopologyTest<T, U> {
       sink: capture(terminal.sink),
       routes: terminal.routes?.map((route) => ({ ...route, sink: capture(route.sink) })),
     };
-    const handle = await TopologyRunner.run(
-      new BuiltTopology({ nodes: [parent, sink], sinks: [sink] }),
-      {
+    const graph = new BuiltTopology({ nodes: [parent, sink], sinks: [sink] });
+    for (;;) {
+      attempts++;
+      acknowledgedThisRun.clear();
+      const handle = await TopologyRunner.run(graph, {
         group: ConsumerGroup("test"),
+        partitionedStateBackend: backend,
         ackBatchSize: 1,
         stateClock: (metadata) => Number(metadata?.timestamp),
-      },
-    );
-    try {
-      const exits = await handle.awaitExit();
-      const failed = exits.find((exit) => exit._tag === "Failure");
-      if (this.failure) {
-        if (!failed) throw new Error("Expected topology failure");
-        deepStrictEqual(Cause.squash(failed.cause), this.failure.error);
-      } else if (failed) throw Cause.squash(failed.cause);
-      if (this.checkOutput) deepStrictEqual(outputs, this.expected);
-      if (this.committed !== undefined)
-        strictEqual(acked.size, this.committed, "Unexpected acknowledgement count");
-      const pending = items.filter((_, index) => !acked.has(index)).map((item) => item.value);
-      if (this.noPending) deepStrictEqual(pending, []);
-      return { outputs, committed: acked.size, pending, metrics: handle.metrics() };
-    } finally {
-      await handle.shutdown();
+      });
+      try {
+        const exits = await handle.awaitExit();
+        const failed = exits.find((exit) => exit._tag === "Failure");
+        if (failed && Cause.squash(failed.cause) === crash) {
+          start = items.findIndex((_, i) => !acked.has(i));
+          checkpoints.push(start);
+          continue;
+        }
+        if (!failed && replay !== undefined) {
+          start = replay;
+          replay = undefined;
+          continue;
+        }
+        if (this.failure) {
+          if (!failed) throw new Error("Expected topology failure");
+          deepStrictEqual(Cause.squash(failed.cause), this.failure.error);
+        } else if (failed) throw Cause.squash(failed.cause);
+        if (this.checkOutput) deepStrictEqual(outputs, this.expected);
+        if (this.committed !== undefined)
+          strictEqual(acked.size, this.committed, "Unexpected acknowledgement count");
+        const pending = items.filter((_, index) => !acked.has(index)).map((item) => item.value);
+        if (this.noPending) deepStrictEqual(pending, []);
+        return {
+          outputs,
+          committed: acked.size,
+          pending,
+          metrics: handle.metrics(),
+          attempts,
+          checkpoints,
+        };
+      } finally {
+        await handle.shutdown();
+      }
     }
   }
 }

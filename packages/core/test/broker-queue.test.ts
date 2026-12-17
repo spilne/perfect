@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fail, succeed } from "../src";
+import { fail, sleep, succeed } from "../src";
 import { BrokerQueue, jetStreamQueue, rabbitQueue, sqsQueue } from "../src/connect";
 
 const codec = {
@@ -119,6 +119,7 @@ test("JetStream closes the batch and treats an unconfirmed ack as a worker failu
             subject: "jobs",
             string: () => "1",
             nak: () => {},
+            working: () => {},
             ackAck: async () => false,
           };
         },
@@ -133,4 +134,89 @@ test("JetStream closes the batch and treats an unconfirmed ack as a worker failu
   expect((await handle.exit)._tag).toBe("Failure");
   expect(handle.metrics()).toMatchObject({ handled: 1, ackFailures: 1 });
   expect(closed).toBe(1);
+});
+
+test("quarantine must succeed before settling a malformed delivery", async () => {
+  const actions: string[] = [];
+  let reads = 0;
+  const q = new BrokerQueue({
+    name: "test",
+    codec,
+    send: async () => {},
+    quarantine: async ({ body }) => {
+      actions.push("saved:" + body);
+    },
+    receive: async () =>
+      [reads++ === 0 ? "?" : "1"].map((body) => ({
+        body,
+        metadata: {},
+        ack: () => {
+          actions.push("ack");
+        },
+        nack: () => {
+          actions.push("nack");
+        },
+      })),
+  });
+  const result = await q
+    .records()
+    .map((record) => record.value)
+    .take(1)
+    .toArray()
+    .orDie()
+    .run();
+  expect(result).toEqual([1]);
+  expect(actions.slice(0, 2)).toEqual(["saved:?", "ack"]);
+  const rejected = new BrokerQueue({
+    name: "test",
+    codec,
+    send: async () => {},
+    quarantine: async () => {
+      throw new Error("offline");
+    },
+    receive: async () => [
+      {
+        body: "?",
+        metadata: {},
+        ack: () => {
+          actions.push("ack");
+        },
+        nack: () => {
+          actions.push("nack");
+        },
+      },
+    ],
+  });
+  expect(await rejected.records().take(1).drain().runExit()).toMatchObject({
+    _tag: "Failure",
+    cause: { error: { operation: "quarantine" } },
+  });
+  expect(actions.at(-1)).toBe("nack");
+});
+
+test("SQS renewal failure interrupts work and releases the same receipt without deleting it", async () => {
+  const actions: string[] = [];
+  const q = sqsQueue({
+    queueUrl: "orders",
+    codec,
+    autoRenewSeconds: 1,
+    client: {
+      sendMessage: async () => {},
+      receiveMessage: async ({ VisibilityTimeout }) => {
+        actions.push("lease:" + VisibilityTimeout);
+        return { Messages: [{ Body: "1", ReceiptHandle: "token" }] };
+      },
+      deleteMessage: async () => actions.push("delete"),
+      changeMessageVisibility: async ({ ReceiptHandle, VisibilityTimeout }) => {
+        actions.push(ReceiptHandle + ":" + VisibilityTimeout);
+        if (VisibilityTimeout > 0) throw new Error("lost");
+      },
+    },
+  });
+  const result = await q
+    .worker()
+    .handle(() => sleep("1m"))
+    .runExit({ signal: AbortSignal.timeout(4000) });
+  expect(result).toMatchObject({ _tag: "Failure", cause: { error: { operation: "renew" } } });
+  expect(actions).toEqual(["lease:1", "token:1", "token:0"]);
 });

@@ -1,5 +1,5 @@
 import type { WorkerHealth } from "./connect/worker-health.js";
-import type { ServiceTag, ProvidedService } from "./service.js";
+import { MissingServiceDefect, type ServiceTag, type ProvidedService } from "./service.js";
 import { Cause } from "./cause.js";
 import { suspend } from "./constructors.js";
 import type { Eff, EffectCheck, ErrorsOf, ExcludeTags, ExitErrors, Throws } from "./eff.js";
@@ -29,6 +29,8 @@ const hints = {
   "sample-failed": "Check the worker monitor and its access to queue or broker statistics.",
   "metrics-unavailable": "Check the registered metrics reader for exceptions.",
   "typed-failure": "Inspect the exit cause and handle expected errors with catchTag or catch.",
+  "missing-service":
+    "Inspect the exit cause for the missing service and supply it with app.provide(tag, implementation).",
   defect: "Inspect the exit cause for unexpected exceptions, including finalizer failures.",
 } as const;
 
@@ -145,6 +147,7 @@ export class App<A, S> {
     let readerFailed = false;
     let typedFailure = false;
     let defect = false;
+    let missing = false;
     const metrics = (): AppMetrics | null => {
       if (read)
         try {
@@ -165,6 +168,7 @@ export class App<A, S> {
         if (sample.sampleError !== undefined) (problems ??= []).push(issue("sample-failed"));
       }
       if (typedFailure) (problems ??= []).push(issue("typed-failure"));
+      if (missing) (problems ??= []).push(issue("missing-service"));
       if (defect) (problems ??= []).push(issue("defect"));
       return problems ?? noIssues;
     };
@@ -218,7 +222,12 @@ export class App<A, S> {
             : "failed";
       if (state === "failed" && result._tag === "Failure" && (observe || onState)) {
         typedFailure = Cause.hasFail(result.cause);
-        defect = Cause.hasDie(result.cause);
+        if (Cause.hasDie(result.cause)) {
+          for (const reason of Cause.defects(result.cause)) {
+            if (reason instanceof MissingServiceDefect) missing = true;
+            else defect = true;
+          }
+        }
       }
       finished = performance.now();
       metrics();

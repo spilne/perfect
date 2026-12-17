@@ -200,20 +200,23 @@ Log the instance name alongside each sample to correlate deployments.
 
 ## Choosing a consumer
 
-All three methods return a Perfect `Stream`. Compose them with `evalMap`,
+These methods return a Perfect `Stream`. Compose them with `evalMap`,
 `take`, `toArray` or `drain`. See the [stream examples](../../documentation/16-messaging.md#choose-a-consumer-stream).
 
 - Use `processPartitioned` for projections, billing, or writes that must stay in Kafka order.
   Put every required write inside the handler. Returning successfully acknowledges the record.
   A handler failure fails the stream and leaves that record available for replay.
-- Use `subscribeAck` for manual acknowledgement or custom scheduling. Keep the original
+- Use `partitionedRecords()` for a stream of partition streams. Process each with
+  `evalMap`, acknowledge after writing and call `parJoinUnbounded()` on the outer stream.
+  A full partition queue slows the shared reader. Use `processPartitioned` for bounded concurrency.
+- Use `records()` (also available as `subscribeAck()`) for manual acknowledgement or custom scheduling. Keep the original
   envelope when processing out of order so the consumer can distinguish a missing record
   from a gap in a compacted log.
 - Use `subscribe` for decoded values when driver-managed offset handling is sufficient.
   `partitions` filters delivered records locally. It does not change broker assignment,
   and the driver may advance offsets for filtered records.
 
-One subscription uses one group member. Each assigned partition runs at most one handler
+With `processPartitioned`, one subscription uses one group member. Each assigned partition runs at most one handler
 at a time. `concurrency` bounds active handlers, while `maxInFlight` bounds active and
 waiting jobs together (default `Math.max(64, concurrency)`). A long run from one partition
 can fill that window and delay other partitions. Results from different partitions interleave.

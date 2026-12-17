@@ -79,3 +79,31 @@ test("advancing time expires keyed state independently of input chunking", async
     .expectOutput(1, 2, 1)
     .run();
 });
+
+test("checkpoint recovery skips committed inputs after lost acks and manual replay", async () => {
+  const graph = StreamTopology.source(source)
+    .keyBy(() => "counter")
+    .process(
+      {
+        init: () => 0,
+        process: (n: number, value) => ({ state: n + value, emit: n + value }),
+      },
+      { name: "total" },
+    )
+    .to(sink);
+  const result = await graph
+    .test(source, sink)
+    .publish(2)
+    .crashBeforeAck()
+    .publish(3)
+    .crashBeforeAck()
+    .advanceBy("2s")
+    .publish(4)
+    .replayFrom(0)
+    .expectOutput(2, 5, 9)
+    .expectNoPending()
+    .expectCommitted(3)
+    .run();
+  expect(result.attempts).toBe(4);
+  expect(result.checkpoints).toEqual([0, 1]);
+});

@@ -1,4 +1,4 @@
-import { BrokerQueue, type Delivery } from "./broker-queue.js";
+import { type Quarantine, BrokerQueue, type Delivery } from "./broker-queue.js";
 import type { Codec } from "./codec.js";
 import { workerInterval } from "./worker-settings.js";
 
@@ -8,6 +8,7 @@ interface Message {
   string(): string;
   ackAck(): Promise<boolean>;
   nak(): void;
+  working(): void;
 }
 interface PullConsumer {
   fetch(options: {
@@ -20,19 +21,25 @@ export function jetStreamQueue<T>({
   subject,
   consumer,
   codec,
+  quarantine,
   expiresMs = 1000,
+  renewEveryMs,
 }: {
   client: { publish(subject: string, data: Uint8Array): Promise<unknown> };
   subject: string;
   consumer: PullConsumer;
   codec: Codec<T>;
+  quarantine?: Quarantine;
   expiresMs?: number;
+  renewEveryMs?: number;
 }) {
   workerInterval("expiresMs", expiresMs, 1000);
   const encoder = new TextEncoder();
   return new BrokerQueue({
     name: "JetStream",
+    renewEveryMs,
     codec,
+    quarantine,
     send: (body) => client.publish(subject, encoder.encode(body)),
     async receive(slots, signal) {
       const batch = await consumer.fetch({ max_messages: slots, expires: expiresMs });
@@ -50,6 +57,7 @@ export function jetStreamQueue<T>({
                 throw new Error("JetStream did not confirm acknowledgement");
             },
             nack: () => msg.nak(),
+            renew: () => msg.working(),
           });
         }
         return deliveries;

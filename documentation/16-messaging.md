@@ -16,6 +16,7 @@ failure types.
 | --- | --- | --- |
 | Inspect Kafka values | `topic.subscribe()` | No application-controlled checkpoint |
 | Process Kafka partitions in order | `topic.processPartitioned({ concurrency: 8 }, saveOrder)` | After the handler succeeds, before the result reaches downstream steps |
+| Compose one stream per Kafka partition | `topic.partitionedRecords()` | After you call `record.ack()` inside each partition |
 | Control acknowledgement yourself | `source.subscribeAck()` | When your effect calls `delivery.ack()` |
 | Read disposable queue values | `queue.subscribe()` | PGMQ pops the message. Redis consumer groups and the broker queues below auto-acknowledge. |
 
@@ -24,7 +25,7 @@ and acknowledgement in one `evalMap`. Apply `take` to the processed results
 so the subscription stays open through the last acknowledgement.
 
 ```ts
-const saved = orders.subscribeAck().evalMap(delivery =>
+const saved = orders.records().evalMap(delivery =>
   saveOrder(delivery.value)
     .flatMap(() => delivery.ack())
     .map(() => delivery.value.id),
@@ -37,6 +38,59 @@ Kafka acknowledgement makes an offset eligible for a commit. A restart can
 still replay records before the next broker commit. Use `processPartitioned`
 for parallel Kafka handlers and `.worker().parallel(n)` for independent
 queue deliveries.
+
+### Compose streams per Kafka partition
+
+Use `subscribe().map(decode).evalMap(enrich)` for a value feed.
+When you need the offset, `records()` is the concrete adapter shorthand for
+`subscribeAck()`. Each element carries the value, metadata and acknowledgement.
+Mapping to the value alone discards the acknowledgement.
+
+Like [FS2 Kafka](https://typelevel.org/fs2-kafka/docs/consumers),
+`partitionedRecords()` returns a stream of streams. One subscription shares
+one consumer. Each inner stream starts on its first record and ends on
+revocation. Use sequential `evalMap` inside and join all partitions outside.
+
+```ts
+const saved = orders.partitionedRecords({ onMissingOffset: "earliest", bufferPerPartition: 32 })
+  .map(partition =>
+    partition.evalMap(record =>
+      saveOrder(record.value)
+        .flatMap(() => record.ack())
+        .map(() => record.value.id),
+    ),
+  )
+  .parJoinUnbounded();
+
+const ids = await saved.take(100).toArray().orDie().run();
+```
+
+Consume every inner stream once. A full partition queue backpressures the
+shared reader. A bounded join can stall if long-lived partitions occupy
+every slot. For a fixed handler limit use `processPartitioned`. Apply `take`
+after joining. Ending a partition early can fail the next delivery, and
+filtering out an unacknowledged record can block later commits. A rebalance
+can overlap an in-flight write, so make writes idempotent.
+
+### Handle slow writes and failed deliveries
+
+```ts
+import { Retry } from "@spilne/perfect-core";
+
+const worker = orders.worker()
+  .adaptive({ min: 2, max: 12, targetMs: 200 })
+  .retry(Retry.exponential("100ms").limit(3))
+  .timeout("5s")
+  .deadLetter(review)
+  .drainWithin("30s")
+  .handle(saveOrder);
+```
+
+Adaptive limits control active handlers. The worker can still admit up to
+the configured maximum. Each attempt gets its own timeout. When attempts
+run out, the worker publishes the original value to `review` before
+acknowledging it. If publication fails, the input remains eligible for replay.
+A crash between publication and acknowledgement can duplicate the review event.
 
 ## SQS, JetStream and RabbitMQ
 
@@ -62,18 +116,26 @@ const result = await app.runExit();
 - `sqsQueue({ client, queueUrl, codec })` takes the aggregated
   [AWS SDK v3 SQS client](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/client/sqs/)
   for a standard queue. Acknowledgement deletes the receipt. Negative
-  acknowledgement resets visibility. Set the visibility timeout above the
-  entire processing and retry budget. The adapter does not renew leases.
+  acknowledgement resets visibility. Set `autoRenewSeconds: 60` to request
+  60 seconds of visibility and renew it every 30 seconds during worker processing.
+  Stay within the [SQS visibility budget](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibility.html)
+  of 12 hours from receipt, including extensions.
 - `jetStreamQueue({ client, consumer, subject, codec })` takes a JetStream
   client and an explicit-ack pull consumer from `@nats-io/jetstream`. Use a
   durable consumer for replay. A worker pulls up to its parallelism per
   batch and may wait up to `expiresMs` for the batch to fill. Allow for
-  that wait in the acknowledgement deadline.
+  that wait in the acknowledgement deadline. Set `renewEveryMs` below the
+  deadline to send progress updates during worker processing.
 - `rabbitQueue({ channel, queue, codec })` takes an
   [amqplib confirm channel](https://amqp-node.github.io/amqplib/channel_api.html#confirmchannel)
   and a declared queue. Publishing waits for a broker confirmation.
   The adapter polls with `get` and sleeps for `idleMs` when empty. Use a
   dedicated channel so shutdown can release any outstanding deliveries.
+
+Renewal runs in workers only. A renewal failure interrupts processing.
+For malformed JSON or codec failures, supply an async `quarantine({ body, metadata, cause })`
+callback. The adapter acknowledges only after quarantine succeeds. Keep
+raw bodies out of logs and make quarantine writes safe to repeat.
 
 These queues bind the destination at construction. They do not support
 log offsets or changing groups per subscription. With `subscribeAck()`,
