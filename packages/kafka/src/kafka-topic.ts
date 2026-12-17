@@ -75,6 +75,7 @@ export interface KafkaAckOptions extends AcknowledgeOptions {
   readonly monitor?: KafkaMonitorOptions;
   readonly commitIntervalMs?: number;
   readonly autoCommit?: boolean;
+  readonly restartOnCrash?: boolean;
   readonly fromBeginning?: boolean;
 }
 
@@ -310,7 +311,11 @@ export class KafkaTopic<T>
       workerInterval("monitor.intervalMs", params.monitor.intervalMs ?? 10000);
       workerInterval("monitor.stallAfterMs", params.monitor.stallAfterMs ?? 60000);
     }
-    const consumer = kafka.consumer({ groupId, ...consumerOptions });
+    const consumer = kafka.consumer({
+      groupId,
+      ...consumerOptions,
+      ...(params?.restartOnCrash === undefined ? {} : { restartOnCrash: params.restartOnCrash }),
+    });
     const monitor =
       params?.monitor &&
       new SubscriptionMonitor({ ...params.monitor, topic, group: groupId, kafka, consumer });

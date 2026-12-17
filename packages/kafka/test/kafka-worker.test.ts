@@ -14,6 +14,7 @@ import {
 const topic = TopicName("orders");
 const transient = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
 function setup(failures: number, failCommit = false, live = false) {
+  const restartSettings: (boolean | undefined)[] = [];
   const events: string[] = [];
   const disconnected = Promise.withResolvers<void>();
   const kafka: KafkaClient = {
@@ -23,7 +24,8 @@ function setup(failures: number, failCommit = false, live = false) {
     producer() {
       throw new Error("consumer only");
     },
-    consumer(): KafkaConsumer {
+    consumer(options): KafkaConsumer {
+      restartSettings.push(options.restartOnCrash);
       return {
         async connect() {
           events.push("open");
@@ -53,6 +55,7 @@ function setup(failures: number, failCommit = false, live = false) {
   };
   return {
     events,
+    restartSettings,
     worker: kafkaConfig<{ id: number }>()
       .client(kafka)
       .topic(topic)
@@ -62,7 +65,7 @@ function setup(failures: number, failCommit = false, live = false) {
 }
 
 test("recovery closes the failed consumer before a new attempt and only commits successful work", async () => {
-  const { events, worker } = setup(1);
+  const { events, worker, restartSettings } = setup(1);
   const job = worker
     .recover({
       times: 2,
@@ -77,6 +80,7 @@ test("recovery closes the failed consumer before a new attempt and only commits 
       }),
     );
   await run(job.orDie());
+  expect(restartSettings).toEqual([false, false]);
   expect(events).toEqual(["open", "close", "retry 1", "open", "42 @ 0", "commit 6", "close"]);
 });
 

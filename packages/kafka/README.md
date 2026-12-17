@@ -125,6 +125,8 @@ await billing.orDie().run({ signal: stop.signal });
   before opening another. The default predicate accepts retryable driver failures
   and common network errors during subscription or commits. Use `when` to narrow
   or replace that predicate and `onRetry` to log the attempt and delay.
+  With KafkaJS, `.recover()` disables automatic driver restarts so the worker
+  owns the retry budget. KafkaJS still retries individual broker requests.
   Handler failures, cancellation and failed cleanup stop the worker.
 - `.monitor()` samples every 10 seconds by default. It reads broker offsets
   through an admin client and requires permission to read group and topic

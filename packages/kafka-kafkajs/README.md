@@ -33,4 +33,10 @@ failure keeps that wait open until KafkaJS joins, disconnects or reports a
 terminal error. Use `onMissingOffset: "earliest"` for a new group that should
 resume saved progress on later runs. Use an explicit rewind for reprocessing.
 
+When using `.worker().recover()`, Perfect restarts the subscription and
+disables KafkaJS's delayed consumer restart. With manual subscription
+supervision, set `restartOnCrash: false` for the same behavior. A resolved
+commit requires a matching KafkaJS commit event. A stopped runner can
+otherwise resolve without sending any offsets.
+
 See [Messaging contracts and Kafka](../../documentation/16-messaging.md).

@@ -27,6 +27,11 @@ export function createKafkajsClient(
     consumer(config): KafkaConsumer {
       const consumer = kafka.consumer({
         groupId: config.groupId,
+        // A delayed KafkaJS restart can rejoin after the worker has replaced
+        // the consumer and keep a partition assigned to an abandoned reader.
+        ...(config.restartOnCrash === false
+          ? { retry: { restartOnFailure: async () => false } }
+          : {}),
         sessionTimeout: config.sessionTimeout,
         heartbeatInterval: config.heartbeatInterval,
         rebalanceTimeout: config.rebalanceTimeout ?? config.maxPollInterval,
@@ -36,6 +41,7 @@ export function createKafkajsClient(
       let joining: PromiseWithResolvers<void> | undefined;
       let reportCrash: ((cause: unknown) => void) | undefined;
       consumer.on(consumer.events.CRASH, ({ payload }) => {
+        tracker.revokeAll({ lost: true });
         if (payload.restart) return;
         joining?.reject(payload.error);
         reportCrash?.(payload.error);
@@ -121,7 +127,28 @@ export function createKafkajsClient(
             joining = undefined;
           }
         },
-        commitOffsets: (offsets) => consumer.commitOffsets(offsets),
+        async commitOffsets(offsets) {
+          if (offsets.length === 0) return;
+          // A stopped KafkaJS runner can resolve commitOffsets without sending the
+          // request. Only a broker response emits COMMIT_OFFSETS before resolution.
+          const pending = new Set(
+            offsets.map(({ topic, partition, offset }) => topic + ":" + partition + ":" + offset),
+          );
+          const remove = consumer.on(consumer.events.COMMIT_OFFSETS, ({ payload }) => {
+            for (const { topic, partitions } of payload.topics)
+              for (const { partition, offset } of partitions)
+                pending.delete(topic + ":" + partition + ":" + offset);
+          });
+          try {
+            await consumer.commitOffsets(offsets);
+            if (pending.size)
+              throw Object.assign(new Error("KafkaJS stopped before confirming offsets"), {
+                retriable: true,
+              });
+          } finally {
+            remove();
+          }
+        },
         seek: (params) => consumer.seek(params),
         onSignal(listener) {
           const heartbeat = consumer.on(consumer.events.HEARTBEAT, () => listener("ok"));

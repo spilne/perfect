@@ -46,7 +46,8 @@ export class AssignmentTracker {
     assignments: Iterable<readonly [string, readonly number[]]>,
     generation?: number,
   ): void {
-    this.held.clear();
+    // KafkaJS can rejoin directly after UNKNOWN_MEMBER_ID, without REBALANCING.
+    this.revokeAll({ lost: true });
     for (const [topic, partitions] of assignments) {
       this.held.set(topic, new Set(partitions));
       this.notify(this.assignedListeners, topic, partitions, generation);
@@ -65,9 +66,9 @@ export class AssignmentTracker {
   }
 
   /** A rebalance started, or the consumer is closing: we lose everything. */
-  revokeAll(): void {
+  revokeAll(options?: { lost: boolean }): void {
     for (const [topic, partitions] of this.held) {
-      this.notify(this.revokedListeners, topic, [...partitions]);
+      this.notify(this.revokedListeners, topic, [...partitions], undefined, options?.lost);
     }
     this.held.clear();
   }

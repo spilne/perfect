@@ -5,7 +5,7 @@ import { test, expect } from "bun:test";
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
 import { run, sleep, runExit } from "@spilne/perfect-core";
-import { TopicName, GroupId, kafkaConfig } from "@spilne/perfect-kafka";
+import { TopicName, GroupId, kafkaConfig, type KafkaHealth } from "@spilne/perfect-kafka";
 import { createKafkajsTopic, createKafkajsClient } from "@spilne/perfect-kafka-kafkajs";
 import { withApacheKafka, withKafka, uniqueName, eventually } from "../src/infra";
 
@@ -136,11 +136,24 @@ if (process.env.KAFKA_CHAOS === "1") {
             .orDie(),
         );
         const stats = new SoakStats();
+        let latest: KafkaHealth | undefined;
+        let retries = 0;
         const exit = runExit(
           orders
             .worker({ concurrency: 1, commitIntervalMs: 200 })
-            .recover()
-            .monitor({ intervalMs: 500, onSample: (sample) => stats.observe(0, sample) })
+            .recover({
+              onRetry: () => {
+                retries++;
+              },
+            })
+            .monitor({
+              intervalMs: 500,
+              stallAfterMs: 5000,
+              onSample: (sample) => {
+                latest = sample;
+                stats.observe(0, sample);
+              },
+            })
             .drainOn(stop.signal, 15000)
             .handle((n) =>
               sleep(n % 100 === 0 ? 250 : 2).map(() => {
@@ -174,12 +187,19 @@ if (process.env.KAFKA_CHAOS === "1") {
               { timeoutMs: 60000 },
             );
             for (const { value } of batch) expect(seen.has(value)).toBe(true);
-            console.log("KafkaJS restart", round, stats.report());
+            console.log("KafkaJS restart", round, { ...stats.report(), retries });
           }
+        } catch (error) {
+          console.error(
+            "Restart failed",
+            JSON.stringify({ seen: seen.size, retries, stats: stats.report(), latest }),
+          );
+          throw error;
         } finally {
           stop.abort();
           const result = await exit;
           await orders.disconnect();
+          if (result._tag === "Failure") console.error("Worker failed", result.cause);
           expect(result._tag).toBe("Success");
         }
       },

@@ -37,6 +37,7 @@ export interface KafkaRecoveryOptions {
 function transient(error: KafkaError): boolean {
   const cause = error.cause;
   if (!cause || typeof cause !== "object") return false;
+  if (cause instanceof Error && cause.name === "KafkaJSNumberOfRetriesExceeded") return true;
   if ("retriable" in cause) return cause.retriable === true;
   if ("canRetry" in cause) return cause.canRetry === true;
   return (
@@ -230,7 +231,7 @@ export class KafkaWorkerBuilder<T> {
         );
       const attempt = suspend(() =>
         this.topic
-          .processPartitioned(options, (value, metadata) =>
+          .processPartitioned({ ...options, restartOnCrash: false }, (value, metadata) =>
             handler(value, metadata).tapError((error) =>
               sync(() => {
                 handlerErrors.add(error);
