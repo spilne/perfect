@@ -31,7 +31,7 @@ import PerfectHome from "./.vitepress/theme/PerfectHome.vue"
 
 ### Serve a request
 
-- [Fetch independent data in parallel](./06-concurrency.md)
+- [Keep a profile visible during an outage](./06-concurrency.md#try-a-service-outage)
 - [Handle HTTP failures](./13-http.md)
 - [Retry a temporary failure](./08-retry-and-schedule.md)
 - [Release resources on cancellation](./07-resources-and-scopes.md)

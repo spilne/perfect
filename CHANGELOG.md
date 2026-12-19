@@ -1,5 +1,6 @@
 ### Documentation and examples
 
+- [Try a service outage](https://spilne.github.io/perfect/06-concurrency#try-a-service-outage) and compare a page that requires every result with one that displays partial data.
 - [Edit the homepage stream](https://spilne.github.io/perfect/playground) and see how filtering changes which orders count toward a limit.
 - Run the same example from the GitHub and npm quickstarts. The revised guides cover typed errors, services, retries and HTTP validation with shorter examples.
 - The runtime API is unchanged from 0.10.0.

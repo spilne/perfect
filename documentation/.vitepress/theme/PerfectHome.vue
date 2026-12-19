@@ -36,8 +36,8 @@ function state(id: number) {
         <div class="eyebrow">TypeScript effect runtime</div>
         <h1>Perfect<span>.</span></h1>
         <p>
-          See what can fail before you run your code. Handle errors by name, run tasks in parallel
-          and stream data one piece at a time.
+          Keep a page useful when an API fails. Cancel requests you no longer need. Process a stream
+          without loading it all into memory.
         </p>
         <div class="links">
           <a :href="withBase('/01-getting-started')"

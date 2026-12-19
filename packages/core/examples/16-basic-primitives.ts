@@ -4,11 +4,9 @@
 // Run: bun packages/core/examples/16-basic-primitives.ts
 
 import {
-  eff,
+  Stream,
   sync,
   sleep,
-  fork,
-  join,
   all,
   cached,
   cachedBy,
@@ -21,26 +19,17 @@ import {
 import { assertEq } from "./_assert";
 
 // >>> example: queue
-// A bounded queue: offer waits while the queue is full, take waits while it
-// is empty. close() means "no more values"; takers then fail with QueueClosed.
-const received = await eff(function* () {
-  const queue = yield* Queue.bounded<number>(2);
+const printer = await Queue.bounded<string>(2).run();
+await printer.offerAll(["invoice.pdf", "label.pdf"]).orDie().run();
 
-  const producer = yield* fork(
-    eff(function* () {
-      for (const n of [1, 2, 3, 4]) yield* queue.offer(n);
-      yield* queue.close();
-    }),
-  );
+const receiptQueued = printer.offer("receipt.pdf").orDie().run();
+const first = await printer.take().orDie().run();
+assertEq(first, "invoice.pdf");
 
-  const got: number[] = [];
-  for (let i = 0; i < 4; i++) got.push(yield* queue.take());
-  yield* join(producer);
-  return got;
-})
-  .orDie()
-  .run();
-assertEq(received, [1, 2, 3, 4]);
+await receiptQueued;
+await printer.close().run();
+const remaining = await Stream.fromQueue(printer).toArray().run();
+assertEq(remaining, ["label.pdf", "receipt.pdf"]);
 // <<< example
 
 // >>> example: semaphore
@@ -55,36 +44,25 @@ const task = (ms: number) =>
     .flatMap(() => sleep(ms))
     .flatMap(() => sync(() => void running--));
 
-await eff(function* () {
-  const permits = yield* Semaphore.make(2);
-  yield* all([10, 10, 10, 10].map((ms) => permits.withPermit(task(ms))));
-}).run();
+const permits = await Semaphore.make(2).run();
+await all([10, 10, 10, 10].map((ms) => permits.withPermit(task(ms)))).run();
 assertEq(mostAtOnce, 2);
 // <<< example
 
 // >>> example: ref
-// A Ref is a mutable cell that fibers can share safely.
-const finalCount = await eff(function* () {
-  const counter = yield* Ref.make(0);
-  yield* all(Array.from({ length: 100 }, () => counter.update((n) => n + 1)));
-  // modify returns a value and sets a new state in one step
-  const before = yield* counter.modify((n) => [n, 0] as [number, number]);
-  return [before, yield* counter.get];
-}).run();
-assertEq(finalCount, [100, 0]);
+const bytes = await Ref.make(0).run();
+const chunks = [512, 256, 128];
+await all(chunks.map((size) => bytes.update((total) => total + size))).run();
+const uploaded = await bytes.get.run();
+assertEq(uploaded, 896);
 // <<< example
 
 // >>> example: deferred
-// A Deferred is a value that will be set once, later. Fibers that await it
-// wait until someone sets it.
-const answer = await eff(function* () {
-  const ready = yield* Deferred.make<string>();
-  const waiter = yield* fork(ready.await);
-  yield* sleep(10);
-  yield* ready.succeed("done"); // returns false if it was already set
-  return yield* join(waiter);
-}).run();
-assertEq(answer, "done");
+const ready = await Deferred.make<string>().run();
+const download = ready.await.run();
+await ready.succeed("report.csv").run();
+const file = await download;
+assertEq(file, "report.csv");
 // <<< example
 
 // >>> example: cached

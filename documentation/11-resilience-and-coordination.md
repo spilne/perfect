@@ -10,6 +10,7 @@ need to respect a provider-wide request budget. Those are separate problems.
 | A page needs prices for many different SKUs | `RequestResolver` | Batch independent requests into a backend call. |
 | Too many requests per second | `RateLimiter` | Control admission over time. |
 | Too many requests in flight | `Semaphore` | Limit concurrent work with permits. |
+| A producer outruns its consumer | [Queue](#queue) | Wait for space before accepting the next item. |
 | The waiting line itself needs a cap | `Bulkhead` | Bound active and waiting work. |
 | A dependency repeatedly fails | `CircuitBreaker` | Stop sending ordinary traffic while the circuit is open. |
 
@@ -18,39 +19,40 @@ by several replicas, see the [distributed backends](./17-distributed-backends.md
 
 ## Queue
 
-A queue passes values from producers to consumers. `Queue.bounded(n)` holds
-at most `n` values: `offer` waits while it is full and `take` waits while it
-is empty, so a fast producer can't run far ahead. `Queue.unbounded()` never
-makes `offer` wait.
+A printer has room for two waiting jobs. What happens when a third file
+arrives? With a bounded queue, the third submission waits for space.
+The printer can keep working while the sender waits.
 
 <!-- @embed packages/core/examples/16-basic-primitives.ts#queue -->
 
 ```ts
-import { eff, fork, join, Queue } from "@spilne/perfect-core";
+import { Stream, Queue } from "@spilne/perfect-core";
 
-// A bounded queue: offer waits while the queue is full, take waits while it
-// is empty. close() means "no more values"; takers then fail with QueueClosed.
-const received = await eff(function* () {
-  const queue = yield* Queue.bounded<number>(2);
+const printer = await Queue.bounded<string>(2).run();
+await printer.offerAll(["invoice.pdf", "label.pdf"]).orDie().run();
 
-  const producer = yield* fork(
-    eff(function* () {
-      for (const n of [1, 2, 3, 4]) yield* queue.offer(n);
-      yield* queue.close();
-    }),
-  );
+const receiptQueued = printer.offer("receipt.pdf").orDie().run();
+const first = await printer.take().orDie().run();
+console.log(first); // → "invoice.pdf"
 
-  const got: number[] = [];
-  for (let i = 0; i < 4; i++) got.push(yield* queue.take());
-  yield* join(producer);
-  return got;
-})
-  .orDie()
-  .run();
-console.log(received); // → [1, 2, 3, 4]
+await receiptQueued;
+await printer.close().run();
+const remaining = await Stream.fromQueue(printer).toArray().run();
+console.log(remaining); // → ["label.pdf", "receipt.pdf"]
 ```
 
 <!-- @end -->
+
+Calling `.run()` starts the receipt
+submission. Waiting for it immediately would leave this example stuck
+because nothing could take the invoice. Once the printer takes that job,
+the receipt fits. Closing the queue lets the stream finish after the last
+file without anyone counting jobs.
+
+Here we control when the queue closes, so an unexpected `QueueClosed`
+would be a bug. `.orDie()` makes that bug reject the promise.
+
+Use this for work inside one process. Pending jobs disappear on restart.
 
 | API | What it does |
 | --- | --- |
@@ -72,7 +74,7 @@ and gives it back when done, even if it fails or is interrupted.
 <!-- @embed packages/core/examples/16-basic-primitives.ts#semaphore -->
 
 ```ts
-import { eff, sync, sleep, all, Semaphore } from "@spilne/perfect-core";
+import { sync, sleep, all, Semaphore } from "@spilne/perfect-core";
 
 // At most 2 tasks run at the same time; the others wait for a permit.
 let running = 0;
@@ -85,10 +87,8 @@ const task = (ms: number) =>
     .flatMap(() => sleep(ms))
     .flatMap(() => sync(() => void running--));
 
-await eff(function* () {
-  const permits = yield* Semaphore.make(2);
-  yield* all([10, 10, 10, 10].map((ms) => permits.withPermit(task(ms))));
-}).run();
+const permits = await Semaphore.make(2).run();
+await all([10, 10, 10, 10].map((ms) => permits.withPermit(task(ms)))).run();
 console.log(mostAtOnce); // → 2
 ```
 
@@ -110,17 +110,13 @@ happens as one step, so concurrent updates don't get lost.
 <!-- @embed packages/core/examples/16-basic-primitives.ts#ref -->
 
 ```ts
-import { eff, all, Ref } from "@spilne/perfect-core";
+import { all, Ref } from "@spilne/perfect-core";
 
-// A Ref is a mutable cell that fibers can share safely.
-const finalCount = await eff(function* () {
-  const counter = yield* Ref.make(0);
-  yield* all(Array.from({ length: 100 }, () => counter.update((n) => n + 1)));
-  // modify returns a value and sets a new state in one step
-  const before = yield* counter.modify((n) => [n, 0] as [number, number]);
-  return [before, yield* counter.get];
-}).run();
-console.log(finalCount); // → [100, 0]
+const bytes = await Ref.make(0).run();
+const chunks = [512, 256, 128];
+await all(chunks.map((size) => bytes.update((total) => total + size))).run();
+const uploaded = await bytes.get.run();
+console.log(uploaded); // → 896
 ```
 
 <!-- @end -->
@@ -194,18 +190,13 @@ until it is set. Use it to signal "this is ready" from one fiber to another.
 <!-- @embed packages/core/examples/16-basic-primitives.ts#deferred -->
 
 ```ts
-import { eff, sleep, fork, join, Deferred } from "@spilne/perfect-core";
+import { Deferred } from "@spilne/perfect-core";
 
-// A Deferred is a value that will be set once, later. Fibers that await it
-// wait until someone sets it.
-const answer = await eff(function* () {
-  const ready = yield* Deferred.make<string>();
-  const waiter = yield* fork(ready.await);
-  yield* sleep(10);
-  yield* ready.succeed("done"); // returns false if it was already set
-  return yield* join(waiter);
-}).run();
-console.log(answer); // → "done"
+const ready = await Deferred.make<string>().run();
+const download = ready.await.run();
+await ready.succeed("report.csv").run();
+const file = await download;
+console.log(file); // → "report.csv"
 ```
 
 <!-- @end -->

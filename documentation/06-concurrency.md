@@ -1,34 +1,128 @@
+<script setup>
+import ProfileDemo from "./.vitepress/theme/ProfileDemo.vue"
+</script>
+
 # Concurrency
 
-A profile page needs a user, their posts and a list of friends. Fetch all
-three in parallel with `all`. Each result keeps its name, even if the
-requests finish in a different order.
+The profile service returns Ada’s name. The posts service returns 503.
+Should the whole page fail, or should Ada still see her profile?
+
+## Try a service outage
+
+Choose a response below. Both versions run in your browser with
+[`MockHttpClient`](./13-http.md#testing-—-mockhttpclient). No server or API key required.
+
+<ProfileDemo />
+
+## When is Promise.all enough?
+
+Use `Promise.all` when you need every result and the remaining work can
+finish independently. It rejects as soon as one input rejects. The other
+requests can keep using connections and bandwidth.
+
+With Perfect’s `all`, one failure interrupts the other effects and waits
+for their cleanup. For example, if the profile is private, the HTTP client
+aborts a pending posts request that is still waiting for headers. You can
+do this with promises too, by sharing an `AbortController`, passing its
+signal to each request and waiting for cleanup yourself.
+
+Cancellation depends on the operation. With raw `fetch`, [pass the signal
+through `tryPromise`](./02-effects.md#constructors). Cancelling a request
+cannot undo a write the server already committed. The mock above shows
+the page result. A [separate test](https://github.com/spilne/perfect/blob/main/packages/http/test/profile-page.test.ts)
+checks that the pending connection closes.
 
 ## Parallel collection — `all`
 
-Use `all` when the page needs every result. If one request fails, Perfect
-interrupts the others and waits for their cleanup.
+Use `all` when a post count is required. Recover from a private profile
+with a message, and leave other HTTP failures for the caller.
 
-<!-- @embed packages/core/examples/07-concurrency.ts#all-object -->
+<!-- @embed packages/http/examples/_profile-page.ts#profile-page -->
 
 ```ts
-import { succeed, sleep, all } from "@spilne/perfect-core";
+import { z } from "zod";
+import { all, fail, succeed } from "@spilne/perfect-core";
+import { type HttpClient } from "@spilne/perfect-http";
 
-// all() also accepts an object — destructure named results.
-const { user, posts, friends } = await all({
-  user: sleep(10).flatMap(() => succeed({ id: 7, name: "alice" })),
-  posts: sleep(20).flatMap(() => succeed([{ id: 1 }, { id: 2 }])),
-  friends: sleep(15).flatMap(() => succeed(["bob", "carol"])),
-})
-  .orDie()
-  .run();
+const User = z.object({ name: z.string() });
+const Posts = z.array(z.object({ title: z.string() }));
 
-console.log(user); // → { id: 7, name: "alice" }
-console.log(posts); // → [{ id: 1 }, { id: 2 }]
-console.log(friends); // → ["bob", "carol"]
+export function profilePage(api: HttpClient, id: number) {
+  return all({
+    user: api.get(`/users/${id}`, User),
+    posts: api.get(`/users/${id}/posts`, Posts),
+  })
+    .map(({ user, posts }) => `${user.name} · ${posts.length} posts`)
+    .catchTag("HttpStatusError", (error) =>
+      error.status === 403 ? succeed("Private profile") : fail(error),
+    );
+}
 ```
 
 <!-- @end -->
+
+### Show partial results with `allSettled`
+
+If posts are optional, wait for both outcomes and handle each separately.
+The user’s name stays visible even when the posts service fails.
+
+<!-- @embed packages/http/examples/_profile-page.ts#optional-posts -->
+
+```ts
+import { allSettled } from "@spilne/perfect-core";
+import { type HttpClient } from "@spilne/perfect-http";
+
+export function optionalPosts(api: HttpClient, id: number) {
+  return allSettled({
+    user: api.get(`/users/${id}`, User),
+    posts: api.get(`/users/${id}/posts`, Posts),
+  }).map(({ user, posts }) => {
+    if (user._tag === "Failure") return "Profile unavailable";
+    const count = posts._tag === "Success" ? `${posts.value.length} posts` : "Posts unavailable";
+    return `${user.value.name} · ${count}`;
+  });
+}
+```
+
+<!-- @end -->
+
+Each field has its own `Exit`. Check `_tag` before reading `value` or
+`cause`. A failed child leaves its siblings running.
+
+::: details Run both versions with mock data
+
+Install the packages, then paste both functions above and the following
+mock into `profile.ts`. Keep just one `HttpClient` import. Run it with `bun profile.ts`.
+
+```bash
+bun add @spilne/perfect-core @spilne/perfect-http zod
+```
+
+<!-- @embed packages/http/examples/_profile-page.ts#mock-profile -->
+
+```ts
+import { fail } from "@spilne/perfect-core";
+import { MockHttpClient } from "@spilne/perfect-http";
+
+export const api = new MockHttpClient()
+  .on("GET", "/users/7", { name: "Ada" })
+  .on("GET", "/users/7/posts", [{ title: "Streams" }, { title: "Fibers" }])
+  .on("GET", "/users/8", MockHttpClient.fail(403))
+  .on("GET", "/users/8/posts", MockHttpClient.fail(403))
+  .on("GET", "/users/9", { name: "Ada" })
+  .on("GET", "/users/9/posts", MockHttpClient.fail(503));
+```
+
+<!-- @end -->
+
+Call `await profilePage(api, 9).runExit()` to inspect the failure or
+`await optionalPosts(api, 9).run()` to get `"Ada · Posts unavailable"`.
+See the [executable assertions](../packages/http/examples/08-profile-page.ts)
+for all three cases.
+
+:::
+
+## Choose how to run tasks
 
 | Goal | Choose |
 | --- | --- |
@@ -63,34 +157,6 @@ console.log(results); // → ["a", "b", "c"]
 ```
 
 <!-- @end -->
-
-### Show partial results with `allSettled`
-
-A dashboard can show a profile even if the alerts service is offline.
-Use `allSettled` when each panel can handle its own failure. Use `all`
-when the page needs every result to render.
-
-<!-- @embed packages/core/examples/07-concurrency.ts#partial-dashboard -->
-
-```ts
-import { succeed, allSettled, fail } from "@spilne/perfect-core";
-
-const dashboard = await allSettled({
-  profile: succeed({ name: "Ada" }),
-  alerts: fail({ _tag: "Offline" as const }),
-}).run();
-
-const heading = dashboard.profile._tag === "Success" ? dashboard.profile.value.name : "Guest";
-console.log(heading); // → "Ada"
-console.log(dashboard.alerts._tag); // → "Failure"
-```
-
-<!-- @end -->
-
-Each field has its own `Exit<E, A>`. Check `_tag` before reading `value`
-or `cause`. A tuple also keeps the type of each position. A failed child
-leaves its siblings running, and the parent waits for all of them. Service
-requirements and transaction markers still appear on the combined effect.
 
 For a large collection, use `forEachPar(ids, id => lookup(id).exit(), { concurrency: 8 })`
 to collect individual outcomes with a limit on active lookups.

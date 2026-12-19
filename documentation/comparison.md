@@ -47,17 +47,24 @@ a fused interpreter, not a push model.
 
 ## vs plain Promises
 
-Promises are great until you need:
+Use `Promise.all` for independent requests when you need every result and
+the other requests can keep running after one fails. If a failed request
+makes the rest unnecessary, Perfect’s `all` interrupts the remaining
+effects and waits for cleanup. If partial results are useful, both
+`Promise.allSettled` and Perfect’s `allSettled` let you inspect each outcome.
+
+[Try a profile page during a posts outage](./06-concurrency.md#try-a-service-outage)
+and compare the two rendering strategies.
 
 | Need | Promise solution | Perfect solution |
 |---|---|---|
-| Typed errors | `try/catch` + cast `unknown` | `Throws<E>` in the type |
-| Cancellation | `AbortController` (manual, viral) | structured fiber interrupts |
+| Typed errors | Narrow a caught value or return a result union | `Throws<E>` in the type |
+| Cancellation | Pass an `AbortSignal` to each operation | Scoped interruption for cooperative operations |
 | Dependency injection | constructor injection or globals | `service<T>` + `provide` / `Layer` |
 | Retry | application code or a library | `Retry.exponential("100ms").withFullJitter()` |
 | Resource cleanup | `try/finally` | `acquireRelease` + `scoped` |
-| Concurrency limit | `Promise.all` chunked manually | `forEachPar(items, f, { concurrency })`, `Semaphore`, `WorkerPool` |
-| Race | `Promise.race` (winner only, others orphaned) | `race` (interrupts losers) |
+| Concurrency limit | A pool, a library or manual batching | `forEachPar(items, f, { concurrency })`, `Semaphore`, `WorkerPool` |
+| Race | `Promise.race` leaves other operations running | `race` (interrupts losers) |
 | Testing time | mock `setTimeout` | `TestClock` |
 
 Performance depends on runtime and hardware. The repository performance gate
