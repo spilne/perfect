@@ -66,7 +66,7 @@ try {
       const dep = resolve(file, "../node_modules", name);
       if (
         !name.startsWith("@spilne/") &&
-        ["drizzle-orm", "postgres", "ioredis", "@opentelemetry/api"].includes(name)
+        ["drizzle-orm", "postgres", "ioredis", "@opentelemetry/api", "zod"].includes(name)
       ) {
         paths[name] = [dep];
         paths[name + "/*"] = [dep + "/*"];

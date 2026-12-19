@@ -186,38 +186,28 @@ remain opaque at the shared boundary.
 
 Suppose an order used to be just an ID. New producers send the ID and
 currency. Keep parsing the old representation at the boundary so handlers
-always receive a current order.
+always receive a current order. This example uses Zod (install with
+`bun add @spilne/perfect-core zod`) and assumes every legacy order used CAD.
 
 ```ts
+import { z } from "zod";
 import { codecFromSchema, versionedCodec } from "@spilne/perfect-core/connect";
 
 const ids = versionedCodec({
   version: 1,
   acceptUnversioned: true,
-  codec: codecFromSchema({
-    parse(value) {
-      if (typeof value !== "string") throw new Error("Expected an order ID");
-      return value;
-    },
-  }),
+  codec: codecFromSchema(z.string()),
 });
+
+const Order = z.object({ id: z.string(), currency: z.string() });
 const orderMessages = ids.upgrade({
   version: 2,
-  codec: codecFromSchema({
-    parse(value) {
-      if (!value || typeof value !== "object" ||
-          !("id" in value) || typeof value.id !== "string" ||
-          !("currency" in value) || typeof value.currency !== "string") {
-        throw new Error("Invalid order");
-      }
-      return { id: value.id, currency: value.currency };
-    },
-  }),
+  codec: codecFromSchema(Order),
   migrate: id => ({ id, currency: "CAD" }),
 });
 
 const order = orderMessages.decode(ids.encode("a1"));
-const outgoing = orderMessages.encode(order);
+console.log(order); // { id: "a1", currency: "CAD" }
 ```
 
 Use `orderMessages` anywhere a `Codec` is expected. The wire format is
