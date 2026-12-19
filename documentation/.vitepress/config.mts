@@ -31,7 +31,8 @@ export default defineConfig({
   },
 
   head: [
-    ["meta", { name: "theme-color", content: "#3c8772" }],
+    ["link", { rel: "icon", href: "/perfect/perfect.svg", type: "image/svg+xml" }],
+    ["meta", { name: "theme-color", content: "#007866" }],
     ["meta", { property: "og:type", content: "website" }],
     ["meta", { property: "og:title", content: "Perfect" }],
     [
@@ -44,6 +45,7 @@ export default defineConfig({
   ],
 
   themeConfig: {
+    logo: "/perfect.svg",
     nav: [
       { text: "Guide", link: "/01-getting-started" },
       { text: "Playground", link: "/playground" },

@@ -1,0 +1,22 @@
+html:root {
+  --vp-c-brand-1: #007361;
+  --vp-c-brand-2: #006151;
+  --vp-c-brand-3: #007866;
+  --vp-c-brand-soft: rgb(0 164 131 / 12%);
+}
+
+html.dark {
+  --vp-c-brand-1: #51cfaa;
+  --vp-c-brand-2: #39bb98;
+  --vp-c-brand-3: #007866;
+  --vp-button-brand-hover-bg: #006151;
+}
+
+.VPHome .VPImage.image-src {
+  width: 100%;
+  height: auto;
+}
+
+.VPHome .vp-doc {
+  max-width: 1080px;
+}

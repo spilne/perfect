@@ -1,11 +1,27 @@
-# Perfect for TypeScript services
-
-A checkout has several ways to fail. A shipping rate can be missing, an item
-can sell out, or a database write can fail after a customer clicks **Pay**.
-Perfect lets you decide where to recover, what must roll back together, and
-which work to cancel. TypeScript tracks the errors and services left at each step.
+---
+layout: home
+title: Perfect for TypeScript services
+hero:
+  name: Perfect
+  text: Effects for TypeScript
+  tagline: Track errors and dependencies in your types. Run tasks in parallel and clean up resources when a request is cancelled.
+  image:
+    src: /perfect-paths.svg
+    alt: ""
+  actions:
+    - theme: brand
+      text: Get started
+      link: /01-getting-started
+    - theme: alt
+      text: Try the playground
+      link: /playground
+---
 
 ## Start with a task
+
+A shipping quote can fail because a country has no rate or because the carrier
+is offline. Use `.catchTag` to offer a fallback for the first case. TypeScript
+still tracks the second until you decide how to handle it.
 
 | I want to… | Start here |
 | --- | --- |
@@ -21,9 +37,6 @@ which work to cancel. TypeScript tracks the errors and services left at each ste
 | Find workers that stopped making progress | [Inspect live fiber waits](./06-concurrency.md#find-a-blocked-worker) |
 | Distinguish a slow source from a busy consumer | [Measure stream demand](./09-streams.md#diagnose-slow-streams) |
 | Process events across restarts | [Choose a delivery guarantee](./18-topologies.md#delivery-guarantees) |
-
-New to effects? Start with [your first program](./01-getting-started.md)
-or edit an example in the [playground](./playground.md).
 
 ## Guide
 

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 360" fill="none">
+  <defs>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.25" fill="#409686" opacity=".35"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop offset=".55" stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="edge"><ellipse cx="200" cy="180" rx="200" ry="180" fill="url(#fade)"/></mask>
+  </defs>
+  <path fill="url(#dots)" mask="url(#edge)" d="M0 0H400V360H0z"/>
+  <g stroke-width="19" stroke-linecap="round">
+    <path stroke="#007866" d="M90 310V130A80 80 0 0 1 170 50H220A95 95 0 0 1 220 240H190"/>
+    <path stroke="#00a483" d="M120 290V130A50 50 0 0 1 170 80H220A65 65 0 0 1 220 210H190"/>
+    <path stroke="#51cfaa" d="M150 270V130A20 20 0 0 1 170 110H220A35 35 0 0 1 220 180H190"/>
+  </g>
+  <circle cx="190" cy="145" r="10" fill="#ee8052"/>
+</svg>

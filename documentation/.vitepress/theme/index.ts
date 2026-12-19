@@ -1,4 +1,5 @@
 import DefaultTheme from "vitepress/theme";
+import "./brand.css";
 import type { Theme } from "vitepress";
 import { h } from "vue";
 import SyntaxTabs from "./SyntaxTabs.vue";
