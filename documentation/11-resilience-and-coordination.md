@@ -6,13 +6,13 @@ need to respect a provider-wide request budget. Those are separate problems.
 
 | Symptom | Tool | What changes |
 | --- | --- | --- |
-| Ten callers fetch the same SKU at once | `Singleflight` | Callers share one in-flight lookup for that key. |
-| A page needs prices for many different SKUs | `RequestResolver` | Batch independent requests into a backend call. |
-| Too many requests per second | `RateLimiter` | Control admission over time. |
-| Too many requests in flight | `Semaphore` | Limit concurrent work with permits. |
+| Ten callers fetch the same SKU at once | [Singleflight](#singleflight) | Callers share one in-flight lookup for that key. |
+| A page needs prices for many different SKUs | [RequestResolver](#requestresolver) | Batch independent requests into a backend call. |
+| Too many requests per second | [RateLimiter](#ratelimiter) | Control admission over time. |
+| Too many requests in flight | [Semaphore](#semaphore) | Limit concurrent work with permits. |
 | A producer outruns its consumer | [Queue](#queue) | Wait for space before accepting the next item. |
-| The waiting line itself needs a cap | `Bulkhead` | Bound active and waiting work. |
-| A dependency repeatedly fails | `CircuitBreaker` | Stop sending ordinary traffic while the circuit is open. |
+| The waiting line itself needs a cap | [Bulkhead](#bulkhead) | Bound active and waiting work. |
+| A dependency repeatedly fails | [CircuitBreaker](#circuitbreaker) | Stop sending ordinary traffic while the circuit is open. |
 
 Core implementations coordinate callers in one process. For a limit shared
 by several replicas, see the [distributed backends](./17-distributed-backends.md).
@@ -21,7 +21,9 @@ by several replicas, see the [distributed backends](./17-distributed-backends.md
 
 A printer has room for two waiting jobs. What happens when a third file
 arrives? With a bounded queue, the third submission waits for space.
-The printer can keep working while the sender waits.
+The printer can keep working while the sender waits. Watch the queue
+size before and after the printer takes the invoice. Both times it holds
+two files, but the second time the receipt has taken the invoice’s place.
 
 <!-- @embed packages/core/examples/16-basic-primitives.ts#queue -->
 
@@ -32,10 +34,13 @@ const printer = await Queue.bounded<string>(2).run();
 await printer.offerAll(["invoice.pdf", "label.pdf"]).orDie().run();
 
 const receiptQueued = printer.offer("receipt.pdf").orDie().run();
+console.log(await printer.size.run()); // → 2
+
 const first = await printer.take().orDie().run();
 console.log(first); // → "invoice.pdf"
 
 await receiptQueued;
+console.log(await printer.size.run()); // → 2
 await printer.close().run();
 const remaining = await Stream.fromQueue(printer).toArray().run();
 console.log(remaining); // → ["label.pdf", "receipt.pdf"]
@@ -43,8 +48,7 @@ console.log(remaining); // → ["label.pdf", "receipt.pdf"]
 
 <!-- @end -->
 
-Calling `.run()` starts the receipt
-submission. Waiting for it immediately would leave this example stuck
+Calling `.run()` starts the receipt submission. Waiting for it immediately would leave this example stuck
 because nothing could take the invoice. Once the printer takes that job,
 the receipt fits. Closing the queue lets the stream finish after the last
 file without anyone counting jobs.
@@ -68,8 +72,10 @@ is closed.
 
 ## Semaphore
 
-A semaphore limits how many things run at once. Each task takes a permit
-and gives it back when done, even if it fails or is interrupted.
+For one list of files, [limit the uploads directly](./06-concurrency.md#bounded-parallel-traversal-—-foreachpar).
+When separate batches share one connection pool, give each batch the
+same semaphore. Each upload holds a permit until it finishes, fails or
+gets cancelled.
 
 <!-- @embed packages/core/examples/16-basic-primitives.ts#semaphore -->
 
@@ -88,7 +94,8 @@ const task = (ms: number) =>
     .flatMap(() => sync(() => void running--));
 
 const permits = await Semaphore.make(2).run();
-await all([10, 10, 10, 10].map((ms) => permits.withPermit(task(ms)))).run();
+const batch = (files: number[]) => all(files.map((ms) => permits.withPermit(task(ms))));
+await all([batch([10, 20]), batch([15, 10])]).run();
 console.log(mostAtOnce); // → 2
 ```
 

@@ -19,4 +19,6 @@ export const paidOrders = (limit = 2) =>
     .toArray()
     .run();
 // #endregion pipeline
+
+if (import.meta.main) paidOrders(2).then(console.log); // [101, 103]
 // #endregion full

@@ -10,29 +10,14 @@ the quote. Give each case a different path.
 | Unexpected exception | A throw inside `sync` becomes `Cause.Die` | Inspect the cause with `.runExit()` and fix the underlying defect. |
 | Work was cancelled | `Cause.Interrupt` | Let scoped cleanup run. Ordinary `.catch` leaves cancellation intact. |
 
-Use `.catch` when every typed failure has the same recovery. For example,
-a page may hide an optional recommendation panel if any lookup fails.
-
-## Typed failures with `.catch`
-
-If a document has no title, show “Untitled”. Once you supply that fallback,
-the effect can return a string without asking its caller to handle the failure.
-
-<!-- @embed packages/core/examples/06-error-handling.ts#catch-typed -->
-
-```ts
-import { succeed, fail } from "@spilne/perfect-core";
-
-const title = fail("Missing title").catch(() => succeed("Untitled"));
-
-console.log(title.runSync()); // → "Untitled"
-```
-
-<!-- @end -->
+A missing profile and a private profile both prevent a lookup. The page
+needs a different message for each.
 
 ## Tagged errors with `.catchTag`
 
-A profile can be missing or private. Give each outcome its own message.
+A rejected promise can carry any value. Here the return type lists the
+two expected failures. Try deleting the `Forbidden` handler. The compiler
+flags the calls to `runSync()` until you handle the missing case.
 Inside the `NotFound` handler, TypeScript knows the error has an `id`.
 
 <!-- @embed packages/core/examples/06-error-handling.ts#catch-tag -->
@@ -87,6 +72,24 @@ const safe = lookup(99).catchTags({
 
 console.log(safe.runSync()); // → "(missing 99)"
 ```
+
+## Typed failures with `.catch`
+
+Use `.catch` when every typed failure has the same recovery.
+If a document has no title, show “Untitled”. Once you supply that fallback,
+the effect can return a string without asking its caller to handle the failure.
+
+<!-- @embed packages/core/examples/06-error-handling.ts#catch-typed -->
+
+```ts
+import { succeed, fail } from "@spilne/perfect-core";
+
+const title = fail("Missing title").catch(() => succeed("Untitled"));
+
+console.log(title.runSync()); // → "Untitled"
+```
+
+<!-- @end -->
 
 ## Full causes with `.catchAllCause`
 

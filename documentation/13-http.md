@@ -1,31 +1,39 @@
 # HTTP
 
-Fetch a user and read the result with a type inferred from the schema.
+A profile request returns 503, then succeeds. A plain `fetch` resolves
+on both responses. Here the HTTP client turns 503 into a typed error,
+`retryHttp` tries again and Zod checks the successful response.
 This example runs locally, even without an API server. It uses Zod for
 validation. If you already use another library, see [Schema libraries](#schema-libraries).
 
 ```bash
-bun add @spilne/perfect-http zod
+bun add @spilne/perfect-core @spilne/perfect-http zod
 ```
 
 <!-- @embed packages/http/examples/05-mock.ts#http-quickstart -->
 
 ```ts
 import { z } from "zod";
-import { MockHttpClient } from "@spilne/perfect-http";
+import { MockHttpClient, retryHttp } from "@spilne/perfect-http";
 
 const UserSchema = z.object({ id: z.number(), name: z.string() });
 
 const mock = new MockHttpClient();
-mock.on("GET", "/users/1", { id: 1, name: "alice" });
+mock.onSequence("GET", "/users/1", [MockHttpClient.fail(503), { id: 1, name: "alice" }]);
 
-const user = await mock.get("/users/1", UserSchema).orDie().run();
+const lookup = mock.get("/users/1", UserSchema);
+const user = await retryHttp(lookup, { baseDelayMs: 1 }).orDie().run();
 console.log(user); // → { id: 1, name: "alice" }
+console.log(mock.calledTimes("GET", "/users/1")); // → 2
 ```
 
 <!-- @end -->
 
-To call your API, replace the mock and its route with a real client.
+The call count shows the recovery. Change 503 to 404 to try a permanent
+failure. Replace `.orDie().run()` with `.runExit()` to inspect it.
+The 1 ms delay keeps this demo quick. Use a longer backoff in production.
+
+To call your API, replace the mock and its routes with a real client.
 Use `client.get("/users/1", UserSchema)` in place of `mock.get(...)`.
 
 ```ts
@@ -44,67 +52,69 @@ const client = new DefaultHttpClient({ baseUrl: "https://api.example.com" });
 
 ## Three tiers of fetch
 
-The following snippets come from [runnable examples](../packages/http/examples/).
-`StubTransport`, `json`, and `UserSchema` are shared fixtures in those files,
-so they run without a network service. Run the full file to include that setup.
+The first two requests get the same 404. Compare what reaches the
+caller. The third gets a 200 and validates the JSON. Each `transport`
+returns a local response. Remove it to contact the URL you supply.
+
 `.orDie().run()` rejects the Promise if a request fails; use `.catchTag(...)`
 to recover or `.runExit()` to inspect an outcome without rejecting.
 
-Every request flows through a `HttpTransport`. The default transport is
+Every request flows through an `HttpTransport`. The default transport is
 `globalThis.fetch`; pass your own to mock, proxy, or instrument. The three
 tiers compose: pick the level of automation you need.
 
-Who cancels what:
+::: details Request cancellation and proxy settings
 
-- Until the response headers arrive, the transport handles cancellation.
-- After that, the body belongs to you. The fetch effect finishing does not
-  abort the body, so read it to the end or cancel it when you are done with a
-  raw `Response`.
-- The request timeout and an abort signal you pass in still apply while you
-  read the body. (The streaming helpers below are different: their
-  `timeoutMs` covers only the headers.)
+Until the response headers arrive, the transport handles cancellation.
+After that, read the body to the end or cancel it. The request timeout
+and an abort signal you pass in still apply while reading the body.
+For streaming helpers, `timeoutMs` covers only the headers.
 
-Requests made with these functions can also go through a proxy:
-`proxy: { url: "http://user:pass@proxy.corp:8080", ca? }`, where `ca` is a
-PEM certificate for proxies that inspect TLS. **This only works on Bun.**
-Node's `fetch` has no proxy option, so there it is ignored.
+On Bun you can set `proxy: { url: "http://proxy.corp:8080" }` and supply a
+PEM certificate as `proxy.ca` if needed. Node’s fetch ignores this option.
+
+:::
 
 ### Tier 1 — `httpFetch` (raw Response)
+
+A 404 is a normal response here. Inspect its status directly.
 
 <!-- @embed packages/http/examples/01-basic.ts#tier-1-raw -->
 
 ```ts
+import { succeed } from "@spilne/perfect-core";
 import { httpFetch } from "@spilne/perfect-http";
 
-// Tier 1 — raw Response. No status check, no parsing. Useful when you want
-// the headers / streaming body before deciding what to do with it.
-const tier1 = await httpFetch({
-  url: "https://api/users/1",
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+const response = await httpFetch({
+  url: "https://example.com/users/42",
+  transport: { execute: () => succeed(new Response(null, { status: 404 })) },
 })
   .orDie()
   .run();
-console.log(tier1.status); // → 200
+console.log(response.status); // → 404
 ```
 
 <!-- @end -->
 
 ### Tier 2 — `httpFetchOk` (status check)
 
+The same 404 skips the success handler. Only the status handler runs.
+
 <!-- @embed packages/http/examples/01-basic.ts#tier-2-status-check -->
 
 ```ts
+import { succeed } from "@spilne/perfect-core";
 import { httpFetchOk } from "@spilne/perfect-http";
 
-// Tier 2 — adds a status check. Non-2xx fails with HttpStatusError carrying
-// the response body for diagnostics.
-const tier2 = await httpFetchOk({
-  url: "https://api/users/1",
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+const message = await httpFetchOk({
+  url: "https://example.com/users/42",
+  transport: { execute: () => succeed(new Response(null, { status: 404 })) },
 })
+  .map(() => "Profile found")
+  .catchTag("HttpStatusError", (error) => succeed(`Profile unavailable (${error.status})`))
   .orDie()
   .run();
-console.log(tier2.status); // → 200
+console.log(message); // → "Profile unavailable (404)"
 ```
 
 <!-- @end -->
@@ -114,24 +124,24 @@ console.log(tier2.status); // → 200
 <!-- @embed packages/http/examples/01-basic.ts#tier-3-validated -->
 
 ```ts
+import { z } from "zod";
+import { succeed } from "@spilne/perfect-core";
 import { httpRequest } from "@spilne/perfect-http";
 
-// Tier 3 — full pipeline: fetch → status check → JSON → schema. Returns the
-// typed value directly; any step failing surfaces as a typed HttpClientError.
 const user = await httpRequest({
-  url: "https://api/users/1",
-  schema: UserSchema,
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+  url: "https://example.com/users/42",
+  schema: z.object({ id: z.number(), name: z.string() }),
+  transport: { execute: () => succeed(Response.json({ id: 42, name: "Ada" })) },
 })
   .orDie()
   .run();
-console.log(user); // → { id: 1, name: "alice" }
+console.log(user); // → { id: 42, name: "Ada" }
 ```
 
 <!-- @end -->
 
-A failed validation produces `HttpParseError`. The effect only returns a
-user when the response matches `UserSchema`.
+A 200 with an invalid name still fails validation. Try the next example
+to see how to recover.
 
 ## Typed errors
 
@@ -143,26 +153,34 @@ user when the response matches `UserSchema`.
 | `HttpUnknownError` | server failed AND `errorSchema` didn't match the body |
 | `HttpParseError` | success-path body parse failure (bad JSON / schema mismatch) |
 
+This endpoint returned `null` for a required string. The handler gives
+the page a fallback. Change `null` to `"Ada"` to take the success path.
+
 <!-- @embed packages/http/examples/01-basic.ts#status-error -->
 
 ```ts
+import { z } from "zod";
 import { succeed } from "@spilne/perfect-core";
-import { httpFetchOk } from "@spilne/perfect-http";
+import { httpRequest } from "@spilne/perfect-http";
 
-const status = await httpFetchOk({
-  url: "https://api/users/1",
-  transport: new StubTransport(() => new Response("nope", { status: 404 })),
+const profile = await httpRequest({
+  url: "https://example.com/users/42",
+  schema: z.object({ name: z.string() }),
+  transport: { execute: () => succeed(Response.json({ name: null })) },
 })
-  .map((response) => response.status)
-  .catchTag("HttpStatusError", (error) => succeed(error.status))
+  .map((user) => user.name)
+  .catchTag("HttpParseError", () => succeed("Invalid profile"))
   .orDie()
   .run();
-console.log(status); // → 404
+console.log(profile); // → "Invalid profile"
 ```
 
 <!-- @end -->
 
 ## HttpClient
+
+The following excerpts use a shared test transport, JSON helpers and
+user schema. Open the full example below each block for the setup.
 
 A reusable client carries `baseUrl`, default headers, transport, middleware,
 and an optional `errorSchema`.
@@ -434,6 +452,9 @@ console.log(events[1]!.id); // → "m-2"
 For ad-hoc compositions, drop down to the base:
 
 ```ts
+import { Pipes } from "@spilne/perfect-core/stream";
+import { httpStream, parseSSE } from "@spilne/perfect-http";
+
 httpStream(opts)
   .through(Pipes.utf8Decode)
   .through(Pipes.lines)
@@ -443,13 +464,14 @@ httpStream(opts)
 
 ## Testing — `MockHttpClient`
 
-The opening example registered a route with `mock.on()`. The mock
-also records requests, so you can check how often a route was called.
+Continue with `mock` and `UserSchema` from the opening example.
+`mock.onSequence()` returned two different responses. Each call was
+recorded, including the failure.
 
 <!-- @embed packages/http/examples/05-mock.ts#mock-basic -->
 
 ```ts
-console.log(mock.calledTimes("GET", "/users/1")); // → 1
+console.log(mock.calledTimes("GET", "/users/1")); // → 2
 ```
 
 <!-- @end -->

@@ -9,20 +9,46 @@ Change the limit to three and the next paid order joins the result.
 [homepage controls](/#stream-title) to change the limit. The playground
 collects the stream for you.
 
-To run it locally, install `@spilne/perfect-core` and save the following
-code as `orders.ts`.
+Install `@spilne/perfect-core`, copy this block to `orders.ts` and run
+`bun orders.ts`. Change `paidOrders(2)` to `paidOrders(3)` to include order 104.
 
 <<< @/.vitepress/theme/paid-orders.ts#full
 
-Add these lines to the same file and run `bun orders.ts`.
+**Order matters.** The filter drops order 102 before `.take(2)` counts
+the results. Move `.take(limit)` before the filter and only order 101 survives.
+
+For six orders already in memory, an array filter and slice are often
+enough. A stream earns its place when the source keeps producing data.
+
+## Stop reading when the page is full
+
+This feed can produce another order indefinitely. The first page needs
+two paid orders. Our mock marks odd IDs as paid. See how many orders
+the filter actually inspects.
+
+<!-- @embed packages/core/examples/10-streams.ts#paid-feed -->
 
 ```ts
-console.log(await paidOrders(2)); // [101, 103]
-console.log(await paidOrders(3)); // [101, 103, 104]
+import { Stream } from "@spilne/perfect-core";
+
+const inspected: number[] = [];
+const page = await Stream.iterate(101, (id) => id + 1)
+  .tap((id) => {
+    inspected.push(id);
+  })
+  .filter((id) => id % 2 === 1)
+  .take(2)
+  .toArray()
+  .run();
+console.log(page); // → [101, 103]
+console.log(inspected); // → [101, 102, 103]
 ```
 
-**Order matters.** The filter drops order 102 before `.take(2)` counts
-the results. Move `.take(2)` before the filter and only order 101 survives.
+<!-- @end -->
+
+Change the limit to three and the feed reads through order 105. A
+`for await` loop with a counter and `break` also works. The stream keeps
+the stop condition in the pipeline as you add other steps.
 
 Use `.toArray()` when the result fits in memory. For a large export,
 use `.parEvalMap(8, lookup)` to enrich up to eight orders at once and
@@ -83,6 +109,8 @@ becomes `Stream<A, Throws<RedisError>>` rather than losing its error type.
 ## Fusing transforms with collection
 
 ```ts
+import { Stream } from "@spilne/perfect-core/stream";
+
 const totals = Stream.range(0, 10_000)
   .filter(n => n % 2 === 0)
   .map(n => n * 2);
@@ -235,6 +263,8 @@ pulled only when a slot is free. `parJoinUnbounded()` never holds the outer
 stream back, which suits long-lived inner streams that arrive over time:
 
 ```ts
+import { Stream } from "@spilne/perfect-core/stream";
+
 const runs = registrations
   .map((job) => Stream.tick(job.everyMs).map(() => job.id))
   .parJoinUnbounded();
@@ -546,6 +576,8 @@ Sinks are composable values. `contramap` changes what goes in, `map`
 changes the result, and `flatMap` runs an effect with the result:
 
 ```ts
+import { Sinks, Stream } from "@spilne/perfect-core/stream";
+
 const sink = Sinks.fold(0, (acc: number, n: number) => acc + n)
   .contramap((s: string) => s.length)
   .map((n) => `total:${n}`);
@@ -562,6 +594,9 @@ quoted newlines. Passing it directly to `through` emits arrays; call it with
 `header: true` to emit records:
 
 ```ts
+import { Pipes, Stream } from "@spilne/perfect-core/stream";
+
+const csvText = Stream.of("sku,price\nmug,8\n");
 const rows = csvText.through(
   Pipes.csv({ header: true, separator: "," }),
 );
@@ -734,6 +769,9 @@ Use `Stream.retryFrom` when retry must finalize and reconstruct the whole
 source:
 
 ```ts
+import { Retry } from "@spilne/perfect-core";
+import { Stream } from "@spilne/perfect-core/stream";
+
 const robust = Stream.retryFrom(
   () => kafkaTopic.subscribe(),
   Retry.exponential(100).limit(5),
@@ -784,6 +822,9 @@ items by default (for `asyncChunks`, 1024 chunks). You can change both the
 size and what happens when it is full:
 
 ```ts
+import { sync } from "@spilne/perfect-core";
+import { Stream } from "@spilne/perfect-core/stream";
+
 Stream.async<Message, never>(
   (emit, close) => sync(() => subscribe(async (msg) => {
     // emit() returns a Promise when the buffer is full. Awaiting it makes the

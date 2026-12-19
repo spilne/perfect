@@ -23,10 +23,13 @@ const printer = await Queue.bounded<string>(2).run();
 await printer.offerAll(["invoice.pdf", "label.pdf"]).orDie().run();
 
 const receiptQueued = printer.offer("receipt.pdf").orDie().run();
+assertEq(await printer.size.run(), 2);
+
 const first = await printer.take().orDie().run();
 assertEq(first, "invoice.pdf");
 
 await receiptQueued;
+assertEq(await printer.size.run(), 2);
 await printer.close().run();
 const remaining = await Stream.fromQueue(printer).toArray().run();
 assertEq(remaining, ["label.pdf", "receipt.pdf"]);
@@ -45,7 +48,8 @@ const task = (ms: number) =>
     .flatMap(() => sync(() => void running--));
 
 const permits = await Semaphore.make(2).run();
-await all([10, 10, 10, 10].map((ms) => permits.withPermit(task(ms)))).run();
+const batch = (files: number[]) => all(files.map((ms) => permits.withPermit(task(ms))));
+await all([batch([10, 20]), batch([15, 10])]).run();
 assertEq(mostAtOnce, 2);
 // <<< example
 

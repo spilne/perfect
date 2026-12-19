@@ -1,5 +1,9 @@
 # Effects
 
+If you already have a promise, awaiting it twice gives you the same
+outcome. A retry needs a way to start the work again. With plain promises,
+that means calling a function that creates a new promise.
+
 An effect describes work. Building it leaves the work pending. Calling
 `.run()` starts it. Run the same effect twice and the work happens twice.
 
@@ -168,6 +172,8 @@ time the effect is executed. The runtime guarantees the lambda fires inside
 the fiber, so any thrown exception becomes a defect (`Cause.Die`).
 
 ```ts
+import { sync } from "@spilne/perfect-core";
+
 const lazy = sync(() => Math.random());
 
 // Two runs → two different values

@@ -14,6 +14,11 @@ bun add @spilne/perfect-net
 
 ## Connections
 
+For a local round trip, run `bun packages/net/examples/01-connections.ts`
+from an installed checkout. It starts its own loopback listener. The two
+pings below should return two matching pongs. Both versions use the
+message type and handler from the first block.
+
 A server's `handle` function gets every connection on its own fiber. A
 connection has a typed `send`, the incoming `messages` as a `Stream`, and
 `close`. Listeners and connections are resources: they close when the
@@ -284,16 +289,20 @@ command. The command list helps routing; the receiving service still validates
 payloads and permissions.
 
 ```ts
-const cluster = yield* Cluster.builder({ id, address: gossipAddress, seeds })
+import { Cluster } from "@spilne/perfect-net";
+
+const cluster = Cluster.builder({ id, address: gossipAddress, seeds })
   .service({ name: "orders", version: "v1", address: ordersAddress, commands: ["get"] })
   .join();
-const peer = yield* cluster.select({ name: "orders", version: "v1", command: "get" });
+const peer = cluster.flatMap(node =>
+  node.select({ name: "orders", version: "v1", command: "get" }),
+);
 ```
 
-`cluster.call(query, invoke, { timeoutMs, maxAttempts?, retryOn? })` runs a
+On a joined node, `node.call(query, invoke, { timeoutMs, maxAttempts?, retryOn? })` runs a
 client effect with a deadline. It retries only when `retryOn` approves a typed
 failure, so callers can keep non-idempotent commands single-attempt. Call
-`cluster.drain` before stopping a service to withdraw its advertisement; the
+`node.drain` before stopping a service to withdraw its advertisement; the
 surrounding scope then leaves the gossip group. Use a unique node `id` for
 each process instance, even when the service name stays the same after a
 restart. [A two-process example](../packages/net/examples/06-service-cluster.ts)

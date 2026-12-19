@@ -7,23 +7,20 @@ import { eff, succeed, fail, sync, acquireRelease, scoped } from "../src";
 import { assertEq } from "./_assert";
 
 // >>> example: acquire-release
-// .acquireRelease(release) — fluent, pair an acquire with cleanup.
-// .scoped() — define when the cleanup fires (the scope boundary).
 const events: string[] = [];
-const useFile = sync(() => {
-  events.push("opened");
-  return { read: () => "contents" };
-})
-  .acquireRelease(() =>
-    sync(() => {
-      events.push("closed");
-    }),
-  )
-  .flatMap((file) => sync(() => file.read()))
+const openFile = sync(() => {
+  events.push("File opened");
+  return { close: () => events.push("File closed") };
+});
+
+const upload = openFile
+  .acquireRelease((file) => sync(() => file.close()))
+  .flatMap(() => fail("Connection refused"))
   .scoped();
 
-assertEq(await useFile.run(), "contents");
-assertEq(events, ["opened", "closed"]);
+const status = await upload.catch((reason) => succeed(reason)).run();
+assertEq(status, "Connection refused");
+assertEq(events, ["File opened", "File closed"]);
 // <<< example
 
 // >>> example: ensuring

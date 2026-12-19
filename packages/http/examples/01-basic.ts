@@ -1,82 +1,50 @@
-// HTTP basics — three tiers of fetch + a typed schema.
-//
-// Run: bun packages/http/examples/01-basic.ts
-
 import { z } from "zod";
-import { type Eff, type Throws, succeed, fail } from "@spilne/perfect-core";
-import {
-  type HttpClientError,
-  type HttpRequestOptions,
-  type HttpTransport,
-  httpFetch,
-  httpFetchOk,
-  httpRequest,
-} from "../src";
+import { succeed } from "@spilne/perfect-core";
+import { httpFetch, httpFetchOk, httpRequest } from "../src";
 import { assertEq } from "./_assert";
 
-// ── Stub transport — keeps the examples network-free ──────────────
-
-class StubTransport implements HttpTransport {
-  constructor(private readonly reply: () => Response | HttpClientError) {}
-  execute(_options: HttpRequestOptions): Eff<Response, Throws<HttpClientError>> {
-    const r = this.reply();
-    return r instanceof Response ? succeed(r) : fail(r);
-  }
-}
-
-const json = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
-const UserSchema = z.object({ id: z.number(), name: z.string() });
-
 // >>> example: tier-1-raw
-// Tier 1 — raw Response. No status check, no parsing. Useful when you want
-// the headers / streaming body before deciding what to do with it.
-const tier1 = await httpFetch({
-  url: "https://api/users/1",
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+const response = await httpFetch({
+  url: "https://example.com/users/42",
+  transport: { execute: () => succeed(new Response(null, { status: 404 })) },
 })
   .orDie()
   .run();
-assertEq(tier1.status, 200);
+assertEq(response.status, 404);
 // <<< example
 
 // >>> example: tier-2-status-check
-// Tier 2 — adds a status check. Non-2xx fails with HttpStatusError carrying
-// the response body for diagnostics.
-const tier2 = await httpFetchOk({
-  url: "https://api/users/1",
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+const message = await httpFetchOk({
+  url: "https://example.com/users/42",
+  transport: { execute: () => succeed(new Response(null, { status: 404 })) },
 })
+  .map(() => "Profile found")
+  .catchTag("HttpStatusError", (error) => succeed(`Profile unavailable (${error.status})`))
   .orDie()
   .run();
-assertEq(tier2.status, 200);
+assertEq(message, "Profile unavailable (404)");
 // <<< example
 
 // >>> example: tier-3-validated
-// Tier 3 — full pipeline: fetch → status check → JSON → schema. Returns the
-// typed value directly; any step failing surfaces as a typed HttpClientError.
 const user = await httpRequest({
-  url: "https://api/users/1",
-  schema: UserSchema,
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+  url: "https://example.com/users/42",
+  schema: z.object({ id: z.number(), name: z.string() }),
+  transport: { execute: () => succeed(Response.json({ id: 42, name: "Ada" })) },
 })
   .orDie()
   .run();
-assertEq(user, { id: 1, name: "alice" });
+assertEq(user, { id: 42, name: "Ada" });
 // <<< example
 
 // >>> example: status-error
-const status = await httpFetchOk({
-  url: "https://api/users/1",
-  transport: new StubTransport(() => new Response("nope", { status: 404 })),
+const profile = await httpRequest({
+  url: "https://example.com/users/42",
+  schema: z.object({ name: z.string() }),
+  transport: { execute: () => succeed(Response.json({ name: null })) },
 })
-  .map((response) => response.status)
-  .catchTag("HttpStatusError", (error) => succeed(error.status))
+  .map((user) => user.name)
+  .catchTag("HttpParseError", () => succeed("Invalid profile"))
   .orDie()
   .run();
-assertEq(status, 404);
+assertEq(profile, "Invalid profile");
 // <<< example

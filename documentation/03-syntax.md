@@ -1,9 +1,8 @@
 # Syntax
 
-For a single lookup followed by formatting, chain `.map`. For a checkout
-that reads a cart, checks stock and builds an order from both results,
-use `eff(function* () { ... })` and name each value with `yield*`. You can
-call a chained effect from a generator and return either style from a service.
+Use `.map` when the next step just formats a result. Use `.flatMap`
+when that step performs another operation, such as loading the price
+for a product you just looked up.
 
 Start with method chains. Both chains and generators work in plain
 TypeScript. The optional `eff($)` shorthand needs a compiler plugin.
@@ -33,23 +32,21 @@ With several dependent steps, a generator can make the order easier to read.
 ## Generator — `eff(function*)`
 
 JavaScript uses `function*` to declare a generator. Perfect drives it
-one step at a time. In `const a = yield* succeed(10)`, the step produces
-`10` and assigns it to `a`. You can keep using method chains if you prefer.
+one step at a time. Here `yield*` retrieves the price and quantity
+from the same two effects used above. The subtotal stays the same.
 
-<!-- @embed packages/core/examples/03-generator-syntax.ts#gen-basic -->
+<!-- @embed packages/core/examples/01-hello.ts#hello-generator -->
 
 ```ts
-import { eff, succeed, sync } from "@spilne/perfect-core";
+import { eff, succeed } from "@spilne/perfect-core";
 
-// Use yield* to extract values from effects. Looks like async/await.
-const program = eff(function* () {
-  const a = yield* succeed(10);
-  const b = yield* succeed(20);
-  const c = yield* sync(() => a + b);
-  return c * 2;
+const total = eff(function* () {
+  const price = yield* succeed(14);
+  const quantity = yield* succeed(3);
+  return price * quantity;
 });
 
-console.log(program.runSync()); // → 60
+console.log(total.runSync()); // → 42
 ```
 
 <!-- @end -->
@@ -97,9 +94,9 @@ for SWC builds or `@spilne/perfect-transform` for Bun.
 import { eff, succeed } from "@spilne/perfect-core";
 
 const program = eff(($) => {
-  const a = $(succeed(21));
-  const b = $(succeed(2));
-  return a * b;
+  const price = $(succeed(14));
+  const quantity = $(succeed(3));
+  return price * quantity;
 });
 ```
 
@@ -117,6 +114,8 @@ declared up front. Effects that can't fail need nothing; for ones that can,
 pass the value and effect types:
 
 ```ts
+import { eff, type Throws } from "@spilne/perfect-core";
+
 const user = eff<User, Throws<NotFound>>(($) => {
   const id = $(parseId(input)); // can't fail
   return $(findUser(id)); // Eff<User, Throws<NotFound>>
@@ -154,6 +153,8 @@ causes parser errors in editors, even when Bun can run it.
 All three produce `Eff<A, S>` values, so they compose freely:
 
 ```ts
+import { eff, succeed } from "@spilne/perfect-core";
+
 const one = succeed(1).flatMap((a) => succeed(a + 1));
 const two = eff(function* () { return (yield* one) * 10; });
 two.runSync(); // 20

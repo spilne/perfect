@@ -10,6 +10,32 @@ These contracts live in `@spilne/perfect-core/connect`, so application
 functions can declare the operations they use and preserve each driver's
 failure types.
 
+## Test redelivery without a broker
+
+A worker saves two orders. The queue loses the second acknowledgement.
+Run this with `@spilne/perfect-core` to see which order comes back.
+
+```ts
+import { sync } from "@spilne/perfect-core";
+import { TestQueue } from "@spilne/perfect-core/connect";
+
+const queue = new TestQueue(["order-1", "order-2"]).failOnce("ack", 1);
+const writes: string[] = [];
+const worker = queue.worker().handle(id => sync(() => { writes.push(id); }));
+
+const first = await worker.runExit();
+console.log(first._tag); // "Failure"
+console.log(queue.pending); // ["order-2"]
+
+await worker.orDie().run();
+console.log(writes); // ["order-1", "order-2", "order-2"]
+```
+
+The second write succeeded twice. A real handler can use a unique order ID
+to make a repeated write harmless. `failOnce` takes a zero-based index.
+Use `"read"` instead of `"ack"` to fail before the handler runs.
+For a longer processing delay, [advance a virtual clock](./10-testing.md#testruntime).
+
 ## Choose a consumer stream
 
 | Goal | Start with | When acknowledgement happens |
@@ -20,7 +46,8 @@ failure types.
 | Control acknowledgement yourself | `source.subscribeAck()` | When your effect calls `delivery.ack()` |
 | Read disposable queue values | `queue.subscribe()` | PGMQ pops the message. Redis consumer groups and the broker queues below auto-acknowledge. |
 
-For Kafka, PGMQ, Redis Streams and the broker queues below, keep the write
+In the following excerpts, `orders` is an order topic and `saveOrder`
+returns an effect that persists one order. Keep the write
 and acknowledgement in one `evalMap`. Apply `take` to the processed results
 so the subscription stays open through the last acknowledgement.
 
@@ -373,28 +400,6 @@ can wait for a slot, so include that wait when sizing leases. For PGMQ
 consider automatic renewal. Apply the limiter inside a retry policy to
 sample individual attempts.
 
-### Test redelivery without a broker
-
-```ts
-import { TestRuntime, sleep } from "@spilne/perfect-core";
-import { TestQueue } from "@spilne/perfect-core/connect";
-
-const clock = TestRuntime.make();
-const queue = new TestQueue(["first", "second"]).failOnce("ack", 1);
-const app = queue.worker().handle(() => sleep(30_000));
-
-const first = await clock.runAdvancing(app.exit());
-expect(first._tag).toBe("Failure");
-expect(queue.pending).toEqual(["second"]);
-await clock.runAdvancing(app.orDie());
-expect(queue.acknowledged).toEqual(["first", "second"]);
-```
-
-The queue uses zero-based message indexes and keeps acknowledgements across
-runs. Use `failOnce("read", index)` to simulate a read failure. Handler context
-includes `index` and the delivery `attempt`. Use real brokers to test
-partition ownership, lease expiry, driver callbacks and group offsets.
-
 ### Monitor a worker
 
 ```ts
@@ -562,6 +567,9 @@ The type parameter checks application code at compile time. For runtime validati
 works directly. TypeScript infers the handler input and checks published values.
 
 ```ts
+import { kafkaConfig } from "@spilne/perfect-kafka";
+import { createKafkajsClient } from "@spilne/perfect-kafka-kafkajs";
+
 const orders = kafkaConfig({
   client: createKafkajsClient("localhost:9092"),
   topic: "orders",

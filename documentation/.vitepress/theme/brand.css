@@ -122,3 +122,11 @@ html.dark {
 .vp-doc .task-index li a:hover {
   text-decoration: underline;
 }
+
+.vp-doc a.example-source {
+  display: block;
+  width: fit-content;
+  margin: -6px 0 20px auto;
+  font-size: 13px;
+  font-weight: 500;
+}

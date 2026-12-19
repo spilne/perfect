@@ -3,63 +3,11 @@
 A service that refreshes exchange rates needs a cache lifetime, a provider
 URL, and a way to finish in-flight work on shutdown. Read the URL with
 `Config`, express the lifetime with `Duration`, and use `cachedBy` when
-each currency pair needs its own cached result. To merge only simultaneous
-requests, see [Singleflight](./11-resilience-and-coordination.md#singleflight).
+each currency pair needs its own cached result.
 
-## Duration
-
-Type-safe time arithmetic. Eliminates magic millisecond numbers in your
-code. APIs explicitly typed with `DurationInput` accept
-`number | string | Duration`. For APIs that accept milliseconds as a number,
-pass `.toMillis()` or `resolveMs(...)`.
-
-<!-- @embed packages/core/examples/15-duration-cache.ts#duration-basics -->
-
-```ts
-import { Duration, resolveMs } from "@spilne/perfect-core";
-
-// Type-safe time arithmetic — no more raw `5000` magic numbers.
-const fiveMins = Duration.minutes(5);
-console.log(fiveMins.toMillis()); // → 300_000
-
-// Arithmetic + comparison
-const total = Duration.hours(1).plus(Duration.minutes(30));
-console.log(total.toMillis()); // → 5_400_000
-console.log(total.gt(Duration.hours(1))); // → true
-
-// Parsing
-console.log(Duration.parse("2h").toMillis()); // → 7_200_000
-console.log(Duration.parse("500ms").toMillis()); // → 500
-
-// Coercion: APIs that accept `DurationInput` (number | string | Duration)
-console.log(resolveMs(100)); // → 100
-console.log(resolveMs("5s")); // → 5000
-console.log(resolveMs(Duration.hours(1))); // → 3_600_000
-```
-
-<!-- @end -->
-
-| API / concept | Behavior |
-|---|---|
-| `Duration.millis(n)` / `seconds` / `minutes` / `hours` / `days` / `weeks` | factories |
-| `Duration.parse("5m")` | parse `ms`, `s`, `m`, `h`, `d`, `w` |
-| `Duration.from(input)` | coerce `number | string | Duration` |
-| `.toMillis()` / `.toSeconds()` / `.toMinutes()` / `.toHours()` / `.toDays()` | convert |
-| `.plus(other)` / `.minus(other)` / `.times(n)` | arithmetic |
-| `.gt(o)` / `.gte(o)` / `.lt(o)` / `.lte(o)` / `.eq(o)` | comparison |
-| `.toString()` | picks largest natural unit (`"5m"`, `"3h"`) |
-| `resolveMs(input)` | shortcut to `Duration.from(input).toMillis()` |
-
-**Tip**: in your own APIs, accept `DurationInput` and use `resolveMs`:
-
-```ts
-function delayBy<A, S>(eff: Eff<A, S>, time: DurationInput): Eff<A, S> {
-  return sleep(resolveMs(time)).flatMap(() => eff);
-}
-delayBy(myEff, 500);                // ms number
-delayBy(myEff, "5s");               // string
-delayBy(myEff, Duration.minutes(2)); // Duration
-```
+Trying to avoid repeated calls? [Share concurrent lookups](./11-resilience-and-coordination.md#singleflight)
+if the next request needs fresh data. [Cache successful results](#cached-and-cachedby)
+if the next request can reuse them for a minute.
 
 ## cached and cachedBy
 
@@ -135,6 +83,64 @@ console.log(fetched); // → ["a", "b"]
 
 The keyed cache has `get(key)`, `invalidate(key)`, `invalidateAll`,
 `has(key)` and `size`.
+
+## Duration
+
+Type-safe time arithmetic. Eliminates magic millisecond numbers in your
+code. APIs explicitly typed with `DurationInput` accept
+`number | string | Duration`. For APIs that accept milliseconds as a number,
+pass `.toMillis()` or `resolveMs(...)`.
+
+<!-- @embed packages/core/examples/15-duration-cache.ts#duration-basics -->
+
+```ts
+import { Duration, resolveMs } from "@spilne/perfect-core";
+
+// Type-safe time arithmetic — no more raw `5000` magic numbers.
+const fiveMins = Duration.minutes(5);
+console.log(fiveMins.toMillis()); // → 300_000
+
+// Arithmetic + comparison
+const total = Duration.hours(1).plus(Duration.minutes(30));
+console.log(total.toMillis()); // → 5_400_000
+console.log(total.gt(Duration.hours(1))); // → true
+
+// Parsing
+console.log(Duration.parse("2h").toMillis()); // → 7_200_000
+console.log(Duration.parse("500ms").toMillis()); // → 500
+
+// Coercion: APIs that accept `DurationInput` (number | string | Duration)
+console.log(resolveMs(100)); // → 100
+console.log(resolveMs("5s")); // → 5000
+console.log(resolveMs(Duration.hours(1))); // → 3_600_000
+```
+
+<!-- @end -->
+
+| API / concept | Behavior |
+|---|---|
+| `Duration.millis(n)` / `seconds` / `minutes` / `hours` / `days` / `weeks` | factories |
+| `Duration.parse("5m")` | parse `ms`, `s`, `m`, `h`, `d`, `w` |
+| `Duration.from(input)` | coerce `number | string | Duration` |
+| `.toMillis()` / `.toSeconds()` / `.toMinutes()` / `.toHours()` / `.toDays()` | convert |
+| `.plus(other)` / `.minus(other)` / `.times(n)` | arithmetic |
+| `.gt(o)` / `.gte(o)` / `.lt(o)` / `.lte(o)` / `.eq(o)` | comparison |
+| `.toString()` | picks largest natural unit (`"5m"`, `"3h"`) |
+| `resolveMs(input)` | shortcut to `Duration.from(input).toMillis()` |
+
+**Tip**: in your own APIs, accept `DurationInput` and use `resolveMs`:
+
+```ts
+import { type Eff, type DurationInput, Duration, sleep, resolveMs, succeed } from "@spilne/perfect-core";
+
+function delayBy<A, S>(eff: Eff<A, S>, time: DurationInput): Eff<A, S> {
+  return sleep(resolveMs(time)).flatMap(() => eff);
+}
+const myEff = succeed("ready");
+delayBy(myEff, 500);                // ms number
+delayBy(myEff, "5s");               // string
+delayBy(myEff, Duration.minutes(2)); // Duration
+```
 
 ## CacheStore
 

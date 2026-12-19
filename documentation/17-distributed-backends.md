@@ -10,7 +10,10 @@ see [transactional topology delivery](#transactional-topology-delivery).
 
 ## Redis
 
-Install the adapter and inject any client satisfying `RedisClient`:
+With a local Redis instance running, run this file twice in separate
+processes. A fresh `demo:visits` key prints 1 and then 2. Both processes
+increment the same counter. Later Redis snippets assume a connected
+`redis` adapter for the lifetime of the worker.
 
 ```bash
 bun add @spilne/perfect-redis ioredis
@@ -20,9 +23,14 @@ bun add @spilne/perfect-redis ioredis
 import Redis from "ioredis";
 import { RedisRef, fromIoredis } from "@spilne/perfect-redis";
 
-const redis = fromIoredis(new Redis("redis://localhost:6379"));
-const counter = await RedisRef.make({ redis, key: "counter", initial: 0 }).orDie().run();
-const value = await counter.updateAndGet((n) => n + 1).orDie().run();
+const client = new Redis("redis://localhost:6379");
+try {
+  const redis = fromIoredis(client);
+  const counter = await RedisRef.make({ redis, key: "demo:visits", initial: 0 }).orDie().run();
+  console.log(await counter.updateAndGet((n) => n + 1).orDie().run());
+} finally {
+  client.disconnect();
+}
 ```
 
 All driver failures surface as `Throws<RedisError>` and can be handled with

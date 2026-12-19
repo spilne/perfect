@@ -77,3 +77,17 @@ const ticks = await Stream.tick(10)
   .run();
 assertEq(ticks.length, 5);
 // <<< example
+
+// >>> example: paid-feed
+const inspected: number[] = [];
+const page = await Stream.iterate(101, (id) => id + 1)
+  .tap((id) => {
+    inspected.push(id);
+  })
+  .filter((id) => id % 2 === 1)
+  .take(2)
+  .toArray()
+  .run();
+assertEq(page, [101, 103]);
+assertEq(inspected, [101, 102, 103]);
+// <<< example

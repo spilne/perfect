@@ -31,6 +31,7 @@ import PerfectHome from "./.vitepress/theme/PerfectHome.vue"
 
 ### Serve a request
 
+- [Compare cancellation with Promise.all](./06-concurrency.md#when-is-promise-all-enough)
 - [Keep a profile visible during an outage](./06-concurrency.md#try-a-service-outage)
 - [Handle HTTP failures](./13-http.md)
 - [Retry a temporary failure](./08-retry-and-schedule.md)
@@ -41,7 +42,7 @@ import PerfectHome from "./.vitepress/theme/PerfectHome.vue"
 
 ### Process a stream
 
-- [Limit concurrent work](./09-streams.md)
+- [Limit simultaneous uploads](./06-concurrency.md#bounded-parallel-traversal-—-foreachpar)
 - [Find a blocked worker](./06-concurrency.md#find-a-blocked-worker)
 - [Diagnose a slow stream](./09-streams.md#diagnose-slow-streams)
 - [Choose a delivery guarantee](./18-topologies.md#delivery-guarantees)
@@ -53,7 +54,7 @@ import PerfectHome from "./.vitepress/theme/PerfectHome.vue"
 
 ::: details Browse all 20 chapters
 
-1. [Getting started](./01-getting-started.md) — install, first program, three syntaxes
+1. [Getting started](./01-getting-started.md) — install, first program and handling a missing rate
 2. [Effects](./02-effects.md) — `Eff<A, S>`, `Throws<E>`, `Needs<D>`, transactions
 3. [Syntax](./03-syntax.md) — generator vs `.flatMap` vs `eff($)` rewriter
 4. [Services and Layers](./04-services-and-layers.md) — typed dependency injection

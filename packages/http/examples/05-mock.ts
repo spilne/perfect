@@ -4,21 +4,23 @@
 
 import { z } from "zod";
 import { succeed } from "@spilne/perfect-core";
-import { MockHttpClient } from "../src";
+import { MockHttpClient, retryHttp } from "../src";
 import { assertEq } from "./_assert";
 
 // >>> example: http-quickstart
 const UserSchema = z.object({ id: z.number(), name: z.string() });
 
 const mock = new MockHttpClient();
-mock.on("GET", "/users/1", { id: 1, name: "alice" });
+mock.onSequence("GET", "/users/1", [MockHttpClient.fail(503), { id: 1, name: "alice" }]);
 
-const user = await mock.get("/users/1", UserSchema).orDie().run();
+const lookup = mock.get("/users/1", UserSchema);
+const user = await retryHttp(lookup, { baseDelayMs: 1 }).orDie().run();
 assertEq(user, { id: 1, name: "alice" });
+assertEq(mock.calledTimes("GET", "/users/1"), 2);
 // <<< example
 
 // >>> example: mock-basic
-assertEq(mock.calledTimes("GET", "/users/1"), 1);
+assertEq(mock.calledTimes("GET", "/users/1"), 2);
 // <<< example
 
 // >>> example: mock-failure

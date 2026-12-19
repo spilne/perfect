@@ -13,6 +13,10 @@ in your browser first, open the [playground](./playground.md).
 bun add @spilne/perfect-core
 ```
 
+Already comfortable with promises? [See what happens to the second
+request when the first fails](./06-concurrency.md#when-is-promise-all-enough).
+You can run the comparison in your browser.
+
 ## Your first program
 
 Save this as `quote.ts` and run `bun quote.ts`. The store has a shipping
@@ -162,6 +166,8 @@ The [syntax guide](./03-syntax.md) also covers the optional compiler plugin.
 Finish a chain with the runner that fits the application boundary.
 
 ```ts
+import { succeed } from "@spilne/perfect-core";
+
 const value = await succeed(21)
   .map((x) => x * 2)
   .run(); // → 42
@@ -176,6 +182,7 @@ An effect is not a promise: `await succeed(1)` gives you back the effect
 itself, not `1`. If you want `await eff` to run it, opt in once:
 
 ```ts
+import { succeed } from "@spilne/perfect-core";
 import "@spilne/perfect-core/thenable";
 
 const value = await succeed(21).map((x) => x * 2); // → 42

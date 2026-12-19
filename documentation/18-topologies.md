@@ -1,15 +1,19 @@
 # Stateful Topologies
 
 Use a [stream](./09-streams.md) to filter and enrich orders as they arrive.
-For a running total per store that must survive restarts, use a topology.
-Choose the store ID as the key, decide whether late orders belong in an
-earlier time window, and pick a state backend that can restore progress.
+To count clicks per user per minute, group by user ID and choose a
+one-minute window. If counts need to survive restarts, configure a
+persistent state backend. The [pipeline test](#test-a-pipeline-before-starting-a-consumer)
+shows how to cross a window boundary without waiting a minute.
 
 Check [delivery guarantees](#delivery-guarantees) before choosing a sink.
 A restart can replay an event, so the sink may need to recognize duplicate
 order IDs.
 
 ## Build and run
+
+This example needs a Kafka broker on port 9092 and the `clicks` and
+`click-counts` topics. The process runs until you stop it.
 
 A topology source must implement both `Streamable` and `Acknowledgeable`; its
 sink implements `Sinkable`. Here both endpoints are Kafka topics, but a
@@ -83,6 +87,7 @@ Use `.use()` to own the runner for the lifetime of an effect. This alternative
 to manual shutdown also releases the handle on failure or interruption.
 
 ```ts
+import { TopologyRunner, ConsumerGroup } from "@spilne/perfect-topology";
 import { tryPromise } from "@spilne/perfect-core";
 
 const app = TopologyRunner.scoped(topology, { group: ConsumerGroup("analytics") })
@@ -99,12 +104,26 @@ failures use `TopologyLifecycleError` with the corresponding `operation`.
 
 ## Test a pipeline before starting a consumer
 
-A monitoring dashboard counts temperature readings per sensor per minute. Bind the original
-source and sink so TypeScript can check both the records you publish and
-the values you expect. The test intercepts every sink and runs the real
-transformations, so replace any external calls inside those functions.
+Count readings per sensor per minute without Kafka. The first two
+readings arrive together. Advance the clock by a minute and send one
+more. The test expects two windows with counts of 2 and 1.
+
+This example uses `@spilne/perfect-topology` and `@spilne/perfect-core`.
+The test replaces the source and sink. The `offline` function makes the
+example fail if it ever touches the real endpoints.
 
 ```ts
+import { StreamTopology, type TestSource } from "@spilne/perfect-topology";
+import type { Sinkable } from "@spilne/perfect-core/connect";
+
+function offline(): never {
+  throw new Error("The test should never contact a broker");
+}
+const codec = { encode: offline, decode: offline };
+type Reading = { sensorId: string; temperature: number };
+const readings: TestSource<Reading> = { codec, subscribe: offline, subscribeAck: offline };
+const counts: Sinkable<number> = { codec, publish: offline };
+
 const graph = StreamTopology.source(readings)
   .keyBy(reading => reading.sensorId)
   .tumbling("1m", { name: "readings" })
@@ -163,6 +182,8 @@ before stateful operators. (`TopologyRunner` ignores `shuffle()`.)
 ## Send one input to several destinations
 
 ```ts
+import { StreamTopology } from "@spilne/perfect-topology";
+
 const plan = StreamTopology.source(orders).branch(
   { sink: audit },
   { when: order => order.total >= 1_000, sink: review },
@@ -185,6 +206,8 @@ Windows and joins use each record's **event time**: when it happened, not
 when it was processed. Say where it comes from with `eventTime`:
 
 ```ts
+import { StreamTopology } from "@spilne/perfect-topology";
+
 StreamTopology.source(clicks)
   .eventTime((click) => Date.parse(click.occurredAt))
   .keyBy((click) => click.userId)
@@ -237,6 +260,8 @@ move time on.
 ## Stateful processing
 
 ```ts
+import { StreamTopology } from "@spilne/perfect-topology";
+
 const averages = StreamTopology.source(readings)
   .keyBy((reading) => reading.sensorId)
   .process({
@@ -258,6 +283,8 @@ For session counters, delete the state on logout and expire inactive sessions
 after 30 minutes. A delete can still emit the final count.
 
 ```ts
+import { StreamTopology } from "@spilne/perfect-topology";
+
 const sessions = StreamTopology.source(events)
   .keyBy(event => event.sessionId)
   .process({
@@ -317,7 +344,7 @@ the stages through a `ShuffleTransport`. Kafka supplies
 `keyBy(...).shuffle()` boundary before distributed stateful operators.
 
 ```ts
-import { DistributedRunner } from "@spilne/perfect-topology";
+import { ConsumerGroup, DistributedRunner } from "@spilne/perfect-topology";
 import { KafkaShuffleTransport } from "@spilne/perfect-kafka";
 
 const handle = await DistributedRunner.run(topology, {
@@ -339,6 +366,8 @@ Match orders to audit events by order ID, even when the input topics
 originally used different keys.
 
 ```ts
+import { StreamTopology } from "@spilne/perfect-topology";
+
 const auditedOrders = StreamTopology.source(orders)
   .keyBy(order => order.id)
   .shuffle()
@@ -370,6 +399,8 @@ say) fails the topology, and after a restart the same record fails again.
 Give it a dead-letter sink to set such records aside instead:
 
 ```ts
+import { TopologyRunner, ConsumerGroup } from "@spilne/perfect-topology";
+
 await TopologyRunner.run(topology, {
   group: ConsumerGroup("orders"),
   deadLetter: deadLetterTopic, // a Sinkable<DeadLetter>
@@ -405,6 +436,8 @@ trip to Redis or Postgres saves up to 100 records, instead of two or more round
 trips per record. Tune it with:
 
 ```ts
+import { TopologyRunner, ConsumerGroup } from "@spilne/perfect-topology";
+
 await TopologyRunner.run(topology, {
   group: ConsumerGroup("analytics"),
   partitionedStateBackend: state,

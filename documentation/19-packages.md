@@ -4,6 +4,10 @@ Perfect is split into small packages so applications can install the runtime,
 connectors, and compiler integrations independently. This page maps every
 workspace package to its detailed guide and package reference.
 
+For a first project, install `@spilne/perfect-core`. It includes streams,
+retry policies, test clocks and cancellation. Add `@spilne/perfect-http`
+for HTTP clients and mocks. Both work with ordinary TypeScript.
+
 ## Public packages
 
 <!-- package-coverage:start -->

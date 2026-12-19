@@ -126,6 +126,20 @@ export default defineConfig({
         return defaultNormalize(url);
       };
 
+      // Keep shared setup one click away when a guide shows just part of an example.
+      md.core.ruler.after("block", "example-source", (state) => {
+        let file: string | undefined;
+        for (const token of state.tokens) {
+          if (token.type !== "html_block") continue;
+          const match = token.content.match(/^<!-- @embed (packages\/[\w-]+\/examples\/[\w-]+\.ts)#/);
+          if (match) file = match[1];
+          if (file && token.content.trim() === "<!-- @end -->") {
+            token.content = `<a class="example-source" href="${REPO_URL}/blob/${BRANCH}/${file}">View full example on GitHub ↗</a>\n`;
+            file = undefined;
+          }
+        }
+      });
+
       // `:::: syntax-tabs` (outer, 4 colons) — wraps paired snippets.
       // `::: syntax generator|chainable` (inner, 3 colons) — labels each branch.
       md.use(container, "syntax-tabs", {

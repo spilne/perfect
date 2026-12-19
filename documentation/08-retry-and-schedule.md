@@ -10,6 +10,34 @@ service, use exponential backoff with jitter to spread out retries.
 Before retrying a write, decide how the server will recognize a duplicate.
 A lost response can hide a successful commit.
 
+## Fluent retry policies
+
+The warehouse returns 503 twice before the stock check succeeds. Retry
+only that status so a permanent error such as 403 surfaces immediately.
+
+<!-- @embed packages/core/examples/09-retry-schedule.ts#retry-policy-fluent -->
+
+```ts
+import { succeed, fail, sync, Retry } from "@spilne/perfect-core";
+
+const policy = Retry.exponential(5)
+  .limit(4)
+  .withFullJitter()
+  .whenError((status: number) => status === 503);
+
+let attempts = 0;
+const loadStock = sync(() => ++attempts).flatMap((n) => (n < 3 ? fail(503) : succeed("In stock")));
+console.log(await loadStock.retry(policy).orDie().run()); // → "In stock"
+console.log(attempts); // → 3
+```
+
+<!-- @end -->
+
+Change `fail(503)` to `fail(403)`. The first attempt now rejects the
+promise because the policy excludes 403. Use `.runExit()` in place of
+`.orDie().run()` to inspect the failure and see that `attempts` stayed at 1.
+[Run a retry test without waiting](./10-testing.md#testruntime).
+
 ## Share a retry budget
 
 ```ts
@@ -84,28 +112,7 @@ The config form takes:
 | `jitter` | `false` | make each wait a random 0.5x–1.5x of its delay, so many clients don't retry at the same moment |
 | `timeBudgetMs` | none | give up once this much wall-clock time has passed in total (waiting plus the attempts themselves) |
 
-## Fluent retry policies
-
-The warehouse returns 503 twice before the stock check succeeds. Retry
-only that status so a permanent error such as 403 surfaces immediately.
-
-<!-- @embed packages/core/examples/09-retry-schedule.ts#retry-policy-fluent -->
-
-```ts
-import { succeed, fail, sync, Retry } from "@spilne/perfect-core";
-
-const policy = Retry.exponential(5)
-  .limit(4)
-  .withFullJitter()
-  .whenError((status: number) => status === 503);
-
-let attempts = 0;
-const loadStock = sync(() => ++attempts).flatMap((n) => (n < 3 ? fail(503) : succeed("In stock")));
-console.log(await loadStock.retry(policy).orDie().run()); // → "In stock"
-console.log(attempts); // → 3
-```
-
-<!-- @end -->
+## Build a policy
 
 ### Builders
 
@@ -213,7 +220,8 @@ periodic jobs:
 import { repeat, Schedule, sync } from "@spilne/perfect-core";
 
 const heartbeat = sync(() => console.log("alive"));
-await repeat(heartbeat, Schedule.spaced(1000)).run();
+const twiceMore = Schedule.intersect(Schedule.spaced(100), Schedule.recurs(2));
+await repeat(heartbeat, twiceMore).run(); // prints "alive" three times
 ```
 
 | Schedule | Delays |
@@ -303,13 +311,17 @@ It fails with a typed `RepeatTimeoutError` (with `reason`, `attempts`,
 `elapsedMs` and the `lastResult`) if it runs out of attempts or time:
 
 ```ts
-import { repeatUntil } from "@spilne/perfect-core";
+import { repeatUntil, sync } from "@spilne/perfect-core";
 
+let checks = 0;
+const checkJobStatus = sync(() => ++checks === 3 ? "done" : "waiting");
 const ready = repeatUntil(checkJobStatus, {
-  until: (status) => status === "done",
-  intervalMs: 500,        // wait between checks (default 1000)
-  maxDurationMs: 60_000,  // give up after a minute
+  until: status => status === "done",
+  intervalMs: 10,
+  maxDurationMs: 1_000,
 });
+console.log(await ready.orDie().run()); // "done"
+console.log(checks); // 3
 ```
 
 `repeatUntilWithBackoff` does the same, but the wait starts at

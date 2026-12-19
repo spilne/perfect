@@ -14,20 +14,20 @@ the test wait three real seconds.
 <!-- @embed packages/core/examples/12-testing.ts#test-runtime -->
 
 ```ts
-import { TestRuntime, Log, Retry, fail, sync, type Eff, type Throws } from "@spilne/perfect-core";
+import { TestRuntime, Log, Retry, fail, sync, succeed } from "@spilne/perfect-core";
 
-// Every test service at once. runAdvancing moves the clock from one sleep
-// to the next, so retries with backoff finish at once, in order.
-const t = TestRuntime.make({ seed: 1 });
+const test = TestRuntime.make();
 let attempts = 0;
-const callApi: Eff<string, Throws<string>> = sync(() => ++attempts).flatMap((n) =>
-  n < 3 ? Log.warn(`attempt ${n} failed`).flatMap(() => fail("unavailable")) : sync(() => "ok"),
-);
-const answer = await t.runAdvancing(callApi.retry(Retry.exponential(1_000).limit(5)).orDie());
-console.log(answer); // → "ok"
-// waited 1 s, then 2 s, in test time
-console.log(t.clock.now()); // → 3_000
-console.log(t.logger.atLevel("warn").map((entry) => entry.message)); // → ["attempt 1 failed", "attempt 2 failed"]
+const readStock = sync(() => ++attempts).flatMap((attempt) => {
+  if (attempt === 3) return succeed("In stock");
+  return Log.warn(`Attempt ${attempt} failed`).flatMap(() => fail(503));
+});
+
+const retry = Retry.exponential("1s").limit(2);
+const answer = await test.runAdvancing(readStock.retry(retry).orDie());
+console.log(answer); // → "In stock"
+console.log(test.clock.now()); // → 3_000
+console.log(test.logger.messages); // → ["Attempt 1 failed", "Attempt 2 failed"]
 ```
 
 <!-- @end -->
@@ -36,7 +36,7 @@ console.log(t.logger.atLevel("warn").map((entry) => entry.message)); // → ["at
 in one go. It has a `TestClock`, a `TestRandom` (seed 42 unless `seed`), a
 `TestConsole`, a `TestLogger`, a `TestTracer`, a `TestFileSystem` (`files`)
 and a `TestConfigProvider` (`config`). The test checks them afterwards as
-`t.clock`, `t.logger`, `t.console` and so on.
+`test.clock`, `test.logger`, `test.console` and so on.
 
 Use `TestRuntime.make({ failOnFiberLeak: true })` to catch a forgotten
 `forkDaemon`. When the root finishes, the runtime interrupts live detached
@@ -230,7 +230,7 @@ the following handler. It receives the reduced cart and the one-based
 attempt number.
 
 ```ts
-import { succeed } from "@spilne/perfect-core";
+import { provide, Random, TestRandom, succeed } from "@spilne/perfect-core";
 
 const report = check.catch(({ value, attempt }) =>
   succeed({ cart: value, attempt }),
@@ -247,6 +247,8 @@ Pass it back with the same generator and deterministic predicate to repeat
 the draws up to the failing attempt, including shrinking.
 
 ```ts
+import { forAll, Gen } from "@spilne/perfect-core";
+
 const valid = (n: number) => n < 7;
 const numbers = Gen.int(0, 100);
 const result = await forAll(numbers, 100, valid).either().run();
@@ -267,6 +269,8 @@ source or a queue of forced draws may have no replay seed. Use the reduced
 When sampling directly, supply `Random` to `.generate`:
 
 ```ts
+import { Gen, provide, Random, TestRandom } from "@spilne/perfect-core";
+
 const sample = Gen.oneOf(Gen.bool, Gen.int(0, 10));
 const value = provide(sample.generate, Random, new TestRandom(42)).runSync();
 // value has type boolean | number
@@ -324,6 +328,8 @@ messages, including any delivery whose acknowledgement failed.
 
 ```ts
 import { TestQueue } from "@spilne/perfect-core/connect";
+
+import { expect } from "bun:test";
 
 const queue = new TestQueue(["first", "second"]).failOnce("ack", 0);
 const consume = queue.records()

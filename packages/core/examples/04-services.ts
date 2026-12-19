@@ -8,33 +8,18 @@
 import { eff, succeed, service, provide, type Eff } from "../src";
 import { assertEq } from "./_assert";
 
-// >>> example: greeter-tag
-interface Greeter {
-  greet(name: string): Eff<string, never>;
+// >>> example: delivery-price
+interface Delivery {
+  price: (country: string) => Eff<number, never>;
 }
-const Greeter = service<Greeter>()("Greeter");
+const Delivery = service<Delivery>()("Delivery");
 
-// <<< example
+const checkout = Delivery.get.flatMap((carrier) => carrier.price("CA")).map((fee) => 2400 + fee);
+const standard = provide(checkout, Delivery, { price: () => succeed(800) });
+const promotion = provide(checkout, Delivery, { price: () => succeed(0) });
 
-// >>> example: service-define
-const program = eff(function* () {
-  const greeter = yield* Greeter.get;
-  return yield* greeter.greet("world");
-});
-
-// Provide an implementation when running.
-const wired = provide(program, Greeter, { greet: (name) => succeed(`hello, ${name}`) });
-
-assertEq(wired.runSync(), "hello, world");
-// <<< example
-
-// >>> example: service-define-flat
-// Same program, chainable form: Greeter.get is an effect — flatMap into it.
-const programFlat = Greeter.get.flatMap((g) => g.greet("world"));
-
-const wiredFlat = provide(programFlat, Greeter, { greet: (name) => succeed(`hello, ${name}`) });
-
-assertEq(wiredFlat.runSync(), "hello, world");
+assertEq(await standard.run(), 3200);
+assertEq(await promotion.run(), 2400);
 // <<< example
 
 // >>> example: database-tags

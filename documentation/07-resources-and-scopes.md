@@ -1,47 +1,42 @@
 # Resources and Scopes
 
-When a request opens a connection to send one report, call
-`connectionResource.use(sendReport)`. The connection closes as soon as
-that effect finishes, including when the client cancels the request.
+An upload opens a file, then the connection fails. Who closes the file?
 
-For a job that needs a file and a connection across several steps, acquire
-both inside one `scoped` program. Each successful acquisition registers
-its release immediately, so a failure opening the second resource still
-releases the first. Use `.ensuring` for cleanup such as clearing a busy flag.
+For one operation, a `try/finally` block works well. When several steps
+open resources, register each cleanup as soon as its resource is ready.
+If any later step fails, the scope releases what you already opened.
 
 ## acquireRelease
 
-Pair an acquire effect with a release function. Release is registered with
-the surrounding scope; nothing else changes about the program flow.
+The mock records the file’s lifetime. Change `fail("Connection refused")`
+to `succeed("Uploaded")`. The status changes and the file still closes.
 
 <!-- @embed packages/core/examples/08-resources.ts#acquire-release -->
 
 ```ts
-import { sync, acquireRelease, scoped } from "@spilne/perfect-core";
+import { succeed, fail, sync, acquireRelease, scoped } from "@spilne/perfect-core";
 
-// .acquireRelease(release) — fluent, pair an acquire with cleanup.
-// .scoped() — define when the cleanup fires (the scope boundary).
 const events: string[] = [];
-const useFile = sync(() => {
-  events.push("opened");
-  return { read: () => "contents" };
-})
-  .acquireRelease(() =>
-    sync(() => {
-      events.push("closed");
-    }),
-  )
-  .flatMap((file) => sync(() => file.read()))
+const openFile = sync(() => {
+  events.push("File opened");
+  return { close: () => events.push("File closed") };
+});
+
+const upload = openFile
+  .acquireRelease((file) => sync(() => file.close()))
+  .flatMap(() => fail("Connection refused"))
   .scoped();
 
-console.log(await useFile.run()); // → "contents"
-console.log(events); // → ["opened", "closed"]
+const status = await upload.catch((reason) => succeed(reason)).run();
+console.log(status); // → "Connection refused"
+console.log(events); // → ["File opened", "File closed"]
 ```
 
 <!-- @end -->
 
-`scoped(eff)` defines the scope boundary. When the scope ends, all
-finalizers registered inside fire in LIFO order.
+`scoped(eff)` defines the scope boundary. When the scope ends,
+the most recently opened resource closes first. For a single resource,
+`.use(...)` combines the work and the scope in one call.
 
 ## When you need a scope, and `use`
 
@@ -57,6 +52,8 @@ short form: it acquires the resource, runs `f` with it, and releases it as
 soon as `f` is done.
 
 ```ts
+import { Tcp } from "@spilne/perfect-net";
+
 // Each report gets its own connection, closed as soon as it is sent.
 const send = (report: Report) =>
   Tcp.connect(address, { codec }).use((connection) => connection.send(report));
@@ -67,67 +64,10 @@ const send = (report: Report) =>
 
 ## Release on failure
 
-The release fires whether the inner effect succeeds or fails:
-
-:::: syntax-tabs
-
-::: syntax generator
-<!-- @embed packages/core/examples/08-resources.ts#release-on-failure -->
-
-```ts
-import { eff, succeed, fail, sync, acquireRelease, scoped } from "@spilne/perfect-core";
-
-// Release fires even when the inner effect fails.
-const trace: string[] = [];
-const safe = scoped(
-  eff(function* () {
-    yield* acquireRelease(
-      sync(() => trace.push("acquire")),
-      () =>
-        sync(() => {
-          trace.push("release");
-        }),
-    );
-    return yield* fail("crashed");
-  }),
-).catch((e) => succeed(`recovered: ${e}`));
-
-console.log(await safe.run()); // → "recovered: crashed"
-console.log(trace); // → ["acquire", "release"]
-```
-
-<!-- @end -->
-
-:::
-
-::: syntax chainable
-<!-- @embed packages/core/examples/08-resources.ts#release-on-failure-flat -->
-
-```ts
-import { succeed, fail, sync, acquireRelease, scoped } from "@spilne/perfect-core";
-
-// Same guarantee, chainable form — .acquireRelease + .scoped + .catch.
-const traceFlat: string[] = [];
-const safeFlat = sync(() => {
-  traceFlat.push("acquire");
-})
-  .acquireRelease(() =>
-    sync(() => {
-      traceFlat.push("release");
-    }),
-  )
-  .flatMap(() => fail("crashed"))
-  .scoped()
-  .catch((e) => succeed(`recovered: ${e}`));
-
-console.log(await safeFlat.run()); // → "recovered: crashed"
-console.log(traceFlat); // → ["acquire", "release"]
-```
-
-<!-- @end -->
-:::
-
-::::
+The upload above recovers outside the scope. By the time its `.catch()`
+handler runs, the file is already closed. If the recovery needs to read
+the file, put it inside the scope. The [complete example](../packages/core/examples/08-resources.ts)
+also shows how to express cleanup with a generator.
 
 ## ensuring — try/finally for effects
 
@@ -154,19 +94,18 @@ console.log(cleanedUp); // → true
 
 ## Nesting
 
-Multiple `acquireRelease` inside one `scoped` register multiple finalizers,
-released in LIFO order:
+A report opens a file and then a connection. Close the connection
+first so it can finish sending before the file goes away.
 
 ```ts
-scoped(
-  eff(function* () {
-    const a = yield* acquireRelease(openA, closeA);
-    const b = yield* acquireRelease(openB, closeB);
-    const c = yield* acquireRelease(openC, closeC);
-    // ... use a, b, c
-  }),
-);
-// closes c, then b, then a
+import { sync } from "@spilne/perfect-core";
+
+const closed: string[] = [];
+const open = (name: string) =>
+  sync(() => name).acquireRelease(resource => sync(() => { closed.push(resource); }));
+
+await open("file").zip(open("connection")).scoped().run();
+console.log(closed); // ["connection", "file"]
 ```
 
 ## Finalizer failures
@@ -232,6 +171,8 @@ the result is disposed. In plain async code, `await using` releases its
 resources when the block ends:
 
 ```ts
+import { runDisposable } from "@spilne/perfect-core";
+
 await using db = await runDisposable(openDatabase); // an acquireRelease
 await db.value.query("select 1");
 // released here, also when the block throws
@@ -247,8 +188,12 @@ scope early.
 surrounding scope:
 
 ```ts
-const file = yield* acquireDisposable(tryPromise(() => fs.open(path), toError));
-// file[Symbol.asyncDispose]() runs when the scope closes
+import { open } from "node:fs/promises";
+import { acquireDisposable, tryPromise } from "@spilne/perfect-core";
+
+const file = acquireDisposable(tryPromise(() => open("package.json"), String));
+const size = file.use(handle => tryPromise(() => handle.stat(), String));
+console.log((await size.orDie().run()).size);
 ```
 
 ## API summary

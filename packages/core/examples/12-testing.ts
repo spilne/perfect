@@ -17,8 +17,7 @@ import {
   Retry,
   fail,
   sync,
-  type Eff,
-  type Throws,
+  succeed,
 } from "../src";
 import { assertEq } from "./_assert";
 
@@ -47,18 +46,16 @@ assertEq(captured.logs(), ["Order shipped"]);
 // <<< example
 
 // >>> example: test-runtime
-// Every test service at once. runAdvancing moves the clock from one sleep
-// to the next, so retries with backoff finish at once, in order.
-const t = TestRuntime.make({ seed: 1 });
+const test = TestRuntime.make();
 let attempts = 0;
-const callApi: Eff<string, Throws<string>> = sync(() => ++attempts).flatMap((n) =>
-  n < 3 ? Log.warn(`attempt ${n} failed`).flatMap(() => fail("unavailable")) : sync(() => "ok"),
-);
-const answer = await t.runAdvancing(callApi.retry(Retry.exponential(1_000).limit(5)).orDie());
-assertEq(answer, "ok");
-assertEq(t.clock.now(), 3_000); // waited 1 s, then 2 s, in test time
-assertEq(
-  t.logger.atLevel("warn").map((entry) => entry.message),
-  ["attempt 1 failed", "attempt 2 failed"],
-);
+const readStock = sync(() => ++attempts).flatMap((attempt) => {
+  if (attempt === 3) return succeed("In stock");
+  return Log.warn(`Attempt ${attempt} failed`).flatMap(() => fail(503));
+});
+
+const retry = Retry.exponential("1s").limit(2);
+const answer = await test.runAdvancing(readStock.retry(retry).orDie());
+assertEq(answer, "In stock");
+assertEq(test.clock.now(), 3_000);
+assertEq(test.logger.messages, ["Attempt 1 failed", "Attempt 2 failed"]);
 // <<< example

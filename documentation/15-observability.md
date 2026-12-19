@@ -9,9 +9,23 @@ Perfect exposes logging, tracing, and metrics as core services. The default
 runtime includes a console logger, a no-op tracer, and an in-memory metrics
 registry; application code can replace any of them with `provide` or `Layer`.
 
+## Check a log without a collector
+
+Run this in a test to check what the application recorded without
+intercepting global console calls.
+
+```ts
+import { Log, Logger, TestLogger, provide } from "@spilne/perfect-core";
+
+const logger = new TestLogger();
+await provide(Log.warn("slow checkout", { elapsedMs: 900 }), Logger, logger).run();
+console.log(logger.messages); // ["slow checkout"]
+```
+
 ## Check a running application
 
-Start diagnostics before starting the workers you want to observe. If an
+The next example assumes an order queue, a `saveOrder` handler and an
+`AbortController` named `stop`. Start diagnostics before starting the workers you want to observe. If an
 order queue stops moving, check whether producers are blocked on a full
 queue, handlers are waiting for the pool, or cleanup is holding up shutdown.
 
@@ -50,6 +64,8 @@ A supervisor can read local counters from the same handle it uses for
 shutdown. For a topology, the runner owns branch lifetimes and checkpoints.
 
 ```ts
+import { TopologyRunner, ConsumerGroup } from "@spilne/perfect-topology";
+
 const app = TopologyRunner.app(topology, { group: ConsumerGroup("analytics") });
 const handle = app.start({ signal: stop.signal });
 const timer = setInterval(() => {
@@ -106,16 +122,7 @@ await program.run();
 ```
 
 `ConsoleLogger` writes readable lines, `JsonLogger` writes one JSON object per
-line, and `TestLogger` captures entries without touching the console:
-
-```ts
-import { Log, Logger, TestLogger, provide } from "@spilne/perfect-core";
-
-const logger = new TestLogger();
-await provide(Log.warn("slow request", { elapsedMs: 900 }), Logger, logger).run();
-
-console.log(logger.messages); // ["slow request"]
-```
+line, and [`TestLogger` captures entries in memory](#check-a-log-without-a-collector).
 
 The available levels are `trace`, `debug`, `info`, `warn`, `error`, and
 `fatal`. Logger filtering happens before reading the clock or allocating an

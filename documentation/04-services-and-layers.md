@@ -1,74 +1,40 @@
 # Services and Layers
 
-Write the greeting once. Supply a real greeting service in your app and
-a small substitute in tests. TypeScript tracks which services you still
-need to provide before calling `.run()`.
+A cart contains 2,400 cents of goods. Test the checkout with standard
+delivery and again with free delivery. Neither test should contact a carrier.
 
 ## Services
 
-Give the service a name and describe what it can do.
+Passing a pricing function as an argument works well for a single call.
+When several layers of code use the same carrier, supply it once where
+the checkout runs. TypeScript tracks which services are still missing.
 
-<!-- @embed packages/core/examples/04-services.ts#greeter-tag -->
+<!-- @embed packages/core/examples/04-services.ts#delivery-price -->
 
 ```ts
-import { service, type Eff } from "@spilne/perfect-core";
+import { succeed, service, provide, type Eff } from "@spilne/perfect-core";
 
-interface Greeter {
-  greet(name: string): Eff<string, never>;
+interface Delivery {
+  price: (country: string) => Eff<number, never>;
 }
-const Greeter = service<Greeter>()("Greeter");
+const Delivery = service<Delivery>()("Delivery");
+
+const checkout = Delivery.get.flatMap((carrier) => carrier.price("CA")).map((fee) => 2400 + fee);
+const standard = provide(checkout, Delivery, { price: () => succeed(800) });
+const promotion = provide(checkout, Delivery, { price: () => succeed(0) });
+
+console.log(await standard.run()); // → 3200
+console.log(await promotion.run()); // → 2400
 ```
 
 <!-- @end -->
 
-Read the service with `Greeter.get`, then supply its implementation with
-`provide`. Switch tabs to see the same program written two ways.
+Try `await checkout.run()` before supplying `Delivery`. TypeScript catches
+the missing carrier. Both calls above use the same checkout logic, and
+each gets its own pricing function.
 
-:::: syntax-tabs
-
-::: syntax generator
-<!-- @embed packages/core/examples/04-services.ts#service-define -->
-
-```ts
-import { eff, succeed, provide } from "@spilne/perfect-core";
-
-const program = eff(function* () {
-  const greeter = yield* Greeter.get;
-  return yield* greeter.greet("world");
-});
-
-// Provide an implementation when running.
-const wired = provide(program, Greeter, { greet: (name) => succeed(`hello, ${name}`) });
-
-console.log(wired.runSync()); // → "hello, world"
-```
-
-<!-- @end -->
-
-:::
-
-::: syntax chainable
-<!-- @embed packages/core/examples/04-services.ts#service-define-flat -->
-
-```ts
-import { succeed, provide } from "@spilne/perfect-core";
-
-// Same program, chainable form: Greeter.get is an effect — flatMap into it.
-const programFlat = Greeter.get.flatMap((g) => g.greet("world"));
-
-const wiredFlat = provide(programFlat, Greeter, { greet: (name) => succeed(`hello, ${name}`) });
-
-console.log(wiredFlat.runSync()); // → "hello, world"
-```
-
-<!-- @end -->
-:::
-
-::::
-
-The second call in `service<Greeter>()("Greeter")` preserves the name as
-a literal type. Services with identical methods but different names stay
-distinct.
+`service<Delivery>()("Delivery")` gives the dependency a name so two
+services with identical methods can still be distinguished.
 
 ### Provide two services
 
@@ -154,42 +120,32 @@ console.log(capturedFlat); // → ["querying"]
 
 ## Layers
 
-A `Layer<S>` is just an `Eff` that produces a record of services. No new
-type, no new constructors — reuse `succeed` / `eff` / `scoped`.
+Calling `provide` for every dependency at each entry point gets repetitive.
+A layer packages the implementations together. Below, `Db` and `Logger`
+are the service types from the previous section. Add a cache, then reuse
+`AppLive` in every handler.
 
 <!-- @embed packages/core/examples/05-layers.ts#layer-build -->
 
 ```ts
-import { succeed } from "@spilne/perfect-core";
+import { succeed, service, Layer } from "@spilne/perfect-core";
 
-// Build layers using existing constructors — succeed, eff, scoped.
-const DbLive = succeed({ Db: { query: (s: string) => succeed(`db:${s}`) } as Db });
+interface Cache {
+  get(key: string): string | undefined;
+}
+const Cache = service<Cache>()("Cache");
+const logs: string[] = [];
+
+const DbLive = succeed({ Db: { query: (s: string) => succeed(`db:${s}`) } });
 
 const CacheLive = succeed({
-  Cache: { get: () => undefined } as Cache,
+  Cache: { get: () => undefined },
 });
 
 const LoggerLive = succeed({
-  Logger: { log: (m: string) => logs.push(m) } as Logger,
+  Logger: { log: (m: string) => logs.push(m) },
 });
-```
-
-<!-- @end -->
-
-### Compose
-
-Three equivalent chain styles. Pick whichever reads best at the call site:
-
-<!-- @embed packages/core/examples/05-layers.ts#layer-chain -->
-
-```ts
-import { Layer } from "@spilne/perfect-core";
-
-// Three equivalent chain styles:
-const a = program.with(Layer.merge(DbLive, CacheLive, LoggerLive));
-const b = program.with(DbLive.and(CacheLive).and(LoggerLive));
-const c = program.with(DbLive).with(CacheLive).with(LoggerLive);
-console.log([a.runSync(), b.runSync(), c.runSync()]); // → ["db:SELECT 1", "db:SELECT 1", "db:SELECT 1"]
+const AppLive = Layer.merge(DbLive, CacheLive, LoggerLive);
 ```
 
 <!-- @end -->
@@ -205,10 +161,7 @@ the services, runs the program. Releases fire in LIFO order on exit.
 <!-- @embed packages/core/examples/05-layers.ts#layer-apply -->
 
 ```ts
-import { eff, Layer } from "@spilne/perfect-core";
-
-// Compose horizontally with Layer.merge, apply with .with()
-const AppLive = Layer.merge(DbLive, CacheLive, LoggerLive);
+import { eff } from "@spilne/perfect-core";
 
 const program = eff(function* () {
   const db = yield* Db.get;
@@ -228,7 +181,6 @@ console.log(program.with(AppLive).runSync()); // → "db:SELECT 1"
 <!-- @embed packages/core/examples/05-layers.ts#layer-apply-flat -->
 
 ```ts
-// Same program, chainable form — .flatMap into each service, .with() the layer.
 const programFlat = Db.get.flatMap((db) =>
   Logger.get.flatMap((log) => {
     log.log("running");
@@ -243,6 +195,27 @@ console.log(programFlat.with(AppLive).runSync()); // → "db:SELECT 1"
 :::
 
 ::::
+
+::: details Other ways to combine layers
+
+These three expressions use the generator example’s `program`. They
+install the same services.
+
+<!-- @embed packages/core/examples/05-layers.ts#layer-chain -->
+
+```ts
+import { Layer } from "@spilne/perfect-core";
+
+// Three equivalent chain styles:
+const a = program.with(Layer.merge(DbLive, CacheLive, LoggerLive));
+const b = program.with(DbLive.and(CacheLive).and(LoggerLive));
+const c = program.with(DbLive).with(CacheLive).with(LoggerLive);
+console.log([a.runSync(), b.runSync(), c.runSync()]); // → ["db:SELECT 1", "db:SELECT 1", "db:SELECT 1"]
+```
+
+<!-- @end -->
+
+:::
 
 ### Resources
 
@@ -330,6 +303,8 @@ Use `.memoize()` when a layer should be constructed at most once per active
 scope:
 
 ```ts
+import { sync, Layer } from "@spilne/perfect-core";
+
 const DbLive = sync(() => ({ Db: openDb() })).memoize();
 
 const AppLive = Layer.merge(DbLive, DbLive);

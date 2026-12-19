@@ -36,14 +36,16 @@ function state(id: number) {
         <div class="eyebrow">TypeScript effect runtime</div>
         <h1>Perfect<span>.</span></h1>
         <p>
-          Keep a page useful when an API fails. Cancel requests you no longer need. Process a stream
-          without loading it all into memory.
+          Cancel requests when a page fails, retry temporary errors and process streams one item at
+          a time.
         </p>
         <div class="links">
           <a :href="withBase('/01-getting-started')"
             >Get started <span aria-hidden="true">→</span></a
           >
-          <a :href="withBase('/playground')">Open playground</a>
+          <a :href="withBase('/06-concurrency#when-is-promise-all-enough')"
+            >Compare with Promise.all</a
+          >
         </div>
       </div>
       <img :src="withBase('/pearl.svg')" width="560" height="440" alt="" />
@@ -84,9 +86,14 @@ function state(id: number) {
           </div>
         </div>
       </div>
-      <a class="more" :href="withBase('/09-streams')"
-        >Run the full example <span aria-hidden="true">→</span></a
-      >
+      <div class="stream-links">
+        <a class="more" :href="withBase('/09-streams')"
+          >Run the full example <span aria-hidden="true">→</span></a
+        >
+        <a class="more" :href="withBase('/playground')"
+          >Edit in the playground <span aria-hidden="true">→</span></a
+        >
+      </div>
     </section>
   </div>
 </template>
@@ -292,6 +299,11 @@ function state(id: number) {
   gap: 20px;
   border-top: 1px solid var(--line);
   padding-top: 16px;
+}
+.stream-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
 }
 .more:hover {
   text-decoration: underline;

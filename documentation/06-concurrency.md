@@ -1,13 +1,61 @@
 <script setup>
+import CancellationDemo from "./.vitepress/theme/CancellationDemo.vue"
 import ProfileDemo from "./.vitepress/theme/ProfileDemo.vue"
 </script>
 
 # Concurrency
 
-Ada’s profile shows her name and post count. If the posts request fails,
-should the whole page disappear?
+A profile page loads the user and their posts in parallel. If the user
+is private, the page can’t show either. What happens to the posts request?
+
+## When is Promise.all enough?
+
+Use `Promise.all` if the other requests can finish on their own. If they
+should stop, compare three ways to handle the same failure below.
+
+Choose **Profile fails**. The mock `load` rejects the profile request
+with a 403 and holds back the posts response. Each result shows the
+posts request **at the moment the page fails**. Choose **Profile loads**
+to let both requests finish normally.
+
+<CancellationDemo>
+
+<template #promises>
+
+<<< @/../packages/core/examples/_cancel-requests.ts#plain
+
+</template>
+
+<template #effects>
+
+<<< @/../packages/core/examples/_cancel-requests.ts#perfect
+
+</template>
+
+<template #controlled>
+
+<<< @/../packages/core/examples/_cancel-requests.ts#manual
+
+</template>
+
+</CancellationDemo>
+
+The mock stops when its signal is aborted.
+`tryPromise` supplies the signal. Perfect’s `all` interrupts the remaining
+effects on failure and waits for their cleanup. Here `.orDie().run()`
+converts a failed operation into a rejected promise for the comparison.
+
+With real HTTP, pass the signal to `fetch` and check `response.ok` yourself.
+A 403 alone does not reject a fetch promise. [Perfect’s HTTP client](./13-http.md)
+handles both steps. A [local server test](https://github.com/spilne/perfect/blob/main/packages/http/test/profile-page.test.ts)
+checks that the pending connection closes. Cancellation cannot undo a write
+that already reached the server.
 
 ## Try a service outage
+
+Now reverse the failure. The user loads, but posts are offline. Should
+Ada still see her name? Both native `Promise.allSettled` and Perfect’s
+`allSettled` support this choice.
 
 Choose a scenario to run both examples. Each calls `requests(api, id)` to
 load the same user and posts in parallel. The highlighted lines decide
@@ -33,24 +81,6 @@ With `all`, one failure sends the entire operation to `.catch()`.
 With `allSettled`, you get a result for each request. Check its `_tag`
 before reading `.value`. Try **Posts offline** and follow the second
 `if` to see why Ada’s name stays visible.
-
-## When is Promise.all enough?
-
-Use `Promise.all` when you need every result and the remaining work can
-finish independently. It rejects as soon as one input rejects. The other
-requests can keep using connections and bandwidth.
-
-With Perfect’s `all`, one failure interrupts the other effects and waits
-for their cleanup. For example, if the profile is private, the HTTP client
-aborts a pending posts request that is still waiting for headers. You can
-do this with promises too, by sharing an `AbortController`, passing its
-signal to each request and waiting for cleanup yourself.
-
-Cancellation depends on the operation. With raw `fetch`, [pass the signal
-through `tryPromise`](./02-effects.md#constructors). Cancelling a request
-cannot undo a write the server already committed. The mock above shows
-the page result. A [separate test](https://github.com/spilne/perfect/blob/main/packages/http/test/profile-page.test.ts)
-checks that the pending connection closes.
 
 ## Choose how to run tasks
 
@@ -189,6 +219,9 @@ console.log(uploaded); // → ["cover.jpg", "front.jpg", "back.jpg"]
 
 <!-- @end -->
 
+The callback receives the item and its index. Perfect calls it when a
+slot opens, so a long list can run through a small pool of workers.
+
 - `concurrency: 1` runs the items one after another. Omit it, or pass
   `"unbounded"`, to start every item at once like `all`.
 - Any iterable works, and an empty one succeeds with `[]`. `items` is read
@@ -196,9 +229,9 @@ console.log(uploaded); // → ["cover.jpg", "front.jpg", "back.jpg"]
   frees up, so an infinite iterable is fine under a `timeout`. A
   generator object is one-shot: a second run sees it empty. Pass an array or an
   object with a `[Symbol.iterator]` method to run the effect more than once.
-- The first failure — a typed error, a defect, `f` throwing, or the iterator
+- The first failure — a typed error, a defect, the callback throwing, or the iterator
   throwing — interrupts the in-flight effects, closes the iterator, and calls
-  `f` for nothing else. Like `all`, the traversal then waits for the
+  no further callbacks. Like `all`, the traversal then waits for the
   interrupted effects and fails as described in
   [Structured teardown](#structured-teardown), with the first failure and any
   non-interrupt failure raised during their teardown.
@@ -343,17 +376,19 @@ fiber is interrupted. Use `forkDaemon(eff)` for long-running background work
 that should outlive its spawning context.
 
 ```ts
-import { forkDaemon, sleep, sync } from "@spilne/perfect-core";
+import { forkDaemon, sleep } from "@spilne/perfect-core";
 
-// Background job — keeps running after the parent returns.
-// sync(() => ...) logs when the effect runs; succeed(console.log(...))
-// would log right away, while the effect is being built.
-const fiber = await forkDaemon(
-  sleep(60_000).flatMap(() => sync(() => console.log("tick"))),
-).run();
+const refresh = sleep("1m").map(() => "Cache refreshed");
+const job = await forkDaemon(refresh).run();
 
-// later: fiber.interrupt() to stop it
+job.interrupt();
+const exit = await job.await();
+console.log(exit._tag); // "Failure"
 ```
+
+Here the caller stops the scheduled refresh during shutdown.
+`job.await()` waits for the interruption to finish. The failed exit
+records cancellation, and the example finishes without waiting a minute.
 
 ## Interruption
 

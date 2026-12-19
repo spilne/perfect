@@ -9,36 +9,33 @@ import { assertEq } from "./_assert";
 interface Db {
   query(sql: string): Eff<string, never>;
 }
-interface Cache {
-  get(k: string): string | undefined;
-}
 interface Logger {
   log(msg: string): void;
 }
 
 const Db = service<Db>()("Db");
-const Cache = service<Cache>()("Cache");
 const Logger = service<Logger>()("Logger");
 
+// >>> example: layer-build
+interface Cache {
+  get(key: string): string | undefined;
+}
+const Cache = service<Cache>()("Cache");
 const logs: string[] = [];
 
-// >>> example: layer-build
-// Build layers using existing constructors — succeed, eff, scoped.
-const DbLive = succeed({ Db: { query: (s: string) => succeed(`db:${s}`) } as Db });
+const DbLive = succeed({ Db: { query: (s: string) => succeed(`db:${s}`) } });
 
 const CacheLive = succeed({
-  Cache: { get: () => undefined } as Cache,
+  Cache: { get: () => undefined },
 });
 
 const LoggerLive = succeed({
-  Logger: { log: (m: string) => logs.push(m) } as Logger,
+  Logger: { log: (m: string) => logs.push(m) },
 });
+const AppLive = Layer.merge(DbLive, CacheLive, LoggerLive);
 // <<< example
 
 // >>> example: layer-apply
-// Compose horizontally with Layer.merge, apply with .with()
-const AppLive = Layer.merge(DbLive, CacheLive, LoggerLive);
-
 const program = eff(function* () {
   const db = yield* Db.get;
   const log = yield* Logger.get;
@@ -50,7 +47,6 @@ assertEq(program.with(AppLive).runSync(), "db:SELECT 1");
 // <<< example
 
 // >>> example: layer-apply-flat
-// Same program, chainable form — .flatMap into each service, .with() the layer.
 const programFlat = Db.get.flatMap((db) =>
   Logger.get.flatMap((log) => {
     log.log("running");
