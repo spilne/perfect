@@ -1,5 +1,3 @@
-## Unreleased
-
 ### Messaging, coordination and streams
 
 - Use `versionedCodec(...).upgrade(...)` to decode and migrate historical messages while writing the latest payload type.
