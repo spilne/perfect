@@ -166,7 +166,7 @@ test("release rejects missing and invalid credentials before installing dependen
   ) as {
     on: { workflow_dispatch?: unknown };
     jobs: {
-      credentials: { steps: Array<{ run?: string }> };
+      credentials: { steps: Array<{ run?: string; uses?: string }> };
       release: { needs: string; if: string };
       "deploy-docs": { needs: string };
     };
@@ -180,6 +180,9 @@ test("release rejects missing and invalid credentials before installing dependen
   const steps = workflow.jobs.credentials.steps;
   const check = steps.findIndex((step) => step.run?.includes("bun pm whoami"));
   expect(check).toBeGreaterThanOrEqual(0);
+  expect(steps.slice(0, check).some((step) => step.uses?.startsWith("actions/checkout@"))).toBe(
+    true,
+  );
   expect(steps.filter((step) => step.run)).toHaveLength(1);
   const script = steps[check]!.run!;
   for (const token of ["", "expired", "valid"]) {
