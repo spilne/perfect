@@ -5,9 +5,12 @@ Change the limit to three and the next paid order joins the result.
 
 ## Try the homepage stream
 
-Save this code as `orders.ts`. It uses the same function as the
-[interactive demo](/#stream-title). Install `@spilne/perfect-core` if you
-are starting a new project.
+[Edit the stream in the playground](./playground.md) or use the
+[homepage controls](/#stream-title) to change the limit. The playground
+collects the stream for you.
+
+To run it locally, install `@spilne/perfect-core` and save the following
+code as `orders.ts`.
 
 <<< @/.vitepress/theme/paid-orders.ts#full
 

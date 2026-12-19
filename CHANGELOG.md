@@ -1,3 +1,9 @@
+### Documentation and examples
+
+- [Edit the homepage stream](https://spilne.github.io/perfect/playground) and see how filtering changes which orders count toward a limit.
+- Run the same example from the GitHub and npm quickstarts. The revised guides cover typed errors, services, retries and HTTP validation with shorter examples.
+- The runtime API is unchanged from 0.10.0.
+
 ## 0.10.0 (2026-12-19)
 
 ### 🚀 Features

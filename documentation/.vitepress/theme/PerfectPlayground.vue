@@ -68,9 +68,8 @@ onMounted(() => void execute());
       <p class="eyebrow">@spilne/perfect-core · stream lab</p>
       <h1>Edit the stream. Run the effect.</h1>
       <p class="lede">
-        Explore concurrency, typed failures, source retry, state, cancellation, reliable
-        observation, and reactive composition. Your edits run in a disposable worker with a
-        five-second limit.
+        Start with the paid orders from the homepage. Edit the code and press Run stream.
+        Each run gets a fresh worker and a five-second time limit.
       </p>
       <a
         class="stackblitz-link"

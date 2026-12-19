@@ -1,17 +1,47 @@
 # @spilne/perfect-core
 
-The Perfect effect runtime — like effect-ts or ZIO, but with a flat union
-type and a fluent API. `Eff<A, S>` is an effect producing `A`, where `S` is a
-flat union of effect tags: `Throws<E>` for typed errors, `Needs<D>` for typed
-dependencies. Compose with `.flatMap()`, `.map()`, `.catch()` — no `pipe()`.
-Everything else in the Perfect stack (`@spilne/perfect-http`, `@spilne/perfect-kafka`,
-`@spilne/perfect-topology`, …) is built on this package.
+Perfect tracks the errors and services your TypeScript code still needs to
+handle. This package includes effects, streams, fibers and resource scopes.
+
+[Getting started](https://spilne.github.io/perfect/01-getting-started) ·
+[Interactive demo](https://spilne.github.io/perfect/#stream-title) ·
+[API guides](https://spilne.github.io/perfect/#guide)
 
 ## Install
 
 ```bash
 bun add @spilne/perfect-core
 ```
+
+## Collect the first two paid orders
+
+```ts
+import { Stream } from "@spilne/perfect-core/stream";
+
+const orders = [
+  { id: 101, paid: true },
+  { id: 102, paid: false },
+  { id: 103, paid: true },
+  { id: 104, paid: true },
+  { id: 105, paid: false },
+  { id: 106, paid: true },
+];
+
+const ids = await Stream.fromArray(orders)
+  .filter((order) => order.paid)
+  .map((order) => order.id)
+  .take(2)
+  .toArray()
+  .run();
+
+console.log(ids); // [101, 103]
+```
+
+Order 102 is unpaid, so it never counts toward the limit. Change `.take(2)`
+to `.take(3)` and order 104 joins the result.
+
+[Edit this example](https://spilne.github.io/perfect/playground) ·
+[Explore streams](https://spilne.github.io/perfect/09-streams)
 
 ## Which API should I use?
 
@@ -24,7 +54,7 @@ bun add @spilne/perfect-core
 | Decide when to acknowledge | `queue.records().evalMap(...)`               | Generic connectors use `subscribeAck()` through `Acknowledgeable`.                  |
 | Import runtime types       | `import type { Cause, Exit, Either, Layer }` | Use a regular import to access constructors too.                                    |
 
-## Quickstart
+## Handle a missing user
 
 ```ts
 import { eff, succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";

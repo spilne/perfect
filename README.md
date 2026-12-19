@@ -1,11 +1,53 @@
+<img src="./documentation/public/pearl.svg" width="184" align="right" alt="" />
+
 # Perfect
 
-Perfect helps you write TypeScript services where a request can fail, time out,
-or be cancelled midway through a database operation. Compose the work with
-ordinary method calls or `yield*`. TypeScript tracks which errors you still
-need to handle and which services you still need to supply.
+Perfect is a TypeScript effect runtime. Track errors and dependencies in your
+types, run tasks in parallel and process streams one item at a time.
 
-For example, a profile page can fall back to an anonymous user when a lookup
+[Guide](https://spilne.github.io/perfect/) ·
+[Playground](https://spilne.github.io/perfect/playground) ·
+[Packages](https://spilne.github.io/perfect/19-packages)
+
+## Install
+
+```bash
+npm install @spilne/perfect-core
+```
+
+## Collect the first two paid orders
+
+```ts
+import { Stream } from "@spilne/perfect-core/stream";
+
+const orders = [
+  { id: 101, paid: true },
+  { id: 102, paid: false },
+  { id: 103, paid: true },
+  { id: 104, paid: true },
+  { id: 105, paid: false },
+  { id: 106, paid: true },
+];
+
+const ids = await Stream.fromArray(orders)
+  .filter((order) => order.paid)
+  .map((order) => order.id)
+  .take(2)
+  .toArray()
+  .run();
+
+console.log(ids); // [101, 103]
+```
+
+Order 102 is unpaid, so it never counts toward the limit. Change `.take(2)`
+to `.take(3)` and order 104 joins the result.
+
+[Edit this example](https://spilne.github.io/perfect/playground) ·
+[Explore streams](https://spilne.github.io/perfect/09-streams)
+
+## Handle a missing user
+
+A profile page can fall back to an anonymous user when a lookup
 returns `NotFound`. The lookup depends on a database, so you can run the same
 program with a small in-memory implementation in a test.
 
@@ -44,6 +86,8 @@ const program = eff(function* () {
 console.log(await program.provide(Db, testDb).run()); // Ada
 ```
 
+## Process messages
+
 A message worker uses the same fluent style across Kafka, PGMQ, PostgreSQL
 queues and Redis Streams. With a configured source and an effectful handler,
 
@@ -74,12 +118,6 @@ For an end-to-end example, run the [order service](./packages/integration/src/or
 with a local broker and PostgreSQL. The walkthrough covers duplicate delivery,
 transaction rollback, publishing from an outbox and graceful shutdown.
 
-## Install
-
-```bash
-npm install @spilne/perfect-core
-```
-
 See the [getting started guide](https://spilne.github.io/perfect/01-getting-started)
 for setup and the [release notes](https://github.com/spilne/perfect/releases)
 for published versions.
@@ -94,7 +132,7 @@ the monorepo in CI.
 - **`Eff<A, S>`** — an effect returning `A` with a flat union `S` of effect
   tags. `Throws<E>` marks a typed error (removed by `.catch()` /
   `.catchTag()`); `Needs<D>` marks a dependency (removed by `provide()`).
-- **Fluent, not pipeable** — `.flatMap()`, `.map()`, `.catch()`, `.retry()`,
+- **Method chains** — `.flatMap()`, `.map()`, `.catch()`, `.retry()`,
   `.timeout()` as methods. Three authoring styles: method chains, generators
   (`eff(function* () { yield* e })`), and compile-time `eff(($) => { … })`
   sugar via the SWC plugin.
@@ -124,7 +162,7 @@ the monorepo in CI.
 | [@spilne/perfect-topology](https://www.npmjs.com/package/@spilne/perfect-topology)                     | Flink-style stream topology engine: windows, joins, stage planning, distributed runs over a shuffle transport                                                                                                                                                                                                      |
 | [@spilne/perfect-otel](https://www.npmjs.com/package/@spilne/perfect-otel)                             | OpenTelemetry bridge for the core `Tracer` and `Metrics` services                                                                                                                                                                                                                                                  |
 | [@spilne/perfect-http-otel](https://www.npmjs.com/package/@spilne/perfect-http-otel)                   | HTTP-specific tracing middleware + W3C trace propagation for `@spilne/perfect-http`                                                                                                                                                                                                                                |
-| [@spilne/perfect-transform](https://www.npmjs.com/package/@spilne/perfect-transform)                   | Compile Scala-style `.peff` files to TypeScript with `perfectc`, or use the Bun preload for `eff(($) => …)`                                                                                                                                                                                                                       |
+| [@spilne/perfect-transform](https://www.npmjs.com/package/@spilne/perfect-transform)                   | Compile Scala-style `.peff` files to TypeScript with `perfectc`, or use the Bun preload for `eff(($) => …)`                                                                                                                                                                                                        |
 | [@spilne/perfect-swc-plugin](https://www.npmjs.com/package/@spilne/perfect-swc-plugin)                 | SWC WASM plugin — the canonical `eff(($) => …)` compiler for Next.js/Vite/anything SWC                                                                                                                                                                                                                             |
 
 ## Development
