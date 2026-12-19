@@ -35,7 +35,7 @@ test("a private profile cancels the pending posts request before it receives hea
       timeoutMs: 30_000,
     });
 
-    strictEqual(await profilePage(api, 8).orDie().run(), "Private profile");
+    strictEqual(await profilePage(api, 8).run(), "Profile unavailable");
     await cancelled.promise;
   } finally {
     server.closeAllConnections();

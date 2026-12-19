@@ -1,37 +1,36 @@
 import { z } from "zod";
-import { all, allSettled, fail, succeed } from "@spilne/perfect-core";
+import { all, allSettled, succeed } from "@spilne/perfect-core";
 import { type HttpClient, MockHttpClient } from "../src";
 
-// >>> example: profile-page
 const User = z.object({ name: z.string() });
 const Posts = z.array(z.object({ title: z.string() }));
 
-export function profilePage(api: HttpClient, id: number) {
-  return all({
+function requests(api: HttpClient, id: number) {
+  return {
     user: api.get(`/users/${id}`, User),
     posts: api.get(`/users/${id}/posts`, Posts),
-  })
-    .map(({ user, posts }) => `${user.name} · ${posts.length} posts`)
-    .catchTag("HttpStatusError", (error) =>
-      error.status === 403 ? succeed("Private profile") : fail(error),
-    );
+  };
 }
-// <<< example
 
-// >>> example: optional-posts
+// #region required
+export function profilePage(api: HttpClient, id: number) {
+  return all(requests(api, id))
+    .map(({ user, posts }) => `${user.name} · ${posts.length} posts`)
+    .catch(() => succeed("Profile unavailable"));
+}
+// #endregion required
+
+// #region optional
 export function optionalPosts(api: HttpClient, id: number) {
-  return allSettled({
-    user: api.get(`/users/${id}`, User),
-    posts: api.get(`/users/${id}/posts`, Posts),
-  }).map(({ user, posts }) => {
+  return allSettled(requests(api, id)).map(({ user, posts }) => {
     if (user._tag === "Failure") return "Profile unavailable";
-    const count = posts._tag === "Success" ? `${posts.value.length} posts` : "Posts unavailable";
-    return `${user.value.name} · ${count}`;
+    const name = user.value.name;
+    if (posts._tag === "Failure") return `${name} · Posts unavailable`;
+    return `${name} · ${posts.value.length} posts`;
   });
 }
-// <<< example
+// #endregion optional
 
-// >>> example: mock-profile
 export const api = new MockHttpClient()
   .on("GET", "/users/7", { name: "Ada" })
   .on("GET", "/users/7/posts", [{ title: "Streams" }, { title: "Fibers" }])
@@ -39,4 +38,3 @@ export const api = new MockHttpClient()
   .on("GET", "/users/8/posts", MockHttpClient.fail(403))
   .on("GET", "/users/9", { name: "Ada" })
   .on("GET", "/users/9/posts", MockHttpClient.fail(503));
-// <<< example

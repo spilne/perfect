@@ -22,13 +22,11 @@ import {
 import { assertEq } from "./_assert";
 
 // >>> example: fork-join
-// .fork() spawns a fiber. join() awaits its result.
-const forkExample = sleep(10)
-  .flatMap(() => succeed(42))
-  .fork()
-  .flatMap((fiber) => join(fiber));
+const label = sleep(20).map(() => "Label ready");
+const pack = sleep(10).map(() => "Parcel packed");
 
-assertEq(await forkExample.orDie().run(), 42);
+const shipment = label.fork().flatMap((printing) => pack.zip(join(printing)));
+assertEq(await shipment.orDie().run(), ["Parcel packed", "Label ready"]);
 // <<< example
 
 // >>> example: race-method
@@ -67,13 +65,21 @@ assertEq(friends, ["bob", "carol"]);
 // <<< example
 
 // >>> example: for-each-par
-// forEachPar() maps items to effects with at most `concurrency` in flight.
-const fetchUser = (id: number) => sleep(10).flatMap(() => succeed({ id, name: `user-${id}` }));
+let active = 0;
+let peak = 0;
+function upload(file: string) {
+  active++;
+  peak = Math.max(peak, active);
+  return sleep(10).map(() => {
+    active--;
+    return file;
+  });
+}
 
-const users = await forEachPar([1, 2, 3, 4, 5], (id) => fetchUser(id), { concurrency: 2 }).run();
-
-const names = users.map((u) => u.name);
-assertEq(names, ["user-1", "user-2", "user-3", "user-4", "user-5"]);
+const photos = ["cover.jpg", "front.jpg", "back.jpg"];
+const uploaded = await forEachPar(photos, upload, { concurrency: 2 }).run();
+assertEq(peak, 2);
+assertEq(uploaded, ["cover.jpg", "front.jpg", "back.jpg"]);
 // <<< example
 
 // >>> example: actor

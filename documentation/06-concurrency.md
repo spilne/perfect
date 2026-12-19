@@ -4,15 +4,35 @@ import ProfileDemo from "./.vitepress/theme/ProfileDemo.vue"
 
 # Concurrency
 
-The profile service returns Ada’s name. The posts service returns 503.
-Should the whole page fail, or should Ada still see her profile?
+Ada’s profile shows her name and post count. If the posts request fails,
+should the whole page disappear?
 
 ## Try a service outage
 
-Choose a response below. Both versions run in your browser with
-[`MockHttpClient`](./13-http.md#testing-—-mockhttpclient). No server or API key required.
+Choose a scenario to run both examples. Each calls `requests(api, id)` to
+load the same user and posts in parallel. The highlighted lines decide
+what appears on the page. The mock API runs in your browser.
 
-<ProfileDemo />
+<ProfileDemo>
+
+<template #required>
+
+<<< @/../packages/http/examples/_profile-page.ts#required
+
+</template>
+
+<template #optional>
+
+<<< @/../packages/http/examples/_profile-page.ts#optional
+
+</template>
+
+</ProfileDemo>
+
+With `all`, one failure sends the entire operation to `.catch()`.
+With `allSettled`, you get a result for each request. Check its `_tag`
+before reading `.value`. Try **Posts offline** and follow the second
+`if` to see why Ada’s name stays visible.
 
 ## When is Promise.all enough?
 
@@ -31,96 +51,6 @@ through `tryPromise`](./02-effects.md#constructors). Cancelling a request
 cannot undo a write the server already committed. The mock above shows
 the page result. A [separate test](https://github.com/spilne/perfect/blob/main/packages/http/test/profile-page.test.ts)
 checks that the pending connection closes.
-
-## Parallel collection — `all`
-
-Use `all` when a post count is required. Recover from a private profile
-with a message, and leave other HTTP failures for the caller.
-
-<!-- @embed packages/http/examples/_profile-page.ts#profile-page -->
-
-```ts
-import { z } from "zod";
-import { all, fail, succeed } from "@spilne/perfect-core";
-import { type HttpClient } from "@spilne/perfect-http";
-
-const User = z.object({ name: z.string() });
-const Posts = z.array(z.object({ title: z.string() }));
-
-export function profilePage(api: HttpClient, id: number) {
-  return all({
-    user: api.get(`/users/${id}`, User),
-    posts: api.get(`/users/${id}/posts`, Posts),
-  })
-    .map(({ user, posts }) => `${user.name} · ${posts.length} posts`)
-    .catchTag("HttpStatusError", (error) =>
-      error.status === 403 ? succeed("Private profile") : fail(error),
-    );
-}
-```
-
-<!-- @end -->
-
-### Show partial results with `allSettled`
-
-If posts are optional, wait for both outcomes and handle each separately.
-The user’s name stays visible even when the posts service fails.
-
-<!-- @embed packages/http/examples/_profile-page.ts#optional-posts -->
-
-```ts
-import { allSettled } from "@spilne/perfect-core";
-import { type HttpClient } from "@spilne/perfect-http";
-
-export function optionalPosts(api: HttpClient, id: number) {
-  return allSettled({
-    user: api.get(`/users/${id}`, User),
-    posts: api.get(`/users/${id}/posts`, Posts),
-  }).map(({ user, posts }) => {
-    if (user._tag === "Failure") return "Profile unavailable";
-    const count = posts._tag === "Success" ? `${posts.value.length} posts` : "Posts unavailable";
-    return `${user.value.name} · ${count}`;
-  });
-}
-```
-
-<!-- @end -->
-
-Each field has its own `Exit`. Check `_tag` before reading `value` or
-`cause`. A failed child leaves its siblings running.
-
-::: details Run both versions with mock data
-
-Install the packages, then paste both functions above and the following
-mock into `profile.ts`. Keep just one `HttpClient` import. Run it with `bun profile.ts`.
-
-```bash
-bun add @spilne/perfect-core @spilne/perfect-http zod
-```
-
-<!-- @embed packages/http/examples/_profile-page.ts#mock-profile -->
-
-```ts
-import { fail } from "@spilne/perfect-core";
-import { MockHttpClient } from "@spilne/perfect-http";
-
-export const api = new MockHttpClient()
-  .on("GET", "/users/7", { name: "Ada" })
-  .on("GET", "/users/7/posts", [{ title: "Streams" }, { title: "Fibers" }])
-  .on("GET", "/users/8", MockHttpClient.fail(403))
-  .on("GET", "/users/8/posts", MockHttpClient.fail(403))
-  .on("GET", "/users/9", { name: "Ada" })
-  .on("GET", "/users/9/posts", MockHttpClient.fail(503));
-```
-
-<!-- @end -->
-
-Call `await profilePage(api, 9).runExit()` to inspect the failure or
-`await optionalPosts(api, 9).run()` to get `"Ada · Posts unavailable"`.
-See the [executable assertions](../packages/http/examples/08-profile-page.ts)
-for all three cases.
-
-:::
 
 ## Choose how to run tasks
 
@@ -162,24 +92,26 @@ to collect individual outcomes with a limit on active lookups.
 
 ## Fork and join
 
+Start fetching a shipping label while you pack the order. Wait for the
+label only when the parcel is ready. The delays simulate the two jobs.
+
 <!-- @embed packages/core/examples/07-concurrency.ts#fork-join -->
 
 ```ts
-import { succeed, sleep, join } from "@spilne/perfect-core";
+import { sleep, join } from "@spilne/perfect-core";
 
-// .fork() spawns a fiber. join() awaits its result.
-const forkExample = sleep(10)
-  .flatMap(() => succeed(42))
-  .fork()
-  .flatMap((fiber) => join(fiber));
+const label = sleep(20).map(() => "Label ready");
+const pack = sleep(10).map(() => "Parcel packed");
 
-console.log(await forkExample.orDie().run()); // → 42
+const shipment = label.fork().flatMap((printing) => pack.zip(join(printing)));
+console.log(await shipment.orDie().run()); // → ["Parcel packed", "Label ready"]
 ```
 
 <!-- @end -->
 
 `fork` starts a child fiber and gives you a handle. The parent supplies
-the services the child needs. Call `join(fiber)` to get its result or
+the services the child needs. Here `pack.zip(join(printing))` packs
+the parcel first, then waits for the label and returns both results. Call `join(fiber)` to get its result or
 propagate its failure. Use `awaitFiber(fiber)` to inspect its `Exit` instead.
 
 ## Race
@@ -229,23 +161,30 @@ failed. `hedged` is built on it.
 
 ## Bounded parallel traversal — `forEachPar`
 
-`forEachPar(items, f, { concurrency })` maps each item to an effect and runs
-them with at most `concurrency` in flight, collecting results in input order.
-`f` receives `(item, index)` and is called as slots free up, so traversing
-100k items with `concurrency: 8` holds only 8 fibers at a time.
+An image service allows two uploads at a time. Start the next file as
+soon as a slot opens. This mock tracks how many uploads overlap, so you
+can change `concurrency` and see the effect on the peak.
 
 <!-- @embed packages/core/examples/07-concurrency.ts#for-each-par -->
 
 ```ts
-import { succeed, sleep, forEachPar } from "@spilne/perfect-core";
+import { sleep, forEachPar } from "@spilne/perfect-core";
 
-// forEachPar() maps items to effects with at most `concurrency` in flight.
-const fetchUser = (id: number) => sleep(10).flatMap(() => succeed({ id, name: `user-${id}` }));
+let active = 0;
+let peak = 0;
+function upload(file: string) {
+  active++;
+  peak = Math.max(peak, active);
+  return sleep(10).map(() => {
+    active--;
+    return file;
+  });
+}
 
-const users = await forEachPar([1, 2, 3, 4, 5], (id) => fetchUser(id), { concurrency: 2 }).run();
-
-const names = users.map((u) => u.name);
-console.log(names); // → ["user-1", "user-2", "user-3", "user-4", "user-5"]
+const photos = ["cover.jpg", "front.jpg", "back.jpg"];
+const uploaded = await forEachPar(photos, upload, { concurrency: 2 }).run();
+console.log(peak); // → 2
+console.log(uploaded); // → ["cover.jpg", "front.jpg", "back.jpg"]
 ```
 
 <!-- @end -->
