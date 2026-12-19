@@ -2,13 +2,12 @@
 //
 // Run: bun packages/http/examples/01-basic.ts
 
+import { z } from "zod";
 import { type Eff, type Throws, succeed, fail } from "@spilne/perfect-core";
 import {
   type HttpClientError,
   type HttpRequestOptions,
   type HttpTransport,
-  type ResponseParser,
-  HttpStatusError,
   httpFetch,
   httpFetchOk,
   httpRequest,
@@ -31,21 +30,7 @@ const json = (body: unknown, status = 200): Response =>
     headers: { "content-type": "application/json" },
   });
 
-interface User {
-  id: number;
-  name: string;
-}
-const UserSchema: ResponseParser<User> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "id" in d &&
-    "name" in d &&
-    typeof d.id === "number" &&
-    typeof d.name === "string"
-      ? { success: true, data: { id: d.id, name: d.name } }
-      : { success: false, error: "not a User" },
-};
+const UserSchema = z.object({ id: z.number(), name: z.string() });
 
 // >>> example: tier-1-raw
 // Tier 1 — raw Response. No status check, no parsing. Useful when you want
@@ -85,20 +70,13 @@ assertEq(user, { id: 1, name: "alice" });
 // <<< example
 
 // >>> example: status-error
-// Non-OK responses become HttpStatusError. Discriminate on .status, retry
-// 5xx/429 with .isRetryable.
-let caught: HttpStatusError | undefined;
-try {
-  await httpFetchOk({
-    url: "https://api/users/1",
-    transport: new StubTransport(() => new Response("nope", { status: 404 })),
-  })
-    .orDie()
-    .run();
-} catch (e) {
-  caught = e as HttpStatusError;
-}
-assertEq(caught!._tag, "HttpStatusError");
-assertEq(caught!.status, 404);
-assertEq(caught!.isClientError, true);
+const status = await httpFetchOk({
+  url: "https://api/users/1",
+  transport: new StubTransport(() => new Response("nope", { status: 404 })),
+})
+  .map((response) => response.status)
+  .catchTag("HttpStatusError", (error) => succeed(error.status))
+  .orDie()
+  .run();
+assertEq(status, 404);
 // <<< example

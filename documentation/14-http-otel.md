@@ -47,7 +47,7 @@ const client = new DefaultHttpClient({
   middleware: [tracingMiddleware({ tracer })],
 });
 
-await client.get("/users/1", UserSchema, { tag: "user.lookup" }).orDie().run();
+await client.getJson("/users/1", { tag: "user.lookup" }).orDie().run();
 
 console.log(spans.length); // → 1
 console.log(spans[0]!.name); // → "GET https://api.example.com/users/1"
@@ -69,7 +69,7 @@ The request `tag` (when provided to `client.get`/`post`/etc.) becomes
 
 ```ts
 import { SpanStatusCode } from "@opentelemetry/api";
-import { DefaultHttpClient, HttpStatusError } from "@spilne/perfect-http";
+import { DefaultHttpClient } from "@spilne/perfect-http";
 import { tracingMiddleware } from "@spilne/perfect-http-otel";
 
 // On error, the span status flips to ERROR, http.response.status_code is
@@ -80,14 +80,7 @@ const failing = new DefaultHttpClient({
   middleware: [tracingMiddleware({ tracer: t2 })],
 });
 
-let caught: unknown;
-try {
-  await failing.get("/u", UserSchema).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-console.log(caught._tag); // → "HttpStatusError"
+await failing.getJson("/u").runExit();
 console.log(errSpans[0]!.status.code); // → SpanStatusCode.ERROR
 console.log(errSpans[0]!.attributes["http.response.status_code"]); // → 503
 console.log(errSpans[0]!.attributes["error.type"]); // → "HttpStatusError"

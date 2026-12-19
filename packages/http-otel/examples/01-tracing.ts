@@ -17,9 +17,7 @@ import {
   type HttpClientError,
   type HttpRequestOptions,
   type HttpTransport,
-  type ResponseParser,
   DefaultHttpClient,
-  HttpStatusError,
 } from "@spilne/perfect-http";
 import { makeRedaction, redactHeaders, tracingMiddleware } from "../src";
 import { assertEq } from "./_assert";
@@ -108,22 +106,6 @@ const json = (body: unknown, status = 200): Response =>
     headers: { "content-type": "application/json" },
   });
 
-interface User {
-  id: number;
-  name: string;
-}
-const UserSchema: ResponseParser<User> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "id" in d &&
-    "name" in d &&
-    typeof d.id === "number" &&
-    typeof d.name === "string"
-      ? { success: true, data: { id: d.id, name: d.name } }
-      : { success: false, error: "no" },
-};
-
 // >>> example: tracing-success
 // tracingMiddleware starts a CLIENT span on every request, fills semantic
 // HTTP attributes (http.request.method, url.full, http.response.status_code,
@@ -135,7 +117,7 @@ const client = new DefaultHttpClient({
   middleware: [tracingMiddleware({ tracer })],
 });
 
-await client.get("/users/1", UserSchema, { tag: "user.lookup" }).orDie().run();
+await client.getJson("/users/1", { tag: "user.lookup" }).orDie().run();
 
 assertEq(spans.length, 1);
 assertEq(spans[0]!.name, "GET https://api.example.com/users/1");
@@ -155,14 +137,7 @@ const failing = new DefaultHttpClient({
   middleware: [tracingMiddleware({ tracer: t2 })],
 });
 
-let caught: unknown;
-try {
-  await failing.get("/u", UserSchema).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-assertEq(caught._tag, "HttpStatusError");
+await failing.getJson("/u").runExit();
 assertEq(errSpans[0]!.status.code, SpanStatusCode.ERROR);
 assertEq(errSpans[0]!.attributes["http.response.status_code"], 503);
 assertEq(errSpans[0]!.attributes["error.type"], "HttpStatusError");

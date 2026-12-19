@@ -1,57 +1,39 @@
 # @spilne/perfect-http
 
-Typed-effect HTTP client for `@spilne/perfect-core`. Three tiers of fetch, a
-configurable client with middleware, retry with full outcome control, native
-streaming (text / lines / NDJSON / SSE), typed error response bodies, and a
-test-double mock — every request returns `Eff<A, Throws<HttpClientError>>`,
-so failures are visible in the type and handled with `.catch` / `.catchTag`.
-
-## Install
-
-```bash
-bun add @spilne/perfect-http
-```
+Make an HTTP request, validate the response and handle failures by name.
+The client also supports retries, middleware, streaming and mock responses.
 
 ## Quickstart
 
-```ts
-import { succeed } from "@spilne/perfect-core";
-import { DefaultHttpClient, type ResponseParser } from "@spilne/perfect-http";
+This example uses Zod and runs without a server. Zod is optional.
 
-interface User {
-  id: number;
-  name: string;
-}
-
-// Any { safeParse } object works — zod schemas satisfy this directly.
-const UserSchema: ResponseParser<User> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "id" in d &&
-    "name" in d &&
-    typeof d.id === "number" &&
-    typeof d.name === "string"
-      ? { success: true, data: { id: d.id, name: d.name } }
-      : { success: false, error: "not a User" },
-};
-
-const client = new DefaultHttpClient({
-  baseUrl: "https://api.example.com",
-  headers: { authorization: "Bearer xyz" },
-});
-
-// fetch → status check → JSON → schema, as one typed effect
-const user = await client.get("/users/1", UserSchema).orDie().run();
-
-// errors are tagged — handle them in the type
-const safe = client
-  .get("/users/1", UserSchema)
-  .catchTag("HttpStatusError", (e) => succeed({ id: -1, name: `(status ${e.status})` }));
+```bash
+bun add @spilne/perfect-http zod
 ```
 
-`client.withOverrides({ headers: { "x-trace": "t-123" } })` derives a client —
-headers spread-merge, everything else falls back to the base.
+```ts
+import { MockHttpClient } from "@spilne/perfect-http";
+import { z } from "zod";
+
+const UserSchema = z.object({ id: z.number(), name: z.string() });
+const client = new MockHttpClient();
+client.on("GET", "/users/1", { id: 1, name: "alice" });
+
+const user = await client.get("/users/1", UserSchema).orDie().run();
+console.log(user.name); // alice
+```
+
+To use a real API, replace the mock and its route with a client for your server.
+
+```ts
+import { DefaultHttpClient } from "@spilne/perfect-http";
+
+const client = new DefaultHttpClient({ baseUrl: "https://api.example.com" });
+```
+
+Use `.catchTag()` to recover from a specific failure before running the
+request. See the [HTTP guide](https://spilne.github.io/perfect/13-http)
+for examples of error handling, retries and other schema libraries.
 
 ## Three tiers of fetch
 

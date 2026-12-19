@@ -2,32 +2,22 @@
 //
 // Run: bun packages/http/examples/05-mock.ts
 
-import { type ResponseParser, HttpStatusError, MockHttpClient } from "../src";
+import { z } from "zod";
+import { succeed } from "@spilne/perfect-core";
+import { MockHttpClient } from "../src";
 import { assertEq } from "./_assert";
 
-interface User {
-  id: number;
-  name: string;
-}
-const UserSchema: ResponseParser<User> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "id" in d &&
-    "name" in d &&
-    typeof d.id === "number" &&
-    typeof d.name === "string"
-      ? { success: true, data: { id: d.id, name: d.name } }
-      : { success: false, error: "no" },
-};
+// >>> example: http-quickstart
+const UserSchema = z.object({ id: z.number(), name: z.string() });
 
-// >>> example: mock-basic
-// Set up route → response, run the program, assert what was called.
 const mock = new MockHttpClient();
 mock.on("GET", "/users/1", { id: 1, name: "alice" });
 
 const user = await mock.get("/users/1", UserSchema).orDie().run();
 assertEq(user, { id: 1, name: "alice" });
+// <<< example
+
+// >>> example: mock-basic
 assertEq(mock.calledTimes("GET", "/users/1"), 1);
 // <<< example
 
@@ -36,15 +26,13 @@ assertEq(mock.calledTimes("GET", "/users/1"), 1);
 mock.reset();
 mock.on("GET", "/users/999", MockHttpClient.fail(404, "not found"));
 
-let caught: unknown;
-try {
-  await mock.get("/users/999", UserSchema).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-assertEq(caught._tag, "HttpStatusError");
-assertEq(caught.status, 404);
+const name = await mock
+  .get("/users/999", UserSchema)
+  .map((user) => user.name)
+  .catchTag("HttpStatusError", (error) => succeed(`Request failed (${error.status})`))
+  .orDie()
+  .run();
+assertEq(name, "Request failed (404)");
 // <<< example
 
 // >>> example: mock-sequence
@@ -53,14 +41,12 @@ assertEq(caught.status, 404);
 mock.reset();
 mock.onSequence("GET", "/u", [MockHttpClient.fail(503, "down"), { id: 7, name: "after-retry" }]);
 
-let firstErr: unknown;
-try {
-  await mock.get("/u", UserSchema).orDie().run();
-} catch (e) {
-  firstErr = e;
-}
-if (!(firstErr instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-assertEq(firstErr.status, 503);
+const first = await mock
+  .get("/u", UserSchema)
+  .catchTag("HttpStatusError", (error) => succeed(error.status))
+  .orDie()
+  .run();
+assertEq(first, 503);
 
 const second = await mock.get("/u", UserSchema).orDie().run();
 assertEq(second, { id: 7, name: "after-retry" });

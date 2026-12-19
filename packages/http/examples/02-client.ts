@@ -2,13 +2,13 @@
 //
 // Run: bun packages/http/examples/02-client.ts
 
+import { z } from "zod";
 import { type Eff, type Throws, succeed } from "@spilne/perfect-core";
 import {
   type HttpClientError,
   type HttpMiddleware,
   type HttpRequestOptions,
   type HttpTransport,
-  type ResponseParser,
   DefaultHttpClient,
 } from "../src";
 import { assertEq, assertContains } from "./_assert";
@@ -28,26 +28,9 @@ const json = (body: unknown, status = 200): Response =>
     headers: { "content-type": "application/json" },
   });
 
-interface User {
-  id: number;
-  name: string;
-}
-const UserSchema: ResponseParser<User> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "id" in d &&
-    "name" in d &&
-    typeof d.id === "number" &&
-    typeof d.name === "string"
-      ? { success: true, data: { id: d.id, name: d.name } }
-      : { success: false, error: "no" },
-};
+const UserSchema = z.object({ id: z.number(), name: z.string() });
 
 // >>> example: client-basic
-// A client carries baseUrl, default headers, and a transport. Convenience
-// methods (.get/.post/.put/.patch/.delete) parse the response through a
-// ResponseParser-shaped schema.
 const transport = new StubTransport(() => json({ id: 1, name: "alice" }));
 const client = new DefaultHttpClient({
   baseUrl: "https://api.example.com",

@@ -2,12 +2,12 @@
 //
 // Run: bun packages/http/examples/03-retry.ts
 
+import { z } from "zod";
 import { type Eff, type Throws, sync } from "@spilne/perfect-core";
 import {
   type HttpClientError,
   type HttpRequestOptions,
   type HttpTransport,
-  type ResponseParser,
   DefaultHttpClient,
   RetryAttempt,
   RetryDecision,
@@ -36,63 +36,31 @@ const json = (body: unknown, status = 200): Response =>
     headers: { "content-type": "application/json" },
   });
 
-// >>> example: with-retry-all
-// withRetryAll exposes the full RetryAttempt ADT. Use it to retry on
-// "not ready" success values (polling), thrown defects, or any combination
-// of HTTP errors. The shouldRetry predicate sees every outcome.
-interface User {
-  id: number;
-  name: string;
-}
-const UserSchema: ResponseParser<User> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "id" in d &&
-    "name" in d &&
-    typeof d.id === "number" &&
-    typeof d.name === "string"
-      ? { success: true, data: { id: d.id, name: d.name } }
-      : { success: false, error: "no" },
-};
-interface JobStatus {
-  state: "pending" | "done";
-  result?: number;
-}
-const JobSchema: ResponseParser<JobStatus> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "state" in d &&
-    (d.state === "pending" || d.state === "done") &&
-    (!("result" in d) || d.result === undefined || typeof d.result === "number")
-      ? {
-          success: true,
-          data: {
-            state: d.state,
-            result: "result" in d ? (d.result as number | undefined) : undefined,
-          },
-        }
-      : { success: false, error: "no" },
-};
+const UserSchema = z.object({ id: z.number(), name: z.string() });
 
 const t2 = new ScriptedTransport([
   json({ state: "pending" }),
   json({ state: "pending" }),
   json({ state: "done", result: 42 }),
 ]);
-const client2 = new DefaultHttpClient({ transport: t2 });
+const client = new DefaultHttpClient({ transport: t2 });
 
-const job = await withRetryAll(client2.get("/job/123", JobSchema), {
+// >>> example: with-retry-all
+const JobSchema = z.object({
+  state: z.enum(["pending", "done"]),
+  result: z.number().optional(),
+});
+
+const job = await withRetryAll(client.get("/job/123", JobSchema), {
   maxRetries: 5,
   baseDelayMs: 1,
-  shouldRetry: (r) => (RetryAttempt.isSuccess(r) ? r.value.state !== "done" : true),
+  shouldRetry: (r) => RetryAttempt.isSuccess(r) && r.value.state === "pending",
 })
   .orDie()
   .run();
 assertEq(job, { state: "done", result: 42 });
-assertEq(t2.attempts, 3);
 // <<< example
+assertEq(t2.attempts, 3);
 
 // >>> example: with-retry-all-by
 // withRetryAllBy uses the same logic as withRetryAll but exposes a handler
@@ -118,16 +86,17 @@ assertEq(jobBy, { state: "done", result: 99 });
 assertEq(t3.attempts, 3);
 // <<< example
 
-// >>> example: retryHttp
-// retryHttp uses HTTP_RETRYABLE defaults for common transient failure patterns.
 const t4 = new ScriptedTransport([
   new Response("down", { status: 503 }),
   new Response("down", { status: 503 }),
   json({ id: 1, name: "alice" }),
 ]);
-const client4 = new DefaultHttpClient({ transport: t4 });
+const userClient = new DefaultHttpClient({ transport: t4 });
 
-const user = await retryHttp(client4.get("/u", UserSchema), { baseDelayMs: 1 }).orDie().run();
+// >>> example: retryHttp
+const user = await retryHttp(userClient.get("/users/1", UserSchema), { baseDelayMs: 1 })
+  .orDie()
+  .run();
 assertEq(user, { id: 1, name: "alice" });
-assertEq(t4.attempts, 3);
 // <<< example
+assertEq(t4.attempts, 3);
