@@ -1,6 +1,6 @@
 {
   "name": "@spilne/perfect-transform",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Compile Perfect comprehensions to TypeScript with perfectc or the Bun preload.",
   "keywords": [
     "bun-plugin",

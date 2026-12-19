@@ -1,3 +1,14 @@
+## 0.10.0 (2026-12-19)
+
+### 🚀 Features
+
+- ⚠️  simplify public APIs and harden Kafka recovery ([db092dc](https://github.com/spilne/perfect/commit/db092dc))
+- add versioned codecs, Postgres leases and the Perfect compiler ([94d2ce5](https://github.com/spilne/perfect/commit/94d2ce5))
+
+### ⚠️  Breaking Changes
+
+- simplify public APIs and harden Kafka recovery  ([db092dc](https://github.com/spilne/perfect/commit/db092dc))
+
 ### Messaging, coordination and streams
 
 - Use `versionedCodec(...).upgrade(...)` to decode and migrate historical messages while writing the latest payload type.
