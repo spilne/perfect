@@ -1,3 +1,10 @@
+## 0.11.0 (2026-12-19)
+
+### 🚀 Features
+
+- **docs:** compare profile outage recovery and show queue backpressure with async/await ([a083ba9](https://github.com/spilne/perfect/commit/a083ba9))
+- **playground:** make the homepage stream editable in the guide and StackBlitz ([7999000](https://github.com/spilne/perfect/commit/7999000))
+
 ### Documentation and examples
 
 - [Try a service outage](https://spilne.github.io/perfect/06-concurrency#try-a-service-outage) and compare a page that requires every result with one that displays partial data.
