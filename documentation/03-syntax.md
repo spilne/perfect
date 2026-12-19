@@ -1,4 +1,4 @@
-# Syntax — three styles, same machinery
+# Syntax
 
 For a single lookup followed by formatting, chain `.map`. For a checkout
 that reads a cart, checks stock and builds an order from both results,
@@ -23,24 +23,25 @@ If generator overhead shows up in a profile, compare the same path with
 
 ## Composed `.flatMap`
 
-The lowest-level surface — chained method calls.
+Use `.flatMap` when the next step returns another effect. Here the subtotal
+depends on two values. The inner `.map` multiplies them.
 
 <!-- @embed packages/core/examples/01-hello.ts#hello-flatmap -->
 
 ```ts
 import { succeed } from "@spilne/perfect-core";
 
-// The composed-flatMap form — fastest, but reads bottom-up for long chains.
-const composed = succeed(21)
-  .flatMap((a) => succeed(a * 2))
-  .map((b) => b + 0);
+const price = succeed(14);
+const quantity = succeed(3);
 
-console.log(composed.runSync()); // → 42
+const subtotal = price.flatMap((amount) => quantity.map((count) => amount * count));
+
+console.log(subtotal.runSync()); // → 42
 ```
 
 <!-- @end -->
 
-Pros: fastest, no magic. Cons: nests for long chains, reads bottom-up.
+With several dependent steps, a generator can make the order easier to read.
 
 ## Generator — `eff(function*)`
 
@@ -64,26 +65,29 @@ console.log(program.runSync()); // → 60
 
 <!-- @end -->
 
-`try/catch` works at runtime — failures get routed back through `gen.throw`.
-An interrupt is not: when the fiber is interrupted, the generator's `finally`
-blocks run (including effects they `yield*`), but its `catch` blocks do not.
-Those `finally` blocks run uninterruptibly, like any finalizer, so an
-`interruptible(...)` region inside one fails at once. Code that must wait there
-and also runs outside cleanup should use `uninterruptibleMask` (see
-[Interruption](./06-concurrency.md#interruption)).
-TypeScript still includes the yielded failure in the generator's effect type;
-use `.catch(...)` or `.catchTag(...)` to discharge it statically. The example
-below uses `.orDie()` at the runner boundary for any remaining failure:
+Use `.catchTag()` for an expected failure. JavaScript `try/catch` can
+catch the failure at runtime, but TypeScript still tracks it in the effect
+type. The example below uses `.orDie()` to turn any remaining failure into
+a defect.
+
+::: details What happens on interruption?
+
+When a fiber is interrupted, the generator skips `catch` and runs its
+`finally` blocks, including cleanup effects passed to `yield*`. Cleanup
+runs with interruption masked. See [Interruption](./06-concurrency.md#interruption)
+before using `interruptible` inside a finalizer.
+
+:::
 
 <!-- @embed packages/core/examples/03-generator-syntax.ts#gen-trycatch -->
 
 ```ts
-import { eff, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, fail } from "@spilne/perfect-core";
 
 // try/catch inside the generator catches typed failures (and defects).
 const safe = eff(function* () {
   try {
-    yield* fail("boom") as Eff<never, Throws<string>>;
+    yield* fail("boom");
     return "unreachable";
   } catch (e) {
     return `caught: ${e}`;
@@ -95,15 +99,10 @@ console.log(await safe.orDie().run()); // → "caught: boom"
 
 <!-- @end -->
 
-Pros: looks like async/await, no build step, native `try/catch`. Cons: generator
-dispatch costs more than a direct `.flatMap` chain; use the benchmark linked
-above when the difference matters.
-
 ## `eff($)` rewriter
 
-The cleanest source syntax — but requires a transform. The canonical compiler
-is the AST-based `@spilne/perfect-swc-plugin`; `@spilne/perfect-transform` supplies the Bun
-preload/source-text fallback.
+This syntax requires a compiler plugin. Use `@spilne/perfect-swc-plugin`
+for SWC builds or `@spilne/perfect-transform` for Bun.
 
 ```ts
 import { eff, succeed } from "@spilne/perfect-core";

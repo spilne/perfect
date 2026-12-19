@@ -15,43 +15,47 @@ a page may hide an optional recommendation panel if any lookup fails.
 
 ## Typed failures with `.catch`
 
-`.catch(handler)` removes `Throws<E>` from the type:
+If a document has no title, show “Untitled”. Once you supply that fallback,
+the effect can return a string without asking its caller to handle the failure.
 
 <!-- @embed packages/core/examples/06-error-handling.ts#catch-typed -->
 
 ```ts
-import { succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail } from "@spilne/perfect-core";
 
-// .catch handles any typed failure, removing Throws<E> from the type.
-const program: Eff<string, never> = (fail("nope") as Eff<never, Throws<string>>).catch((e) =>
-  succeed(`recovered: ${e}`),
-);
+const title = fail("Missing title").catch(() => succeed("Untitled"));
 
-console.log(program.runSync()); // → "recovered: nope"
+console.log(title.runSync()); // → "Untitled"
 ```
 
 <!-- @end -->
 
 ## Tagged errors with `.catchTag`
 
-When your error is a discriminated union, handle one variant at a time:
+A profile can be missing or private. Give each outcome its own message.
+Inside the `NotFound` handler, TypeScript knows the error has an `id`.
 
 <!-- @embed packages/core/examples/06-error-handling.ts#catch-tag -->
 
 ```ts
 import { succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
 
-// .catchTag — handle one specific tagged error variant.
-type Err = { _tag: "NotFound"; id: number } | { _tag: "Forbidden" };
+type LookupError = { _tag: "NotFound"; id: number } | { _tag: "Forbidden" };
 
-const lookup = (id: number): Eff<string, Throws<Err>> =>
-  id === 1 ? succeed("alice") : (fail({ _tag: "NotFound", id }) as Eff<never, Throws<Err>>);
+function lookup(id: number): Eff<string, Throws<LookupError>> {
+  if (id === 1) return succeed("Alice");
+  if (id === 2) return fail({ _tag: "Forbidden" });
+  return fail({ _tag: "NotFound", id });
+}
 
-const safe = lookup(99)
-  .catchTag("NotFound", (e) => succeed(`(missing ${e.id})`))
-  .catchTag("Forbidden", () => succeed("(no access)"));
+const displayName = (id: number) =>
+  lookup(id)
+    .catchTag("NotFound", (error) => succeed(`Missing user ${error.id}`))
+    .catchTag("Forbidden", () => succeed("Private profile"));
 
-console.log(safe.runSync()); // → "(missing 99)"
+console.log(displayName(1).runSync()); // → "Alice"
+console.log(displayName(2).runSync()); // → "Private profile"
+console.log(displayName(99).runSync()); // → "Missing user 99"
 ```
 
 <!-- @end -->
@@ -96,12 +100,10 @@ interrupted fiber skips it (see
 <!-- @embed packages/core/examples/06-error-handling.ts#catch-cause -->
 
 ```ts
-import { succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail } from "@spilne/perfect-core";
 
 // .catchAllCause — see the full Cause (Fail | Die | Interrupt | composites).
-const wild = (fail("boom") as Eff<never, Throws<string>>).catchAllCause((cause) =>
-  succeed(`cause: ${cause._tag}`),
-);
+const wild = fail("boom").catchAllCause((cause) => succeed(`cause: ${cause._tag}`));
 
 console.log(wild.runSync()); // → "cause: Fail"
 ```
@@ -125,11 +127,11 @@ console.log(wild.runSync()); // → "cause: Fail"
 <!-- @embed packages/core/examples/06-error-handling.ts#tap-error -->
 
 ```ts
-import { succeed, fail, sync, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail, sync } from "@spilne/perfect-core";
 
 // .tapError — observe a typed failure without handling it (re-fails).
 let observedError: string | null = null;
-const observed = (fail("bad") as Eff<never, Throws<string>>)
+const observed = fail("bad")
   .tapError((e) =>
     sync(() => {
       observedError = e;
@@ -148,10 +150,10 @@ console.log(observedError); // → "bad"
 <!-- @embed packages/core/examples/06-error-handling.ts#orelse -->
 
 ```ts
-import { succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail } from "@spilne/perfect-core";
 
 // .orElse — if this effect fails, run another.
-const fallback = (fail("first") as Eff<never, Throws<string>>).orElse(() => succeed("second"));
+const fallback = fail("first").orElse(() => succeed("second"));
 console.log(await fallback.run()); // → "second"
 ```
 

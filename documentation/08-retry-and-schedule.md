@@ -34,13 +34,12 @@ PGMQ's `visibilityTimeoutSeconds` still take numbers.
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-config -->
 
 ```ts
-import { eff, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, fail } from "@spilne/perfect-core";
 
-// Inline config form — quickest setup. Fluent .retry() method.
 let calls = 0;
-const flaky: Eff<string, Throws<string>> = eff(function* () {
+const flaky = eff(function* () {
   calls++;
-  if (calls < 3) yield* fail("still failing") as Eff<never, Throws<string>>;
+  if (calls < 3) yield* fail("still failing");
   return "ok";
 });
 
@@ -56,12 +55,12 @@ console.log(calls); // → 3
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-config-flat -->
 
 ```ts
-import { succeed, fail, sync, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail, sync } from "@spilne/perfect-core";
 
 // Same retry, chainable form — sync() + .flatMap, no generator.
 let callsFlat = 0;
-const flakyFlat: Eff<string, Throws<string>> = sync(() => ++callsFlat).flatMap((c) =>
-  c < 3 ? (fail("still failing") as Eff<never, Throws<string>>) : succeed("ok"),
+const flakyFlat = sync(() => ++callsFlat).flatMap((c) =>
+  c < 3 ? fail("still failing") : succeed("ok"),
 );
 
 console.log(await flakyFlat.retry({ times: 5, delay: 5 }).orDie().run()); // → "ok"
@@ -92,18 +91,17 @@ Use a shared policy when several operations need the same retry budget.
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-policy-fluent -->
 
 ```ts
-import { eff, fail, Retry, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, fail, Retry } from "@spilne/perfect-core";
 
-// Fluent builder — composable, expressive.
 calls = 0;
 const policy = Retry.exponential(5)
   .limit(4)
   .withFullJitter()
   .whenError((e: string) => e !== "fatal");
 
-const flaky2: Eff<string, Throws<string>> = eff(function* () {
+const flaky2 = eff(function* () {
   calls++;
-  if (calls < 3) yield* fail("transient") as Eff<never, Throws<string>>;
+  if (calls < 3) yield* fail("transient");
   return "recovered";
 });
 
@@ -178,17 +176,17 @@ errors and defects from thrown exceptions.
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-all-by -->
 
 ```ts
-import { eff, fail, RetryDecision, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, fail, RetryDecision } from "@spilne/perfect-core";
 
 // Retry typed failures and defects with per-outcome logic.
 let unstable = 0;
-const mayFail: Eff<string, Throws<string>> = eff(function* () {
+const mayFail = eff(function* () {
   unstable++;
   if (unstable < 2) {
     throw new Error("ephemeral network issue");
   }
   if (unstable < 4) {
-    yield* fail("transient typed bridge issue") as Eff<never, Throws<string>>;
+    yield* fail("transient typed bridge issue");
   }
   return "ok";
 });

@@ -12,22 +12,20 @@ assertEq(greet.runSync(), "hello, perfect");
 // <<< example
 
 // >>> example: hello-generator
-// The recommended syntax: write effects in generator form, use yield* to
-// extract values. No build step required.
-const program = eff(function* () {
-  const a = yield* succeed(21);
-  const b = yield* succeed(2);
-  return a * b;
+const total = eff(function* () {
+  const price = yield* succeed(14);
+  const quantity = yield* succeed(3);
+  return price * quantity;
 });
 
-assertEq(await program.run(), 42);
+assertEq(total.runSync(), 42);
 // <<< example
 
 // >>> example: hello-flatmap
-// The composed-flatMap form — fastest, but reads bottom-up for long chains.
-const composed = succeed(21)
-  .flatMap((a) => succeed(a * 2))
-  .map((b) => b + 0);
+const price = succeed(14);
+const quantity = succeed(3);
 
-assertEq(composed.runSync(), 42);
+const subtotal = price.flatMap((amount) => quantity.map((count) => amount * count));
+
+assertEq(subtotal.runSync(), 42);
 // <<< example

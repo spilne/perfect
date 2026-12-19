@@ -16,17 +16,14 @@ import {
   TestClock,
   provide,
   repeat,
-  type Eff,
-  type Throws,
 } from "../src";
 import { assertEq } from "./_assert";
 
 // >>> example: retry-config
-// Inline config form — quickest setup. Fluent .retry() method.
 let calls = 0;
-const flaky: Eff<string, Throws<string>> = eff(function* () {
+const flaky = eff(function* () {
   calls++;
-  if (calls < 3) yield* fail("still failing") as Eff<never, Throws<string>>;
+  if (calls < 3) yield* fail("still failing");
   return "ok";
 });
 
@@ -37,8 +34,8 @@ assertEq(calls, 3);
 // >>> example: retry-config-flat
 // Same retry, chainable form — sync() + .flatMap, no generator.
 let callsFlat = 0;
-const flakyFlat: Eff<string, Throws<string>> = sync(() => ++callsFlat).flatMap((c) =>
-  c < 3 ? (fail("still failing") as Eff<never, Throws<string>>) : succeed("ok"),
+const flakyFlat = sync(() => ++callsFlat).flatMap((c) =>
+  c < 3 ? fail("still failing") : succeed("ok"),
 );
 
 assertEq(await flakyFlat.retry({ times: 5, delay: 5 }).orDie().run(), "ok");
@@ -46,16 +43,15 @@ assertEq(callsFlat, 3);
 // <<< example
 
 // >>> example: retry-policy-fluent
-// Fluent builder — composable, expressive.
 calls = 0;
 const policy = Retry.exponential(5)
   .limit(4)
   .withFullJitter()
   .whenError((e: string) => e !== "fatal");
 
-const flaky2: Eff<string, Throws<string>> = eff(function* () {
+const flaky2 = eff(function* () {
   calls++;
-  if (calls < 3) yield* fail("transient") as Eff<never, Throws<string>>;
+  if (calls < 3) yield* fail("transient");
   return "recovered";
 });
 
@@ -80,13 +76,13 @@ assertEq(failed, "gave up: cause=Die"); // no retries — defects don't retry
 // >>> example: retry-all-by
 // Retry typed failures and defects with per-outcome logic.
 let unstable = 0;
-const mayFail: Eff<string, Throws<string>> = eff(function* () {
+const mayFail = eff(function* () {
   unstable++;
   if (unstable < 2) {
     throw new Error("ephemeral network issue");
   }
   if (unstable < 4) {
-    yield* fail("transient typed bridge issue") as Eff<never, Throws<string>>;
+    yield* fail("transient typed bridge issue");
   }
   return "ok";
 });

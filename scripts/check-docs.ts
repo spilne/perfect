@@ -5,6 +5,7 @@ import { identifiersIn } from "../documentation/embeds";
 // Embedded regions are compiled with their setup in typecheck:examples.
 const fixtures = await readFile("documentation/fixtures.ts", "utf8");
 const imports: Record<string, string[]> = {
+  "../documentation/.vitepress/theme/paid-orders": ["paidOrders"],
   "../documentation/fixtures": [
     ...fixtures.matchAll(/^export (?:declare )?(?:function|interface|type|const) (\w+)/gm),
   ].map((m) => m[1]!),

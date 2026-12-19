@@ -46,7 +46,9 @@ const tabs: { value: SyntaxStyle; label: string }[] = [
   border: none;
   border-radius: 4px;
   cursor: pointer;
-  transition: color 0.15s, background 0.15s;
+  transition:
+    color 0.15s,
+    background 0.15s;
 }
 
 .syntax-toggle button:hover {
@@ -57,5 +59,11 @@ const tabs: { value: SyntaxStyle; label: string }[] = [
   color: var(--vp-c-brand-1);
   background: var(--vp-c-bg);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+@media (max-width: 500px) {
+  .syntax-toggle {
+    display: none;
+  }
 }
 </style>

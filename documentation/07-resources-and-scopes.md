@@ -75,7 +75,7 @@ The release fires whether the inner effect succeeds or fails:
 <!-- @embed packages/core/examples/08-resources.ts#release-on-failure -->
 
 ```ts
-import { eff, succeed, fail, sync, acquireRelease, scoped, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, succeed, fail, sync, acquireRelease, scoped } from "@spilne/perfect-core";
 
 // Release fires even when the inner effect fails.
 const trace: string[] = [];
@@ -88,8 +88,7 @@ const safe = scoped(
           trace.push("release");
         }),
     );
-    yield* fail("crashed") as Eff<never, Throws<string>>;
-    return "unreachable";
+    return yield* fail("crashed");
   }),
 ).catch((e) => succeed(`recovered: ${e}`));
 
@@ -105,7 +104,7 @@ console.log(trace); // → ["acquire", "release"]
 <!-- @embed packages/core/examples/08-resources.ts#release-on-failure-flat -->
 
 ```ts
-import { succeed, fail, sync, acquireRelease, scoped, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail, sync, acquireRelease, scoped } from "@spilne/perfect-core";
 
 // Same guarantee, chainable form — .acquireRelease + .scoped + .catch.
 const traceFlat: string[] = [];
@@ -117,7 +116,7 @@ const safeFlat = sync(() => {
       traceFlat.push("release");
     }),
   )
-  .flatMap(() => fail("crashed") as Eff<never, Throws<string>>)
+  .flatMap(() => fail("crashed"))
   .scoped()
   .catch((e) => succeed(`recovered: ${e}`));
 

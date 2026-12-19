@@ -6,45 +6,17 @@ enough for this example.
 
 ## Install
 
+In a TypeScript project with Bun, install the core package. To try the library
+in your browser first, open the [playground](./playground.md).
+
 ```bash
 bun add @spilne/perfect-core
 ```
 
-## Start from a checkout
-
-To try the current source, run these commands in the cloned repository.
-Choose a new directory under an existing parent. The generator leaves
-existing directories untouched.
-
-```bash
-bun install
-bun run create:app ../orders --template worker
-cd ../orders
-bun install
-bun run typecheck
-bun test
-bun start
-```
-
-Run `bun main.ts --fail-ack` to inject one acknowledgement failure. The
-command exits with code 1. Look for an order in both `processed` and
-`pending`, then open `main.test.ts` to see that order replayed in the same
-process. Each CLI invocation starts with a fresh queue. The in-memory set
-shows how to deduplicate by order ID. A real worker needs durable idempotency
-across restarts.
-
-For the smaller shipping example, run `bun run create:app ../quote` from
-the repository, install dependencies in that directory and try
-`bun main.ts NZ`. Both starters depend on the included `core.tgz`. Keep it
-with the project until you switch to a compatible registry release.
-
-To experiment in the browser, select **Recover one record** in the
-[playground](./playground.md). Raise the minimum quantity to 3 and see
-which orders still succeed.
-
 ## Your first program
 
-Save this as `quote.ts` and run `bun quote.ts`. Prices are in cents.
+Save this as `quote.ts` and run `bun quote.ts`. The store has a shipping
+rate for Canada. For New Zealand, it asks the customer to get in touch.
 
 <!-- @embed packages/core/examples/18-storefront.ts#shipping -->
 
@@ -145,32 +117,30 @@ earlier values. The following examples compute the same result.
 ```ts
 import { eff, succeed } from "@spilne/perfect-core";
 
-// The recommended syntax: write effects in generator form, use yield* to
-// extract values. No build step required.
-const program = eff(function* () {
-  const a = yield* succeed(21);
-  const b = yield* succeed(2);
-  return a * b;
+const total = eff(function* () {
+  const price = yield* succeed(14);
+  const quantity = yield* succeed(3);
+  return price * quantity;
 });
 
-console.log(await program.run()); // → 42
+console.log(total.runSync()); // → 42
 ```
 
 <!-- @end -->
 
-### Composed `.flatMap` (fastest)
+### Chaining with `.flatMap`
 
 <!-- @embed packages/core/examples/01-hello.ts#hello-flatmap -->
 
 ```ts
 import { succeed } from "@spilne/perfect-core";
 
-// The composed-flatMap form — fastest, but reads bottom-up for long chains.
-const composed = succeed(21)
-  .flatMap((a) => succeed(a * 2))
-  .map((b) => b + 0);
+const price = succeed(14);
+const quantity = succeed(3);
 
-console.log(composed.runSync()); // → 42
+const subtotal = price.flatMap((amount) => quantity.map((count) => amount * count));
+
+console.log(subtotal.runSync()); // → 42
 ```
 
 <!-- @end -->
@@ -179,13 +149,13 @@ console.log(composed.runSync()); // → 42
 
 ```ts
 const program = eff(($) => {
-  const a = $(succeed(21));
-  const b = $(succeed(2));
-  return a * b;
+  const price = $(succeed(14));
+  const quantity = $(succeed(3));
+  return price * quantity;
 });
 ```
 
-Optional packages:
+::: details Set up the optional compiler
 
 ```bash
 bun add @spilne/perfect-swc-plugin   # SWC WASM plugin — compiles eff(($) => …) in Next.js/Vite/SWC builds
@@ -196,6 +166,8 @@ This form is rewritten at build time into the composed `.flatMap` chain. Use
 the canonical [`@spilne/perfect-swc-plugin`](../packages/swc-plugin/) in SWC-based
 builds, or [`@spilne/perfect-transform`](../packages/transform/) for Bun preload and
 the experimental `for { ... } yield` syntax.
+
+:::
 
 ## Running
 
@@ -233,8 +205,41 @@ returning one from an `async` function, or passing it to `Promise.resolve` or
 `Promise.all`, runs it too, and it skips `run`'s check that every error is
 handled.
 
+## Start from a checkout
+
+To try the order worker, run these commands in the cloned repository.
+Choose a new directory under an existing parent. The generator leaves
+existing directories untouched.
+
+```bash
+bun install
+bun run create:app ../orders --template worker
+cd ../orders
+bun install
+bun run typecheck
+bun test
+bun start
+```
+
+Run `bun main.ts --fail-ack` to inject one acknowledgement failure. The
+command exits with code 1. Look for an order in both `processed` and
+`pending`, then open `main.test.ts` to see that order replayed in the same
+process. Each CLI invocation starts with a fresh queue. The in-memory set
+shows how to deduplicate by order ID. A real worker needs durable idempotency
+across restarts.
+
+For the smaller shipping example, run `bun run create:app ../quote` from
+the repository, install dependencies in that directory and try
+`bun main.ts NZ`. Both starters depend on the included `core.tgz`. Keep it
+with the project until you switch to a compatible registry release.
+
+To experiment in the browser, select **Recover one record** in the
+[playground](./playground.md). Raise the minimum quantity to 3 and see
+which orders still succeed.
+
 ## Next
 
+- [Streams](./09-streams.md) — run the homepage example and change the order data
 - [Effects](./02-effects.md) — `succeed`, `fail`, `sync`, `async`, `Throws`, `Needs`
 - [Syntax](./03-syntax.md) — generator, dollar, and flatMap compared
-- [Services + Layers](./04-services-and-layers.md) — dependency injection done right
+- [Services + Layers](./04-services-and-layers.md) — provide a service and swap it for a test implementation

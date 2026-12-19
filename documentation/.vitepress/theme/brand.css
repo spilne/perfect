@@ -1,0 +1,124 @@
+html:root {
+  --perfect-display:
+    "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  --vp-c-bg: #fcfbf6;
+  --vp-c-bg-alt: #f5f5ee;
+  --vp-c-bg-soft: #f0f3ed;
+  --vp-c-text-1: #142e2a;
+  --vp-c-text-2: #485c57;
+  --vp-c-brand-1: #076b5f;
+  --vp-c-brand-2: #06554c;
+  --vp-c-brand-3: #107565;
+  --vp-c-brand-soft: rgb(23 157 131 / 12%);
+  --vp-code-bg: var(--vp-c-brand-soft);
+  --vp-code-block-bg: var(--vp-c-bg-soft);
+}
+
+html.dark {
+  --vp-c-bg: #101c1e;
+  --vp-c-bg-alt: #0c1719;
+  --vp-c-bg-soft: #18292c;
+  --vp-c-bg-elv: #203235;
+  --vp-c-text-1: #f6f5ec;
+  --vp-c-text-2: #b9cac7;
+  --vp-c-brand-1: #8be0c5;
+  --vp-c-brand-2: #a2edda;
+  --vp-c-brand-3: #027062;
+  --vp-c-divider: #304145;
+  --vp-c-gutter: var(--vp-c-divider);
+  --vp-c-brand-soft: rgb(106 224 185 / 12%);
+}
+
+.VPNavBarTitle .title {
+  font: 600 24px var(--perfect-display);
+  letter-spacing: -0.055em;
+}
+
+.VPNavBarTitle .logo {
+  height: 32px;
+}
+
+.VPDoc .vp-doc h1 {
+  font: 500 clamp(38px, 4vw, 54px)/1.12 var(--perfect-display);
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+
+.VPDoc .vp-doc h1 + p {
+  font-size: 18px;
+  line-height: 1.65;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc h2 {
+  text-wrap: balance;
+}
+
+.vp-doc table {
+  border-radius: 10px;
+  line-height: 1.6;
+}
+
+.vp-doc table th {
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc table td,
+.vp-doc table th {
+  border-width: 0 0 1px;
+  padding: 12px 14px;
+  vertical-align: top;
+}
+
+.vp-doc table tr:nth-child(2n) {
+  background: transparent;
+}
+
+.vp-doc table tr:hover {
+  background: var(--vp-c-brand-soft);
+}
+
+.VPHome .vp-doc > div > h2 {
+  font: 500 36px/1.2 var(--perfect-display);
+  letter-spacing: -0.04em;
+}
+
+@media (max-width: 500px) {
+  .VPDoc .vp-doc {
+    overflow-wrap: anywhere;
+  }
+}
+
+.task-index {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr));
+  gap: 28px;
+}
+.vp-doc .task-index h3 {
+  margin: 12px 0;
+  font-size: 18px;
+}
+.vp-doc .task-index ul {
+  padding: 0;
+  list-style: none;
+}
+.vp-doc .task-index li {
+  margin: 0;
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+.vp-doc .task-index li a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  text-decoration: none;
+  font-size: 15px;
+}
+.vp-doc .task-index li a::after {
+  content: "→";
+  margin-left: 8px;
+}
+.vp-doc .task-index li a:hover {
+  text-decoration: underline;
+}

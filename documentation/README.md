@@ -1,31 +1,57 @@
-# Perfect for TypeScript services
+---
+layout: home
+title: Perfect for TypeScript services
+description: Learn typed error handling, concurrency and streams with Perfect. Try a running TypeScript stream in your browser.
+---
 
-A checkout has several ways to fail. A shipping rate can be missing, an item
-can sell out, or a database write can fail after a customer clicks **Pay**.
-Perfect lets you decide where to recover, what must roll back together, and
-which work to cancel. TypeScript tracks the errors and services left at each step.
+<script setup>
+import PerfectHome from "./.vitepress/theme/PerfectHome.vue"
+</script>
+
+<PerfectHome>
+
+<<< @/.vitepress/theme/paid-orders.ts#pipeline
+
+</PerfectHome>
 
 ## Start with a task
 
-| I want to… | Start here |
-| --- | --- |
-| Show a fallback price or message | [Handle a missing shipping rate](./01-getting-started.md#your-first-program) with `.catchTag` |
-| Reserve every item or leave stock unchanged | [Try a transaction in memory](./02-effects.md#transactions) |
-| Save an order and queue its event together | [Use PostgreSQL and PGMQ](./17-distributed-backends.md#postgresql-transactions) |
-| Load independent parts of a dashboard | [Run named effects with `all`](./06-concurrency.md) |
-| Stop work when a client disconnects | [Pass an abort signal to the runner](./02-effects.md#running) and [scope resources](./07-resources-and-scopes.md) |
-| Call a flaky API | [Handle HTTP failures](./13-http.md) and [retry transient errors](./08-retry-and-schedule.md) |
-| Import a large file with limited parallelism | [Process a stream](./09-streams.md) with `parEvalMap` |
-| Check a discount rule across hundreds of carts | [Generate reproducible inputs](./10-testing.md#test-a-discount-rule) |
-| Move inventory between in-memory stores atomically | [Compose `TRef` updates](./11-resilience-and-coordination.md#atomic-updates-across-references) |
-| Find workers that stopped making progress | [Inspect live fiber waits](./06-concurrency.md#find-a-blocked-worker) |
-| Distinguish a slow source from a busy consumer | [Measure stream demand](./09-streams.md#diagnose-slow-streams) |
-| Process events across restarts | [Choose a delivery guarantee](./18-topologies.md#delivery-guarantees) |
+<div class="task-index">
+<div>
 
-New to effects? Start with [your first program](./01-getting-started.md)
-or edit an example in the [playground](./playground.md).
+### Build a checkout
+
+- [Handle a missing shipping rate](./01-getting-started.md#your-first-program)
+- [Reserve every item or roll back](./02-effects.md#transactions)
+- [Test discounts across many carts](./10-testing.md#test-a-discount-rule)
+- [Save an order and queue an event](./17-distributed-backends.md#postgresql-transactions)
+
+</div>
+<div>
+
+### Serve a request
+
+- [Fetch independent data in parallel](./06-concurrency.md)
+- [Handle HTTP failures](./13-http.md)
+- [Retry a temporary failure](./08-retry-and-schedule.md)
+- [Release resources on cancellation](./07-resources-and-scopes.md)
+
+</div>
+<div>
+
+### Process a stream
+
+- [Limit concurrent work](./09-streams.md)
+- [Find a blocked worker](./06-concurrency.md#find-a-blocked-worker)
+- [Diagnose a slow stream](./09-streams.md#diagnose-slow-streams)
+- [Choose a delivery guarantee](./18-topologies.md#delivery-guarantees)
+
+</div>
+</div>
 
 ## Guide
+
+::: details Browse all 20 chapters
 
 1. [Getting started](./01-getting-started.md) — install, first program, three syntaxes
 2. [Effects](./02-effects.md) — `Eff<A, S>`, `Throws<E>`, `Needs<D>`, transactions
@@ -48,47 +74,38 @@ or edit an example in the [playground](./playground.md).
 19. [Package map](./19-packages.md) — every public package, adapter, internal validation workspace, and subpath export
 20. [Networking](./20-networking.md) — typed TCP and WebSocket connections, channels, reconnecting, gossip clusters, hash rings, a network simulator
 
+:::
+
 ## Reference
 
-- [Comparison vs effect-ts / RxJS / plain Promise](./comparison.md)
-- [Bench: which syntax to pick](../packages/core/bench/await-vs-flatmap-vs-dollar.md)
+- [Compare Perfect with Effect, RxJS and promises](./comparison.md)
+- [Compare the cost of each syntax](../packages/core/bench/await-vs-flatmap-vs-dollar.md)
 
 ## Examples
 
-The core tutorial examples embedded between `@embed` markers are extracted
-from real, executable files in
-[`packages/core/examples/`](../packages/core/examples/). To run one:
+Try an editable example in the [playground](./playground.md), or run a
+[complete program](../packages/core/examples/) from the repository root.
 
 ```bash
 bun packages/core/examples/01-hello.ts
 ```
 
-To typecheck the examples and run their assertions:
+## How these docs work
+
+::: details Run the checks and contribute an example
+
+Edit the source file in `examples/` and regenerate the guide. Commit both
+files together. From the repository root, run these commands.
 
 ```bash
-bun run typecheck:examples
+bun run documentation:build
+bun run documentation:check
 bun test packages/core/test/examples.test.ts
 ```
 
-## How these docs work
+The checks compile the examples, verify the [package map](./19-packages.md)
+and catch stale snippets. Some excerpts use fixtures from the full file,
+such as `StubTransport` or `UserSchema`. Connector examples may require
+external services.
 
-Embedded code blocks in `.md` files are generated from `examples/` via
-`bun documentation/build.ts`. CI runs `bun documentation/build.ts --check` —
-if anyone edits an embedded example without rebuilding, the docs go red.
-The example test runs standalone TypeScript examples across the workspace.
-Embedded blocks are excerpts: some use shared fixtures from their source file,
-such as `StubTransport`, `UserSchema`, or `tick`. Run the full example file for
-that setup. Connector snippets require the stated external services; the
-unit example test does not start Redis, PostgreSQL, or Kafka.
-
-Some examples end with `.orDie().run()`: this explicitly converts any remaining
-typed failure to a defect, causing the returned Promise to reject. In an
-application, prefer `.catchTag(...)` for recovery or `.runExit()` for inspecting
-the full outcome. Retrying an operation does not remove its failure type.
-
-The documentation build also checks the [package map](./19-packages.md)
-against every workspace manifest and requires every package to carry its own
-README.
-
-If you're contributing: edit the `examples/` file, run `bun documentation:build`,
-commit both.
+:::

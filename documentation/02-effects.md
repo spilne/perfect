@@ -1,13 +1,23 @@
 # Effects
 
-When you call a store method, hover over its return type. The first argument
-of `Eff<A, S>` tells you what you get on success. The second shows what the
-caller must handle or provide, and which resources the operation can commit.
-Build the effect in your domain code and run it at the application boundary.
+An effect describes work. Building it leaves the work pending. Calling
+`.run()` starts it. Run the same effect twice and the work happens twice.
+
+```ts
+import { sync } from "@spilne/perfect-core";
+
+let visits = 0;
+const visit = sync(() => ++visits);
+
+console.log(visits);           // 0
+console.log(await visit.run()); // 1
+console.log(await visit.run()); // 2
+```
 
 ## The shape
 
-Read `Eff<A, S>` as “produces `A`, with requirements `S`.”
+Hover over an effect in your editor. In `Eff<A, S>`, `A` is the result on
+success. `S` tracks what remains, including possible failures and required services.
 
 - `Eff<number, never>` — produces a number with no typed failures or service requirements; it may still perform side effects or encounter defects
 - `Eff<User, Throws<NotFound>>` — produces a User, may fail with NotFound

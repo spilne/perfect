@@ -230,7 +230,7 @@ button {
   border: 0;
   border-radius: 11px;
   padding: 10px 15px;
-  color: #fff;
+  color: var(--vp-c-bg);
   background: var(--vp-c-brand-1);
   cursor: pointer;
   font-weight: 700;
@@ -259,7 +259,7 @@ button:disabled {
 }
 
 .scenario.active {
-  color: #fff;
+  color: var(--vp-c-bg);
   background: var(--vp-c-brand-1);
 }
 

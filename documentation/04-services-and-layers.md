@@ -1,24 +1,28 @@
 # Services and Layers
 
-Suppose your checkout needs a price catalog. Give it a `Catalog` service
-and write the checkout once. At startup, supply an HTTP implementation.
-In a test, supply a small table of prices with `provide`. TypeScript flags
-any path that still needs a catalog when you call `.run()`.
-
-Use a `Layer` when constructing the catalog itself requires configuration,
-a client, or cleanup. Use `FiberLocal` for a request ID that changes from
-one checkout to the next.
+Write the greeting once. Supply a real greeting service in your app and
+a small substitute in tests. TypeScript tracks which services you still
+need to provide before calling `.run()`.
 
 ## Services
 
-`service<T>()("Name")` creates a tag. The tag's `.get` is an effect that
-retrieves the implementation from context (and adds `Needs<T, "Name">` to the
-effect channel).
+Give the service a name and describe what it can do.
 
-Why two calls? The second call keeps the name as a literal type (`"Db"`, not
-just `string`). `provide` and layers check both the name and the type, so two
-services with the same shape can't be mixed up. Keep names literal rather than
-widening tags to `ServiceTag<T>` when they will be used for provisioning.
+<!-- @embed packages/core/examples/04-services.ts#greeter-tag -->
+
+```ts
+import { service, type Eff } from "@spilne/perfect-core";
+
+interface Greeter {
+  greet(name: string): Eff<string, never>;
+}
+const Greeter = service<Greeter>()("Greeter");
+```
+
+<!-- @end -->
+
+Read the service with `Greeter.get`, then supply its implementation with
+`provide`. Switch tabs to see the same program written two ways.
 
 :::: syntax-tabs
 
@@ -26,15 +30,8 @@ widening tags to `ServiceTag<T>` when they will be used for provisioning.
 <!-- @embed packages/core/examples/04-services.ts#service-define -->
 
 ```ts
-import { eff, succeed, service, provide, type Eff } from "@spilne/perfect-core";
+import { eff, succeed, provide } from "@spilne/perfect-core";
 
-// Define a service interface and a tag.
-interface Greeter {
-  greet(name: string): Eff<string, never>;
-}
-const Greeter = service<Greeter>()("Greeter");
-
-// Use the service inside a program.
 const program = eff(function* () {
   const greeter = yield* Greeter.get;
   return yield* greeter.greet("world");
@@ -69,18 +66,20 @@ console.log(wiredFlat.runSync()); // → "hello, world"
 
 ::::
 
-Multiple services nest with `provide` — readable enough for one or two,
-ugly for three or more. That's where Layers come in:
+The second call in `service<Greeter>()("Greeter")` preserves the name as
+a literal type. Services with identical methods but different names stay
+distinct.
 
-:::: syntax-tabs
+### Provide two services
 
-::: syntax generator
-<!-- @embed packages/core/examples/04-services.ts#service-multiple -->
+The next program logs a message before it runs a database query. Define
+one tag for each service.
+
+<!-- @embed packages/core/examples/04-services.ts#database-tags -->
 
 ```ts
-import { eff, succeed, service, provide, type Eff } from "@spilne/perfect-core";
+import { service, type Eff } from "@spilne/perfect-core";
 
-// Multiple services nest awkwardly with provide() — see Layer for the cure.
 interface Db {
   query(sql: string): Eff<string, never>;
 }
@@ -90,6 +89,20 @@ interface Logger {
 
 const Db = service<Db>()("Db");
 const Logger = service<Logger>()("Logger");
+```
+
+<!-- @end -->
+
+Use `provide` once per tag. For services that need configuration or
+cleanup of their own, use a `Layer`.
+
+:::: syntax-tabs
+
+::: syntax generator
+<!-- @embed packages/core/examples/04-services.ts#service-multiple -->
+
+```ts
+import { eff, succeed, provide } from "@spilne/perfect-core";
 
 const captured: string[] = [];
 const app = eff(function* () {

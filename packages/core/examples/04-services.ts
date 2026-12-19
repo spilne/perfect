@@ -8,14 +8,15 @@
 import { eff, succeed, service, provide, type Eff } from "../src";
 import { assertEq } from "./_assert";
 
-// >>> example: service-define
-// Define a service interface and a tag.
+// >>> example: greeter-tag
 interface Greeter {
   greet(name: string): Eff<string, never>;
 }
 const Greeter = service<Greeter>()("Greeter");
 
-// Use the service inside a program.
+// <<< example
+
+// >>> example: service-define
 const program = eff(function* () {
   const greeter = yield* Greeter.get;
   return yield* greeter.greet("world");
@@ -36,8 +37,7 @@ const wiredFlat = provide(programFlat, Greeter, { greet: (name) => succeed(`hell
 assertEq(wiredFlat.runSync(), "hello, world");
 // <<< example
 
-// >>> example: service-multiple
-// Multiple services nest awkwardly with provide() — see Layer for the cure.
+// >>> example: database-tags
 interface Db {
   query(sql: string): Eff<string, never>;
 }
@@ -48,6 +48,9 @@ interface Logger {
 const Db = service<Db>()("Db");
 const Logger = service<Logger>()("Logger");
 
+// <<< example
+
+// >>> example: service-multiple
 const captured: string[] = [];
 const app = eff(function* () {
   const db = yield* Db.get;

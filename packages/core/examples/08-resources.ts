@@ -3,7 +3,7 @@
 //
 // Run: bun packages/core/examples/08-resources.ts
 
-import { eff, succeed, fail, sync, acquireRelease, scoped, type Eff, type Throws } from "../src";
+import { eff, succeed, fail, sync, acquireRelease, scoped } from "../src";
 import { assertEq } from "./_assert";
 
 // >>> example: acquire-release
@@ -64,8 +64,7 @@ const safe = scoped(
           trace.push("release");
         }),
     );
-    yield* fail("crashed") as Eff<never, Throws<string>>;
-    return "unreachable";
+    return yield* fail("crashed");
   }),
 ).catch((e) => succeed(`recovered: ${e}`));
 
@@ -84,7 +83,7 @@ const safeFlat = sync(() => {
       traceFlat.push("release");
     }),
   )
-  .flatMap(() => fail("crashed") as Eff<never, Throws<string>>)
+  .flatMap(() => fail("crashed"))
   .scoped()
   .catch((e) => succeed(`recovered: ${e}`));
 

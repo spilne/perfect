@@ -1,18 +1,39 @@
 # Streams
 
-For a large order export, read rows as they arrive, filter cancelled
-orders, then enrich the rest with `.parEvalMap(8, lookup)`. At most eight
-lookups run at once and the output keeps input order. If a slow lookup
-should never hold up faster results, use `.parEvalMapUnordered`.
+Collect the first two paid orders, even if unpaid orders arrive in between.
+Change the limit to three and the next paid order joins the result.
 
-Choose a terminal operation before running the stream. Use `.drain()`
-when the work happens in effects along the way. Use `.toArray()` only
-when the complete result fits in memory. For a preview, put `.take(20)`
-before `.toArray()` so the source can stop early.
+## Try the homepage stream
+
+Save this code as `orders.ts`. It uses the same function as the
+[interactive demo](/#stream-title). Install `@spilne/perfect-core` if you
+are starting a new project.
+
+<<< @/.vitepress/theme/paid-orders.ts#full
+
+Add these lines to the same file and run `bun orders.ts`.
+
+```ts
+console.log(await paidOrders(2)); // [101, 103]
+console.log(await paidOrders(3)); // [101, 103, 104]
+```
+
+**Order matters.** The filter drops order 102 before `.take(2)` counts
+the results. Move `.take(2)` before the filter and only order 101 survives.
+
+Use `.toArray()` when the result fits in memory. For a large export,
+use `.parEvalMap(8, lookup)` to enrich up to eight orders at once and
+`.drain()` when the work happens in the pipeline. Choose
+`.parEvalMapUnordered` when faster results can go first.
 
 ## Build a stream
 
-|                                           |                                                           |
+Start with `Stream.fromArray` for a list, `Stream.fromAsyncIterable` for an
+async iterator or `Stream.fromQueue` for a queue.
+
+::: details All stream constructors
+
+| Constructor | Source |
 | ----------------------------------------- | --------------------------------------------------------- |
 | `Stream.of(...vals)`                      | from explicit values                                      |
 | `Stream.fromArray(arr)`                   | from a fixed array                                        |
@@ -41,6 +62,8 @@ before `.toArray()` so the source can stop early.
 | `Stream.repeat(eff)`                      | run `eff` again for every value, forever                  |
 | `Stream.repeatValue(a)`                   | the same value, forever                                   |
 | `Stream.suspend(() => stream)`            | build the stream fresh each time it runs                  |
+
+:::
 
 `Stream.unfold` makes values a batch at a time, so `f` can be called a few
 more times than the number of values you take. Keep `f` free of side effects
@@ -74,7 +97,7 @@ own boundaries.
 
 ## Transform
 
-|                  |                                                     |
+| Operator | Result |
 | ---------------- | --------------------------------------------------- |
 | `.map(f)`        | element-wise transform (fused)                      |
 | `.filter(p)`     | keep elements matching predicate (fused)            |
@@ -399,7 +422,7 @@ source and the recovery stream.
 
 ## Run
 
-|                  |                                       |
+| Terminal operation | Result |
 | ---------------- | ------------------------------------- |
 | `.toArray()`     | collect into `A[]`                    |
 | `.drain()`       | run for side effects, return `void`   |
@@ -480,7 +503,7 @@ streams with missing services or unhandled errors would get past the check.
 
 `Pipe` and `Sink` solve different problems:
 
-|                 |                                                           |
+| Type | Purpose |
 | --------------- | --------------------------------------------------------- |
 | `Pipe<I, O, S>` | stream-to-stream transformation: `Stream<I> -> Stream<O>` |
 | `Sink<A, B, S>` | terminal postprocessor: `Stream<A> -> Eff<B, S>`          |
@@ -501,7 +524,7 @@ console.log(words); // → ["a", "b", "c"]
 
 Built-in sinks:
 
-|                             |                                                |
+| Sink | Result |
 | --------------------------- | ---------------------------------------------- |
 | `Sinks.collectAll<A>()`     | collect all elements into `A[]`                |
 | `Sinks.collectN<A>(n)`      | collect up to `n` elements, then stop          |

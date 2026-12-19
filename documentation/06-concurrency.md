@@ -1,9 +1,34 @@
 # Concurrency
 
-A dashboard needs a profile and recent orders. Start both with
-`all({ profile, orders })` and destructure the result by name. If each
-order then needs a separate lookup, use `forEachPar` with a concurrency
-limit so a large account cannot exhaust the connection pool.
+A profile page needs a user, their posts and a list of friends. Fetch all
+three in parallel with `all`. Each result keeps its name, even if the
+requests finish in a different order.
+
+## Parallel collection — `all`
+
+Use `all` when the page needs every result. If one request fails, Perfect
+interrupts the others and waits for their cleanup.
+
+<!-- @embed packages/core/examples/07-concurrency.ts#all-object -->
+
+```ts
+import { succeed, sleep, all } from "@spilne/perfect-core";
+
+// all() also accepts an object — destructure named results.
+const { user, posts, friends } = await all({
+  user: sleep(10).flatMap(() => succeed({ id: 7, name: "alice" })),
+  posts: sleep(20).flatMap(() => succeed([{ id: 1 }, { id: 2 }])),
+  friends: sleep(15).flatMap(() => succeed(["bob", "carol"])),
+})
+  .orDie()
+  .run();
+
+console.log(user); // → { id: 7, name: "alice" }
+console.log(posts); // → [{ id: 1 }, { id: 2 }]
+console.log(friends); // → ["bob", "carol"]
+```
+
+<!-- @end -->
 
 | Goal | Choose |
 | --- | --- |
@@ -17,6 +42,58 @@ limit so a large account cannot exhaust the connection pool.
 Child fibers are tied to their parent by default. Interrupting the parent
 also interrupts its children. Keep operations sharing a single
 [transaction handle](./02-effects.md#transactions) sequential.
+
+### Array form — `all([a, b, c])` → tuple
+
+<!-- @embed packages/core/examples/07-concurrency.ts#all-parallel -->
+
+```ts
+import { succeed, sleep, all } from "@spilne/perfect-core";
+
+// all() runs effects in parallel and collects their results.
+const results = await all([
+  sleep(10).flatMap(() => succeed("a")),
+  sleep(20).flatMap(() => succeed("b")),
+  sleep(30).flatMap(() => succeed("c")),
+])
+  .orDie()
+  .run();
+
+console.log(results); // → ["a", "b", "c"]
+```
+
+<!-- @end -->
+
+### Show partial results with `allSettled`
+
+A dashboard can show a profile even if the alerts service is offline.
+Use `allSettled` when each panel can handle its own failure. Use `all`
+when the page needs every result to render.
+
+<!-- @embed packages/core/examples/07-concurrency.ts#partial-dashboard -->
+
+```ts
+import { succeed, allSettled, fail } from "@spilne/perfect-core";
+
+const dashboard = await allSettled({
+  profile: succeed({ name: "Ada" }),
+  alerts: fail({ _tag: "Offline" as const }),
+}).run();
+
+const heading = dashboard.profile._tag === "Success" ? dashboard.profile.value.name : "Guest";
+console.log(heading); // → "Ada"
+console.log(dashboard.alerts._tag); // → "Failure"
+```
+
+<!-- @end -->
+
+Each field has its own `Exit<E, A>`. Check `_tag` before reading `value`
+or `cause`. A tuple also keeps the type of each position. A failed child
+leaves its siblings running, and the parent waits for all of them. Service
+requirements and transaction markers still appear on the combined effect.
+
+For a large collection, use `forEachPar(ids, id => lookup(id).exit(), { concurrency: 8 })`
+to collect individual outcomes with a limit on active lookups.
 
 ## Fork and join
 
@@ -36,13 +113,9 @@ console.log(await forkExample.orDie().run()); // → 42
 
 <!-- @end -->
 
-`fork(eff)` returns an effect producing `Fiber<A, E>`, where `E` is the typed errors the child can fail with. It retains the child's
-service requirements, but child failures are observed through the fiber.
-The scheduler starts the child. The fiber remembers the typed errors its
-effect can fail with (`Fiber<A, E>`), and `join(fiber)` awaits it and raises
-a failure exactly as it was: a typed error stays typed (`Throws<E>` in the
-type), a defect stays a defect and an interrupt stays an interrupt. Use
-`awaitFiber(fiber)` to inspect its `Exit<E, A>` without failing.
+`fork` starts a child fiber and gives you a handle. The parent supplies
+the services the child needs. Call `join(fiber)` to get its result or
+propagate its failure. Use `awaitFiber(fiber)` to inspect its `Exit` instead.
 
 ## Race
 
@@ -94,86 +167,6 @@ that fails, fails the race even when the winner succeeded (see
 `raceSuccess(effects[])` is the variant where a failure doesn't end the race:
 the first effect to **succeed** wins, and it fails only when every effect has
 failed. `hedged` is built on it.
-
-## Parallel collection — `all`
-
-`all(effects)` runs all effects in parallel. Accepts both **array** and
-**object** form; if any fails, the rest are interrupted.
-
-### Array form — `all([a, b, c])` → tuple
-
-<!-- @embed packages/core/examples/07-concurrency.ts#all-parallel -->
-
-```ts
-import { succeed, sleep, all } from "@spilne/perfect-core";
-
-// all() runs effects in parallel and collects their results.
-const results = await all([
-  sleep(10).flatMap(() => succeed("a")),
-  sleep(20).flatMap(() => succeed("b")),
-  sleep(30).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-
-console.log(results); // → ["a", "b", "c"]
-```
-
-<!-- @end -->
-
-### Object form — `all({ a, b, c })` → record (named destructure)
-
-<!-- @embed packages/core/examples/07-concurrency.ts#all-object -->
-
-```ts
-import { succeed, sleep, all } from "@spilne/perfect-core";
-
-// all() also accepts an object — destructure named results.
-const { user, posts, friends } = await all({
-  user: sleep(10).flatMap(() => succeed({ id: 7, name: "alice" })),
-  posts: sleep(20).flatMap(() => succeed([{ id: 1 }, { id: 2 }])),
-  friends: sleep(15).flatMap(() => succeed(["bob", "carol"])),
-})
-  .orDie()
-  .run();
-
-console.log(user); // → { id: 7, name: "alice" }
-console.log(posts); // → [{ id: 1 }, { id: 2 }]
-console.log(friends); // → ["bob", "carol"]
-```
-
-<!-- @end -->
-
-### Show partial results with `allSettled`
-
-A dashboard can show a profile even if the alerts service is offline.
-Use `allSettled` when each panel can handle its own failure. Use `all`
-when the page needs every result to render.
-
-<!-- @embed packages/core/examples/07-concurrency.ts#partial-dashboard -->
-
-```ts
-import { succeed, allSettled, fail } from "@spilne/perfect-core";
-
-const dashboard = await allSettled({
-  profile: succeed({ name: "Ada" }),
-  alerts: fail({ _tag: "Offline" as const }),
-}).run();
-
-const heading = dashboard.profile._tag === "Success" ? dashboard.profile.value.name : "Guest";
-console.log(heading); // → "Ada"
-console.log(dashboard.alerts._tag); // → "Failure"
-```
-
-<!-- @end -->
-
-Each field has its own `Exit<E, A>`. Check `_tag` before reading `value`
-or `cause`. A tuple also keeps the type of each position. A failed child
-leaves its siblings running, and the parent waits for all of them. Service
-requirements and transaction markers still appear on the combined effect.
-
-For a large collection, use `forEachPar(ids, id => lookup(id).exit(), { concurrency: 8 })`
-to collect individual outcomes with a limit on active lookups.
 
 ## Bounded parallel traversal — `forEachPar`
 

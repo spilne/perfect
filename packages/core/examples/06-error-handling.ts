@@ -7,33 +7,33 @@ import { succeed, fail, sync, type Eff, type Throws } from "../src";
 import { assertEq } from "./_assert";
 
 // >>> example: catch-typed
-// .catch handles any typed failure, removing Throws<E> from the type.
-const program: Eff<string, never> = (fail("nope") as Eff<never, Throws<string>>).catch((e) =>
-  succeed(`recovered: ${e}`),
-);
+const title = fail("Missing title").catch(() => succeed("Untitled"));
 
-assertEq(program.runSync(), "recovered: nope");
+assertEq(title.runSync(), "Untitled");
 // <<< example
 
 // >>> example: catch-tag
-// .catchTag — handle one specific tagged error variant.
-type Err = { _tag: "NotFound"; id: number } | { _tag: "Forbidden" };
+type LookupError = { _tag: "NotFound"; id: number } | { _tag: "Forbidden" };
 
-const lookup = (id: number): Eff<string, Throws<Err>> =>
-  id === 1 ? succeed("alice") : (fail({ _tag: "NotFound", id }) as Eff<never, Throws<Err>>);
+function lookup(id: number): Eff<string, Throws<LookupError>> {
+  if (id === 1) return succeed("Alice");
+  if (id === 2) return fail({ _tag: "Forbidden" });
+  return fail({ _tag: "NotFound", id });
+}
 
-const safe = lookup(99)
-  .catchTag("NotFound", (e) => succeed(`(missing ${e.id})`))
-  .catchTag("Forbidden", () => succeed("(no access)"));
+const displayName = (id: number) =>
+  lookup(id)
+    .catchTag("NotFound", (error) => succeed(`Missing user ${error.id}`))
+    .catchTag("Forbidden", () => succeed("Private profile"));
 
-assertEq(safe.runSync(), "(missing 99)");
+assertEq(displayName(1).runSync(), "Alice");
+assertEq(displayName(2).runSync(), "Private profile");
+assertEq(displayName(99).runSync(), "Missing user 99");
 // <<< example
 
 // >>> example: catch-cause
 // .catchAllCause — see the full Cause (Fail | Die | Interrupt | composites).
-const wild = (fail("boom") as Eff<never, Throws<string>>).catchAllCause((cause) =>
-  succeed(`cause: ${cause._tag}`),
-);
+const wild = fail("boom").catchAllCause((cause) => succeed(`cause: ${cause._tag}`));
 
 assertEq(wild.runSync(), "cause: Fail");
 // <<< example
@@ -41,7 +41,7 @@ assertEq(wild.runSync(), "cause: Fail");
 // >>> example: tap-error
 // .tapError — observe a typed failure without handling it (re-fails).
 let observedError: string | null = null;
-const observed = (fail("bad") as Eff<never, Throws<string>>)
+const observed = fail("bad")
   .tapError((e) =>
     sync(() => {
       observedError = e;
@@ -55,6 +55,6 @@ assertEq(observedError, "bad");
 
 // >>> example: orelse
 // .orElse — if this effect fails, run another.
-const fallback = (fail("first") as Eff<never, Throws<string>>).orElse(() => succeed("second"));
+const fallback = fail("first").orElse(() => succeed("second"));
 assertEq(await fallback.run(), "second");
 // <<< example

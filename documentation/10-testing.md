@@ -7,22 +7,9 @@ might overlook, [generate carts and test a discount rule](#test-a-discount-rule)
 
 ## TestRuntime
 
-`TestRuntime.make()` creates all the test services below and provides them
-in one go. It has a `TestClock`, a `TestRandom` (seed 42 unless `seed`), a
-`TestConsole`, a `TestLogger`, a `TestTracer`, a `TestFileSystem` (`files`)
-and a `TestConfigProvider` (`config`). The test checks them afterwards as
-`t.clock`, `t.logger`, `t.console` and so on.
-
-Use `TestRuntime.make({ failOnFiberLeak: true })` to catch a forgotten
-`forkDaemon`. When the root finishes, the runtime interrupts live detached
-workers on that run’s scheduler. A successful run with a leak fails the
-test. An existing failure keeps its original cause. Independently started
-fibers are outside the check. Keep the default when a test deliberately
-returns a running daemon to its caller.
-
-When `runAdvancing` hits its time limit, it requests interruption of the root
-and gives finalizers a chance to run. Masked or blocked cleanup may outlive
-the timeout.
+A failed request waits one second, then two, before it succeeds.
+`runAdvancing` moves the test clock through both delays without making
+the test wait three real seconds.
 
 <!-- @embed packages/core/examples/12-testing.ts#test-runtime -->
 
@@ -44,6 +31,23 @@ console.log(t.logger.atLevel("warn").map((entry) => entry.message)); // → ["at
 ```
 
 <!-- @end -->
+
+`TestRuntime.make()` creates all the test services below and provides them
+in one go. It has a `TestClock`, a `TestRandom` (seed 42 unless `seed`), a
+`TestConsole`, a `TestLogger`, a `TestTracer`, a `TestFileSystem` (`files`)
+and a `TestConfigProvider` (`config`). The test checks them afterwards as
+`t.clock`, `t.logger`, `t.console` and so on.
+
+Use `TestRuntime.make({ failOnFiberLeak: true })` to catch a forgotten
+`forkDaemon`. When the root finishes, the runtime interrupts live detached
+workers on that run’s scheduler. A successful run with a leak fails the
+test. An existing failure keeps its original cause. Independently started
+fibers are outside the check. Keep the default when a test deliberately
+returns a running daemon to its caller.
+
+When `runAdvancing` hits its time limit, it requests interruption of the root
+and gives finalizers a chance to run. Masked or blocked cleanup may outlive
+the timeout.
 
 | | |
 | --- | --- |
