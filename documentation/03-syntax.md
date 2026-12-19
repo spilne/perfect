@@ -5,6 +5,12 @@ that reads a cart, checks stock and builds an order from both results,
 use `eff(function* () { ... })` and name each value with `yield*`. You can
 call a chained effect from a generator and return either style from a service.
 
+Each native bind resumes on the current fiber. Long synchronous chains
+still yield to the scheduler so another fiber can request cancellation.
+Use `yield* fail(error)` for expected failures. Throwing a new exception
+from the generator body produces a defect. A `finally` block can yield
+cleanup effects before the original failure propagates.
+
 If generator overhead shows up in a profile, compare the same path with
 `.flatMap` or the compiler plugin. See the
 [`bench/await-vs-flatmap-vs-dollar.md`](../packages/core/bench/await-vs-flatmap-vs-dollar.md).
@@ -133,9 +139,27 @@ Binding an effect whose failure isn't declared is a type error, so a failure
 can't disappear from the type.
 
 The Bun source-text rewriter intentionally supports a narrower subset and
-directs unsupported control flow to the SWC plugin. The separate
-`for { x <- e } yield x` syntax is Bun-rewriter-only because it is not valid
-TypeScript for an AST plugin to parse.
+directs unsupported control flow to the SWC plugin.
+
+## Scala-style `for` comprehensions
+
+Use `@spilne/perfect-transform` for literal `<-` binds. In `src/order.peff` write
+
+```text
+import { succeed } from "@spilne/perfect-core";
+
+export const order = for {
+  quantity <- succeed(2)
+  price <- succeed(21)
+} yield { total: quantity * price };
+```
+
+Run `npx perfectc src/order.peff` before `tsc`, or add `--watch` during
+development. Import `order` from `./order.peff.js` under NodeNext.
+The compiler emits `src/order.peff.ts` with ordinary `.flatMap` and `.map`
+calls. The TypeScript language service checks that generated module
+and its consumers. Raw `for { ... } yield` syntax in a `.ts` file still
+causes parser errors in editors, even when Bun can run it.
 
 ## Mixing styles
 

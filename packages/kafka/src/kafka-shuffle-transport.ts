@@ -5,6 +5,7 @@
 // that data is published to (keyed by the keyBy function) and consumed from.
 // ---------------------------------------------------------------------------
 
+import { withAdmin } from "./with-admin.js";
 import type {
   ShuffleTransport,
   ChannelName,
@@ -49,9 +50,7 @@ export class KafkaShuffleTransport implements ShuffleTransport<unknown, Throws<K
     const topicName = TopicName(params.name);
 
     // Ensure topic exists
-    const admin = this.kafka.admin();
-    await admin.connect();
-    try {
+    await withAdmin(this.kafka, async (admin) => {
       if (admin.createTopics) {
         await admin.createTopics({
           topics: [
@@ -63,9 +62,7 @@ export class KafkaShuffleTransport implements ShuffleTransport<unknown, Throws<K
           ],
         });
       }
-    } finally {
-      await admin.disconnect();
-    }
+    });
 
     // Create KafkaTopic for this repartition channel
     const kt = new KafkaTopic<T>({

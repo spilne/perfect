@@ -91,3 +91,4 @@ export { BrokerQueue, BrokerError, type Quarantine } from "./broker-queue.js";
 export { sqsQueue } from "./sqs.js";
 export { jetStreamQueue } from "./jetstream.js";
 export { rabbitQueue } from "./rabbitmq.js";
+export { versionedCodec, MessageVersionError, type VersionedCodec } from "./versioned-codec.js";

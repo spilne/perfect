@@ -92,3 +92,32 @@ test("a read fault precedes processing and a pre-aborted drain never opens the s
   await worker.handle(handle).orDie().run();
   expect(queue.pending).toEqual([]);
 });
+
+test("a dead-letter plan drains in-flight publication and preserves failed deliveries", async () => {
+  const queue = new TestQueue([1, 2]);
+  const stop = new AbortController();
+  const sent: number[] = [];
+  const plan = queue.worker().deadLetter({
+    publish: (n: number) =>
+      sync(() => {
+        sent.push(n);
+        stop.abort();
+      }),
+  });
+  expect(() => plan.drainOn(stop.signal, -1)).toThrow();
+  await plan
+    .drainOn(stop.signal, "1s")
+    .handle(() => fail("bad"))
+    .orDie()
+    .run();
+  expect(sent).toEqual([1]);
+  expect(queue.acknowledged).toEqual([1]);
+  const exit = await queue
+    .worker()
+    .deadLetter({ publish: () => fail("offline") })
+    .drainOn(new AbortController().signal, "1s")
+    .handle(() => fail("bad"))
+    .runExit();
+  expect(exit._tag).toBe("Failure");
+  expect(queue.pending).toEqual([2]);
+});

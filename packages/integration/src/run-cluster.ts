@@ -151,8 +151,11 @@ await withCluster(async ({ direct, workers, isolate, offline }) => {
       }
       await caughtUp();
       loading = false;
-      for (const { group, progress } of handlers)
-        console.log(JSON.stringify({ group, ...progress.report(started, batches * batchSize) }));
+      const reports = handlers.map(({ group, progress }) => ({
+        group,
+        ...progress.report(started, batches * batchSize),
+      }));
+      for (const report of reports) console.log(JSON.stringify(report));
       console.log(
         JSON.stringify({
           partitions,
@@ -164,6 +167,15 @@ await withCluster(async ({ direct, workers, isolate, offline }) => {
           throughCheckpointMs: performance.now() - started,
         }),
       );
+      if (batches === 3000 && partitions === 4) {
+        for (const { group, recordsPerSecond, partitionP99Ms } of reports) {
+          assert.ok(recordsPerSecond >= 2000, group + " throughput below 2000 records/s");
+          for (const [id, ms] of partitionP99Ms.entries())
+            assert.ok(ms <= 2000, group + " partition " + id + " p99 exceeded 2 seconds");
+        }
+        assert.ok(peakHeap - baseline.heapUsed < 384 * 1024 * 1024, "Heap growth exceeded 384 MiB");
+        assert.ok(peakRss - baseline.rss < 512 * 1024 * 1024, "RSS growth exceeded 512 MiB");
+      }
     }
     for (const name of [topic, "__consumer_offsets"]) {
       await eventually(async () => {

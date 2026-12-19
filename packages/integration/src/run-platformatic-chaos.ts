@@ -3,13 +3,17 @@ import { Kafka, logLevel } from "kafkajs";
 import { SoakStats, soakRounds, RecordHistory } from "./soak";
 import assert from "node:assert/strict";
 import { run, sleep, type AppHandle } from "@spilne/perfect-core";
-import { GroupId, TopicName, kafkaConfig } from "@spilne/perfect-kafka";
+import { GroupId, TopicName, KafkaError, kafkaConfig } from "@spilne/perfect-kafka";
 import { createKafkajsTopic } from "@spilne/perfect-kafka-kafkajs";
 import { createPlatformaticClient } from "@spilne/perfect-kafka-platformatic";
 import { eventually, uniqueName } from "./adapter-suite";
 
 const broker = process.argv[2]!;
+const selected = process.env.KAFKA_HANDOFF_PROTOCOL;
+if (selected && selected !== "consumer" && selected !== "classic")
+  throw new Error("Unknown handoff protocol " + selected);
 for (const protocol of ["consumer", "classic"] as const) {
+  if (selected && selected !== protocol) continue;
   const group = GroupId(uniqueName("handoff"));
   const topic = TopicName(uniqueName("events"));
   await createKafkajsTopic(broker, topic, 2);
@@ -39,10 +43,24 @@ for (const protocol of ["consumer", "classic"] as const) {
   const participants = new Set<number>();
   const workers = new Set<AppHandle<void>>();
   let nextId = 0;
-  const stop = async (worker: AppHandle<void>) => {
+  let fenced = 0;
+  const stop = async (worker: AppHandle<void>, replacing = false) => {
     const exit = await worker.stop();
     workers.delete(worker);
+    if (
+      replacing &&
+      exit._tag === "Failure" &&
+      exit.cause._tag === "Fail" &&
+      exit.cause.error instanceof KafkaError &&
+      exit.cause.error.operation === "topic.commit.fenced"
+    ) {
+      // Only a verified successor can establish that the rejected checkpoint
+      // was replayed. All other failures and the final stop remain fatal.
+      console.log(protocol, "fenced handoff", ++fenced);
+      return true;
+    }
     assert.ok(exit._tag === "Success", JSON.stringify(exit));
+    return false;
   };
   const stats = new SoakStats();
   const start = () => {
@@ -103,9 +121,18 @@ for (const protocol of ["consumer", "classic"] as const) {
       await publish(40 + before, 1000);
       await eventually(() => assert.ok(seen.size > before));
       const next = start();
-      await stop(current);
+      const lost = await stop(current, true);
       current = next;
       await eventually(() => assert.equal(seen.size, before + 1000), { timeoutMs: 45000 });
+      if (lost) {
+        await eventually(
+          async () => {
+            const saved = await orders.getCommittedOffsets({ group });
+            assert.equal(Number(saved[0]) + Number(saved[1]), 40 + before + 1000);
+          },
+          { timeoutMs: 45000 },
+        );
+      }
       for (let n = 40 + before; n < 1040 + before; n++)
         assert.ok(seen.has(n), "Missing record " + n);
       if (round === 2 || round % 25 === 24 || round === rounds - 1) memory();

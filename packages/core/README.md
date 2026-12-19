@@ -87,12 +87,12 @@ const c = eff(($) => {
 
 ## Running
 
-| Function         | When to use                                                             |
-| ---------------- | ----------------------------------------------------------------------- |
-| `app.runSync()`  | Sync only — throws if the effect suspends.                              |
-| `app.run()`      | Returns `Promise<A>`, rejects with squashed cause on failure.           |
-| `app.runExit()`  | Returns `Promise<Exit<unknown, A>>` — preserves the full failure cause. |
-| `app.runFiber()` | Returns a `Fiber` you can join, interrupt, race.                        |
+| Function         | When to use                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| `app.runSync()`  | Sync only — throws if the effect suspends.                                                   |
+| `app.run()`      | Returns `Promise<A>`, rejects with squashed cause on failure.                                |
+| `app.runExit()`  | Infers typed failures from the program and preserves the full cause. Provide services first. |
+| `app.runFiber()` | Returns a `Fiber` you can join, interrupt, race.                                             |
 
 The standalone runners remain available. `app.run(options)` calls `run(app, options)` with the same type checks.
 

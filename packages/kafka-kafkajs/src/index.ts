@@ -179,8 +179,8 @@ export function createKafkajsClient(
 
     async setGroupOffsets(params) {
       const admin = kafka.admin();
-      await admin.connect();
       try {
+        await admin.connect();
         await admin.setOffsets(params);
       } finally {
         await admin.disconnect();
@@ -231,8 +231,8 @@ export async function createKafkajsTopic(
 ): Promise<void> {
   const kafka = new Kafka(normalizeConfig(config));
   const admin = kafka.admin();
-  await admin.connect();
   try {
+    await admin.connect();
     await admin.createTopics({
       topics: [{ topic, numPartitions: partitions, replicationFactor: 1 }],
       waitForLeaders: true,

@@ -515,7 +515,10 @@ export class Stream<A, S = never> {
    * failed attempt is finalized before the next source is acquired, and an
    * active attempt is finalized when downstream stops early.
    */
-  static retryFrom<A, S>(factory: () => Stream<A, S>, policy: Retry | RetryConfig): Stream<A, S> {
+  static retryFrom<A = never, S = never>(
+    factory: () => Stream<A, S>,
+    policy: Retry | RetryConfig,
+  ): Stream<A, S> {
     return perRun(() => {
       let activeFinalizer: Eff<void, unknown> | null = null;
 
@@ -2951,16 +2954,36 @@ export class Stream<A, S = never> {
     return this._finalize(go(zero, this) as Eff<B, S>);
   }
 
+  // Only internal reducers may interleave with tap. User folds still see a
+  // complete transformed chunk before the first reducer callback runs.
+  private consumeFused<B>(zero: B, reduce: (acc: B, value: A) => B): Eff<B, S> {
+    const transform = compileFused(this._pending);
+    function go(acc: B, step: Eff<Step<A>, unknown>): Eff<B, unknown> {
+      return step.flatMap((s) => {
+        if (s._tag === "Done") return succeed(acc);
+        let next = acc;
+        for (let i = 0; i < s.chunk.length; i++) {
+          const value = transform(s.chunk.get(i));
+          if (value !== SKIP) next = reduce(next, value as A);
+        }
+        return go(next, s.next.step);
+      });
+    }
+    return this._finalize(go(zero, this._rawStep) as Eff<B, S>);
+  }
+
   toArray(): Eff<A[], S> {
+    const append = (acc: A[], value: A) => {
+      acc.push(value);
+      return acc;
+    };
     return suspend(() =>
-      this.fold<A[]>([], (acc, a) => {
-        acc.push(a);
-        return acc;
-      }),
+      this._pending.length ? this.consumeFused([], append) : this.fold([], append),
     );
   }
 
   drain(): Eff<void, S> {
+    if (this._pending.length) return this.consumeFused(undefined, () => undefined);
     function go(stream: Stream<unknown, unknown>): Eff<void, unknown> {
       return stream.step.flatMap((s: Step<unknown>) => {
         if (s._tag === "Done") return succeed(undefined);
@@ -3030,6 +3053,8 @@ export class Stream<A, S = never> {
   }
 
   last(): Eff<A | undefined, S> {
+    if (this._pending.length)
+      return this.consumeFused<A | undefined>(undefined, (_, value) => value);
     function go(lastSeen: A | undefined, stream: Stream<A, unknown>): Eff<A | undefined, unknown> {
       return stream.step.flatMap((s: Step<A>) => {
         if (s._tag === "Done") return succeed(lastSeen);
@@ -3040,6 +3065,7 @@ export class Stream<A, S = never> {
   }
 
   count(): Eff<number, S> {
+    if (this._pending.length) return this.consumeFused(0, (n) => n + 1);
     return this.fold(0, (n, _) => n + 1);
   }
 

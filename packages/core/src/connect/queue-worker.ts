@@ -68,7 +68,7 @@ export function queueWorker<S, D extends Envelope<unknown, S>, M>(options: {
       return WorkerPlan.from<D["value"], S, M>(this).drainWithin(input);
     },
     drainOn(signal, input, observe) {
-      const timeoutMs = resolveMs(input);
+      const timeoutMs = workerInterval("drainOn", resolveMs(input));
       return {
         handle: (handler) =>
           WorkerDrain.run(signal, timeoutMs, (drain) =>
@@ -115,7 +115,7 @@ export function queueWorker<S, D extends Envelope<unknown, S>, M>(options: {
       };
       if (!monitor && !register) return execute();
       return suspend(() => {
-        const stats = new WorkerStats();
+        const stats = new WorkerStats(concurrency);
         let latest: import("./worker-health.js").WorkerHealth | undefined;
         let closed = false;
         register?.(() => ({

@@ -25,7 +25,7 @@ describe("Discovery", () => {
 
 describe("Mdns", () => {
   // A port of our own, so the test doesn't talk to real mDNS responders.
-  const options = { port: 50_000 + Math.floor(Math.random() * 10_000) };
+  const options = { interface: "127.0.0.1", port: 50_000 + Math.floor(Math.random() * 10_000) };
 
   test("finds the members announced on the network", async () => {
     const found = await scoped(

@@ -320,6 +320,46 @@ test("a failing second sink prevents acknowledgement", async () => {
   }
 });
 
+test("restart after a partial fan-out replays only the uncommitted state transition", async () => {
+  const { state, events } = countingState();
+  const audit = listSink<number>();
+  const mirror = listSink<number>();
+  const publish = mirror.publish;
+  const deliveries = [0, 1].map((i) => envelope({ customer: "a" }, i, events));
+  const build = () =>
+    StreamTopology.source(listSource(deliveries))
+      .keyBy((order) => order.customer)
+      .process(
+        { init: () => 0, process: (n: number) => ({ state: n + 1, emit: n + 1 }) },
+        { name: "count" },
+      )
+      .to(audit, mirror);
+  mirror.publish = (n) => {
+    if (n === 2)
+      return sync(() => {
+        throw new Error("mirror offline");
+      });
+    return publish(n);
+  };
+  const first = await TopologyRunner.run(build(), {
+    group: ConsumerGroup("orders"),
+    partitionedStateBackend: state,
+    instanceId: TopologyInstanceId("first"),
+    ackBatchSize: 1,
+  });
+  try {
+    expect((await first.awaitExit())[0]?._tag).toBe("Failure");
+    expect(events).toEqual(["commit 1", "ack 0"]);
+  } finally {
+    await first.shutdown();
+  }
+  mirror.publish = publish;
+  await runToEnd(build(), state, { ackBatchSize: 1 });
+  expect(audit.items).toEqual([1, 2, 2]);
+  expect(mirror.items).toEqual([1, 2]);
+  expect(events.filter((e) => e === "ack 1")).toHaveLength(1);
+});
+
 test("source timestamps drive windows, allowed lateness and watermark lag", async () => {
   for (const override of [false, true]) {
     const events: string[] = [];

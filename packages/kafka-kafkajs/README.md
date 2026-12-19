@@ -43,4 +43,13 @@ supervision, set `restartOnCrash: false` for the same behavior. A resolved
 commit requires a matching KafkaJS commit event. A stopped runner can
 otherwise resolve without sending any offsets.
 
+### Investigating timer warnings on Node
+
+KafkaJS 2.2.4 can emit `TimeoutNegativeWarning` after a request finishes.
+When `node --trace-warnings` points to `RequestQueue.scheduleCheckPendingRequests`,
+KafkaJS has scheduled an empty queue check with a past deadline. Node rounds
+the delay to 1 ms. The timer can repeat until disconnect, so close idle
+clients. Check heartbeat gaps, group events and committed offsets separately
+before attributing a rebalance to this warning.
+
 See [Messaging contracts and Kafka](../../documentation/16-messaging.md).

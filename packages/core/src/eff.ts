@@ -38,6 +38,8 @@ export const enum Op {
   ForkDaemon = 18,
   ForEachPar = 19,
   AllSettled = 22,
+  Retry = 23,
+  Generator = 24,
   // Continuation frames (only ever appear on the Cont stack, not as Suspend nodes):
   EnsuringFrame = 20,
   ScopeFrame = 21,
@@ -51,6 +53,8 @@ export class Cont {
       | Op.Catch
       | Op.Provide
       | Op.CatchAll
+      | Op.Retry
+      | Op.Generator
       | Op.SetInterruptible
       | Op.EnsuringFrame
       | Op.ScopeFrame,
@@ -143,6 +147,8 @@ export type EffectCheck<S> = [S] extends [never]
           "Unhandled errors — use .catch(), .catchTag() or .runExit()": ExtractErrors<S>;
           "Missing services — use provide() to supply": ExtractServices<S>;
         };
+
+export type ExitCheck<S> = EffectCheck<Exclude<S, Throws<unknown>>>;
 
 // ── Runtime check ──────────────────────────────────────────────────
 export function isSuspend(v: unknown): v is Suspend {

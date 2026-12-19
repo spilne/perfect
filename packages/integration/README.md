@@ -91,3 +91,9 @@ broker and verifies the next checkpoint. A separate test cuts only the
 consumer connections and checks that offsets stay fixed until reconnection.
 Set `KAFKA_SOAK_ROUNDS=30` with `KAFKA_CHAOS=1` to exercise 30 additional
 worker handoffs per protocol and 30 additional broker restarts. These tests use local containers.
+
+Set `KAFKA_HANDOFF_PROTOCOL=classic` or `consumer` to isolate one Platformatic
+protocol. The default runs both. A generation rejection during an overlapping
+handoff requires the replacement worker to commit through that round before
+the next round starts. Failure of the last worker's final commit always fails
+the test.

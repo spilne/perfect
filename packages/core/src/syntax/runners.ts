@@ -1,6 +1,13 @@
 import { App } from "../app.js";
-import { type Eff, type EffectCheck, type ErrorsOf, type ExitErrors, Suspend } from "../eff.js";
-import { run, runSync, runExit, runFiber, type RunOptions } from "../runtime.js";
+import {
+  type Eff,
+  type EffectCheck,
+  type ExitCheck,
+  type ErrorsOf,
+  type ExitErrors,
+  Suspend,
+} from "../eff.js";
+import { run, runSync, runExitUnchecked, runFiber, type RunOptions } from "../runtime.js";
 import type { Scheduler } from "../scheduler.js";
 import type { Fiber } from "../fiber.js";
 import type { Exit } from "../exit.js";
@@ -11,9 +18,9 @@ declare module "../eff.js" {
     app<A, S>(this: Eff<A, S>): App<A, S>;
     /** Execute after providing services and handling typed errors. Use runExit to inspect failures. */
     run<A, S>(this: Eff<A, S> & EffectCheck<S>, options?: Scheduler | RunOptions): Promise<A>;
-    runSync<A>(this: Eff<A, never>): A;
-    runExit<A, S = unknown>(
-      this: Eff<A, S>,
+    runSync<A, S>(this: Eff<A, S> & EffectCheck<S>): A;
+    runExit<A, S>(
+      this: Eff<A, S> & ExitCheck<S>,
       options?: Scheduler | RunOptions,
     ): Promise<Exit<ExitErrors<S>, A>>;
     runFiber<A, S>(this: Eff<A, S> & EffectCheck<S>, scheduler?: Scheduler): Fiber<A, ErrorsOf<S>>;
@@ -31,8 +38,11 @@ Suspend.prototype.runSync = function () {
   return runSync(this);
 };
 
-Suspend.prototype.runExit = function <A, S>(this: Eff<A, S>, options?: Scheduler | RunOptions) {
-  return runExit(this, options);
+Suspend.prototype.runExit = function <A, S>(
+  this: Eff<A, S> & ExitCheck<S>,
+  options?: Scheduler | RunOptions,
+) {
+  return runExitUnchecked(this, options);
 };
 
 Suspend.prototype.runFiber = function (scheduler?: Scheduler) {

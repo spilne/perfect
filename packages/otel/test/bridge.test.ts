@@ -252,8 +252,21 @@ test("worker instruments report retries, safe partition lag and topology snapsho
       { partition: 4, lag: "9007199254740993", stalled: false },
     ],
   };
-  metrics.onSample({ ...sample, heartbeat: "stalled", sampleError: new Error("down") });
-  metrics.onSample({ ...sample, heartbeat: "ok", partitions: [] });
+  metrics.onSample({
+    ...sample,
+    saturatedMs: 60400,
+    rebalanceStorm: true,
+    heartbeat: "stalled",
+    sampleError: new Error("down"),
+  });
+  metrics.onSample({ ...sample, rebalanceStorm: false, heartbeat: "ok", partitions: [] });
+  expect(
+    gauges
+      .get("perfect.worker.saturated_ms")
+      ?.slice(-2)
+      .map((x) => x.value),
+  ).toEqual([60400, 0]);
+  expect(gauges.get("perfect.kafka.rebalance_storm")?.map((x) => x.value)).toEqual([1, 0]);
   for (const key of ["heartbeat_fault", "sample_failed", "stalled"])
     expect(gauges.get("perfect.kafka." + key)?.map((x) => x.value)).toEqual(
       key === "stalled" ? [1, 0, 0] : [1, 0],

@@ -18,6 +18,7 @@ function setup(
   options: {
     startupFailure?: Error;
     failCommit?: boolean;
+    firstCommitError?: Error;
     live?: boolean;
     closeFailure?: Error;
   } = {},
@@ -49,6 +50,8 @@ function setup(
         },
         async commitOffsets(rows) {
           events.push("commit " + rows[0]!.offset);
+          if (options.firstCommitError && restartSettings.length === 1)
+            throw options.firstCommitError;
           if (options.failCommit) throw transient;
         },
         async *stream() {
@@ -57,7 +60,7 @@ function setup(
             partition: PartitionId(0),
             message: { key: null, value: '{"id":42}', offset: KafkaOffset("5"), timestamp: "0" },
           };
-          if (options.live) await disconnected.promise;
+          if (options.live || options.firstCommitError) await disconnected.promise;
         },
       };
     },
@@ -69,7 +72,11 @@ function setup(
       .client(kafka)
       .topic(topic)
       .group("billing")
-      .worker({ concurrency: 2, onMissingOffset: "earliest" }),
+      .worker({
+        concurrency: 2,
+        onMissingOffset: "earliest",
+        commitIntervalMs: options.firstCommitError ? 5 : undefined,
+      }),
   };
 }
 
@@ -164,13 +171,13 @@ test("draining waits for the in-flight write before the last offset flush", asyn
 test("drain reports a failed final offset flush", async () => {
   const { worker, events } = setup(0, { failCommit: true, live: true });
   const samples: KafkaWorkerHealth[] = [];
-  worker.monitor({
+  const monitored = worker.monitor({
     onSample: (sample) => {
       samples.push(sample);
     },
   });
   const stop = new AbortController();
-  const handle = worker
+  const handle = monitored
     .parallel(2)
     .drainWithin("1s")
     .handle(() => sync(() => stop.abort()))
@@ -231,8 +238,18 @@ test("retry exhausted driver operations only when their underlying faults are tr
   const timeout = Object.assign(new Error("request timed out"), { canRetry: true });
   const userError = (message: string) =>
     Object.assign(new Error(message), { code: "PLT_KFK_USER", canRetry: false });
+  const response = (...errors: Error[]) =>
+    Object.assign(new AggregateError(errors, "fetch response"), { code: "PLT_KFK_RESPONSE" });
+  const fenced = Object.assign(new Error("stale leader epoch"), {
+    code: "PLT_KFK_PROTOCOL",
+    apiId: "FENCED_LEADER_EPOCH",
+    canRetry: true,
+  });
   const missingBroker = userError("Cannot find broker with node id 2");
   for (const [startupFailure, retry] of [
+    [aggregate(response(fenced, fenced), timeout, missingBroker), true],
+    [response(fenced, userError("unauthorized")), false],
+    [response(), false],
     [aggregate(timeout, missingBroker), true],
     [aggregate(missingBroker, userError("Invalid group")), false],
     [new Error(missingBroker.message), false],
@@ -248,4 +265,85 @@ test("retry exhausted driver operations only when their underlying faults are tr
     );
     expect(result._tag).toBe(retry ? "Success" : "Failure");
   }
+});
+
+test("a fenced periodic commit replays on a new consumer only", async () => {
+  const firstCommitError = Object.assign(new Error("illegal generation"), {
+    type: "ILLEGAL_GENERATION",
+    code: 22,
+    retriable: false,
+  });
+  const { worker, events } = setup(0, { firstCommitError });
+  const result = await worker
+    .recover({ times: 1, initialDelayMs: 1, onRetry: ({ error }) => events.push(error.operation) })
+    .handle(({ id }) => sync(() => events.push("save " + id)))
+    .runExit({ signal: AbortSignal.timeout(3000) });
+  expect(result._tag).toBe("Success");
+  expect(events).toEqual([
+    "open",
+    "save 42",
+    "commit 6",
+    "close",
+    "topic.commit.fenced",
+    "open",
+    "save 42",
+    "commit 6",
+    "close",
+  ]);
+});
+
+test("a fenced final commit is observable and never restarts a draining app", async () => {
+  const rejected = Object.assign(new Error("generation changed"), {
+    code: "PLT_KFK_PROTOCOL",
+    apiId: "ILLEGAL_GENERATION",
+    canRetry: false,
+  });
+  const firstCommitError = Object.assign(new AggregateError([rejected]), {
+    code: "PLT_KFK_RESPONSE",
+  });
+  const { worker, events } = setup(0, { firstCommitError });
+  const stop = new AbortController();
+  const samples: KafkaWorkerHealth[] = [];
+  const app = worker
+    .monitor({
+      onSample(sample) {
+        samples.push(sample);
+      },
+    })
+    .recover({ times: 1, initialDelayMs: 1 })
+    .drainWithin("1s")
+    .handle(() => sync(() => stop.abort()));
+  const exit = await app.start({ signal: stop.signal }).exit;
+  expect(exit).toMatchObject({
+    _tag: "Failure",
+    cause: { _tag: "Fail", error: { operation: "topic.commit.fenced", cause: firstCommitError } },
+  });
+  expect(events).toEqual(["open", "commit 6", "close"]);
+  expect(samples.at(-1)).toMatchObject({ closed: true, commits: 0, commitFailures: 1 });
+  expect(samples.at(-1)?.recentEvents.at(-1)?.kind).toBe("lost");
+});
+
+test("monitoring and recovery on one branch leave the shared worker unchanged", async () => {
+  const { worker, restartSettings } = setup(0);
+  const samples: KafkaWorkerHealth[] = [];
+  const tracked = worker
+    .monitor({
+      onSample: (sample) => {
+        samples.push(sample);
+      },
+    })
+    .recover();
+  await worker
+    .handle(() => sync(() => {}))
+    .orDie()
+    .run();
+  expect(samples).toHaveLength(0);
+  await tracked
+    .parallel(2)
+    .handle(() => sync(() => {}))
+    .orDie()
+    .run();
+  expect(samples).toHaveLength(1);
+  expect(restartSettings).toEqual([undefined, false]);
+  expect(() => worker.drainOn(new AbortController().signal, 0)).toThrow(/drainOn/);
 });

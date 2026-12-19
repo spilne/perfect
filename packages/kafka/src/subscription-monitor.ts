@@ -1,3 +1,4 @@
+import { withAdmin } from "./with-admin.js";
 import type { GroupId, KafkaOffset, PartitionId, TopicName } from "./brands.js";
 import type { KafkaClient, KafkaConsumer, KafkaConsumerSignal } from "./kafka-types.js";
 
@@ -39,6 +40,7 @@ export interface KafkaHealth {
   readonly group: GroupId;
   readonly partitions: readonly KafkaPartitionHealth[];
   readonly rebalances: number;
+  readonly rebalanceStorm: boolean;
   readonly commits: number;
   readonly commitFailures: number;
   readonly lastCommitMs: number | null;
@@ -68,6 +70,7 @@ export class SubscriptionMonitor {
   private failures = 0;
   private duration: number | null = null;
   private rebalances = 0;
+  private readonly rebalanceTimes: number[] = [];
   private heartbeat: KafkaHealth["heartbeat"] = "unknown";
   private lastHeartbeatAt: number | null = null;
   private timer?: ReturnType<typeof setInterval>;
@@ -95,10 +98,12 @@ export class SubscriptionMonitor {
   }
 
   start(): void {
-    if (this.closed) return;
+    if (this.closed || this.timer !== undefined) return;
     this.unsubscribe = this.config.consumer.onSignal?.((event: KafkaConsumerSignal, details) => {
       if (event === "rebalance") {
         this.rebalances++;
+        if (this.rebalanceTimes.length === 3) this.rebalanceTimes.shift();
+        this.rebalanceTimes.push(Date.now());
         this.record({ ...details, kind: "rebalance" });
       } else {
         this.heartbeat = event;
@@ -114,6 +119,7 @@ export class SubscriptionMonitor {
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
     clearInterval(this.timer);
     this.unsubscribe?.();
@@ -154,18 +160,14 @@ export class SubscriptionMonitor {
       let sampleError: unknown;
       if (this.progress.size) {
         try {
-          const admin = kafka.admin();
-          await admin.connect();
-          try {
+          await withAdmin(kafka, async (admin) => {
             const offsets = await admin.fetchOffsets({ groupId: group, topics: [topic] });
             for (const p of offsets.find((t) => t.topic === topic)?.partitions ?? []) {
               if (p.offset !== "-1") commits.set(p.partition, p.offset);
             }
             for (const p of await admin.fetchTopicOffsetsByTimestamp(topic, -1))
               ends.set(p.partition, p.offset);
-          } finally {
-            await admin.disconnect();
-          }
+          });
         } catch (error) {
           sampleError = error;
         }
@@ -203,7 +205,7 @@ export class SubscriptionMonitor {
           acknowledged: state.acknowledged ?? null,
         };
       });
-      await this.report(partitions, sampleError);
+      await this.report(partitions, sampleError, now);
     } finally {
       this.polling = false;
     }
@@ -212,6 +214,7 @@ export class SubscriptionMonitor {
   private async report(
     partitions: readonly KafkaPartitionHealth[],
     sampleError?: unknown,
+    now = Date.now(),
   ): Promise<void> {
     try {
       await this.config.onSample({
@@ -221,6 +224,11 @@ export class SubscriptionMonitor {
         partitions,
         recentEvents: this.events.slice(),
         rebalances: this.rebalances,
+        rebalanceStorm:
+          !this.closed &&
+          this.rebalanceTimes.length === 3 &&
+          this.rebalanceTimes[0]! > now - 60000 &&
+          this.rebalanceTimes[2]! <= now,
         commits: this.commits,
         commitFailures: this.failures,
         lastCommitMs: this.duration,

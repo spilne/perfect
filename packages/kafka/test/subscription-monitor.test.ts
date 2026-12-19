@@ -17,6 +17,8 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
   let signal!: Parameters<NonNullable<KafkaConsumer["onSignal"]>>[0];
   let removed = false;
   let failed = false;
+  let unavailable = false;
+  let registrations = 0;
   let next = "9007199254740993";
   let closed = 0;
   const consumer: KafkaConsumer = {
@@ -25,6 +27,7 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
     async subscribe() {},
     async commitOffsets() {},
     onSignal(listener) {
+      registrations++;
       signal = listener;
       return () => {
         removed = true;
@@ -37,7 +40,9 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
       throw new Error("unused");
     },
     admin: () => ({
-      async connect() {},
+      async connect() {
+        if (unavailable) throw new Error("connection failed");
+      },
       async disconnect() {
         closed++;
       },
@@ -111,14 +116,28 @@ test("health distinguishes idle partitions, stuck lag, progress, and failed admi
     monitor.acknowledged(partition, delivered);
     await monitor.sample(() => Date.now() + 200);
     expect(samples.at(-1)?.partitions[0]?.stalled).toBe(false);
+    unavailable = true;
+    await monitor.sample();
+    expect(samples.at(-1)?.sampleError).toBeInstanceOf(Error);
+    expect(closed).toBe(8);
     monitor.revoked(partition);
     await monitor.sample();
     expect(samples.at(-1)?.partitions).toEqual([]);
-    expect(closed).toBe(7);
+    expect(closed).toBe(8);
+    signal("rebalance");
+    signal("rebalance");
+    await monitor.sample();
+    expect(diagnoseKafka(samples.at(-1)!)).toMatchObject([{ reason: "rebalance-storm" }]);
+    await monitor.sample(() => Date.now() + 60001);
+    expect(diagnoseKafka(samples.at(-1)!)).toEqual([]);
   } finally {
     monitor.close();
   }
   expect(diagnoseKafka(samples.at(-1)!)).toEqual([]);
   expect(removed).toBe(true);
+  expect(registrations).toBe(1);
+  const count = samples.length;
+  monitor.close();
+  expect(samples).toHaveLength(count);
   expect(samples.at(-1)).toMatchObject({ closed: true, partitions: [], commitFailures: 1 });
 });

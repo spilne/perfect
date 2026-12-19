@@ -182,15 +182,78 @@ Confusable durable identifiers are branded: `ConsumerGroup`, `Partition`,
 one string/number identity where another is required. Backend-specific offsets
 remain opaque at the shared boundary.
 
-## Choose a worker
+### Read older messages after a schema change
 
-Use the same application shape for Kafka, PGMQ, PostgreSQL queues and Redis
-Streams. Return the effect that performs the write. Starting detached work
-inside the handler can acknowledge the message before the write finishes.
+Suppose an order used to be just an ID. New producers send the ID and
+currency. Keep parsing the old representation at the boundary so handlers
+always receive a current order.
 
 ```ts
-const app = orders.worker().parallel(4).handle(saveOrder);
-await app.orDie().run({ signal: stop.signal });
+import { codecFromSchema, versionedCodec } from "@spilne/perfect-core/connect";
+
+const ids = versionedCodec({
+  version: 1,
+  acceptUnversioned: true,
+  codec: codecFromSchema({
+    parse(value) {
+      if (typeof value !== "string") throw new Error("Expected an order ID");
+      return value;
+    },
+  }),
+});
+const orderMessages = ids.upgrade({
+  version: 2,
+  codec: codecFromSchema({
+    parse(value) {
+      if (!value || typeof value !== "object" ||
+          !("id" in value) || typeof value.id !== "string" ||
+          !("currency" in value) || typeof value.currency !== "string") {
+        throw new Error("Invalid order");
+      }
+      return { id: value.id, currency: value.currency };
+    },
+  }),
+  migrate: id => ({ id, currency: "CAD" }),
+});
+
+const order = orderMessages.decode(ids.encode("a1"));
+const outgoing = orderMessages.encode(order);
+```
+
+Use `orderMessages` anywhere a `Codec` is expected. The wire format is
+`{ version, payload }`. Each upgrade returns a new codec that writes only
+the latest version. Historical payloads use their original decoder and
+then each subsequent migration in order. Migrations should be deterministic
+and validate any new business constraints.
+
+Deploy readers first. Keep the old writer until every consumer can read
+the new version. Enable `acceptUnversioned` only for old payloads without
+a top-level `version` field. Invalid envelopes and unsupported versions
+throw `MessageVersionError`. Decoder and migration errors propagate to the
+connector's normal failure policy.
+
+## Choose a worker
+
+Kafka, PGMQ, PostgreSQL queues and Redis Streams share a worker API.
+Return the effect that performs the write. Starting detached work inside
+the handler can acknowledge the message before the write finishes.
+
+| Goal | Expression | Result |
+| --- | --- | --- |
+| Reuse Kafka or PGMQ settings | `config.build()` | Topic or queue |
+| Compose deliveries and decide when to acknowledge | `source.records()` | Stream of envelopes |
+| Acquire a client for one task | `resource.use(client => process(client))` | Effect that releases the client on exit |
+| Compose a worker with other effects | `source.worker().handle(saveOrder)` | Effect |
+| Expose start, stop and graceful shutdown | `source.worker().drainWithin("15s").handle(saveOrder)` | App |
+
+Use `.app()` on an existing effect to manage its lifetime. For workers,
+choose `.drainWithin()` before the handler to finish active deliveries
+during shutdown. For immediate cancellation, pass a signal directly to
+the effect runner.
+
+```ts
+const work = orders.worker().parallel(4).handle(saveOrder);
+await work.orDie().run({ signal: stop.signal });
 ```
 
 | Source | What concurrency controls | Successful work |
@@ -204,7 +267,7 @@ Queue workers default to one handler. They finish a batch before the next
 read. A failed handler stops the worker and leaves its delivery unacknowledged.
 Successful siblings may already be acknowledged. An interrupt can also land
 between writing and acknowledging, so use idempotent writes. Use
-`app.runExit({ signal })` to inspect failures or interruption at the boundary.
+`work.runExit({ signal })` to inspect failures or interruption at the boundary.
 
 ### Finish active work on shutdown
 
@@ -238,6 +301,21 @@ Allow extra time for final commits, disconnects and other cleanup. A failed
 final commit surfaces in the exit.
 
 ### Route exhausted deliveries to a dead-letter topic
+
+For Kafka and queue workers such as PGMQ, chain the returned builder.
+You can reuse a base worker for multiple configurations. Calling
+`.monitor()` or Kafka's `.recover()` only changes the returned worker.
+
+```ts
+const base = orders.worker().parallel(4);
+const plan = base.timeout("5s").deadLetter(review);
+const work = plan.drainOn(stop.signal, "15s").handle(saveOrder);
+```
+
+Here `review.publish` receives the original value on a typed handler failure.
+If publication fails, the delivery remains unacknowledged. Choose
+`plan.drainWithin("15s").handle(saveOrder)` for a managed app or
+`drainOn` for an effect controlled by an existing signal.
 
 Use `withWorkerPolicy` for a custom fallback and `drainOn` to keep the result
 as a composable effect with a separate shutdown signal.
@@ -384,6 +462,9 @@ be represented as a safe integer.
 ### Diagnose Kafka stalls
 
 Pass `diagnoseKafka(sample)` a live monitor sample to get current findings.
+Three rebalance signals within one minute on the same subscription produce
+`rebalance-storm`. The warning clears as signals age out. Check deployments
+and heartbeat gaps before restarting a member.
 Log the topic, group and partition alongside each suggested action. A historical
 commit failure alone does not mean the worker is still stalled.
 
@@ -583,6 +664,12 @@ broker commit. Keep the writes idempotent.
 One group member handles its assigned partitions. `concurrency` caps simultaneous
 handlers. `maxInFlight` also counts records waiting behind a busy partition.
 A larger window lets the worker see more partitions in a skewed input stream.
+If a commit fails with `topic.commit.fenced`, the group rejected this
+worker's generation or member ID. The old worker discards pending commits.
+A running worker with `.recover()` can rejoin. On shutdown, check the
+failed exit and verify the replacement's broker offsets. A handler that
+finished before the rejection can run again.
+
 During a rebalance, queued work from revoked partitions is skipped. An already
 running handler may finish after ownership changes.
 

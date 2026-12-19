@@ -1,3 +1,43 @@
+## Unreleased
+
+### Messaging, coordination and streams
+
+- Use `versionedCodec(...).upgrade(...)` to decode and migrate historical messages while writing the latest payload type.
+- `PgLeasePool` provides renewable leader and semaphore slots with per-slot fencing tokens and guarded transactions.
+- Pending pure stream transforms feed `toArray`, `count`, `last` and `drain` directly.
+
+### Comprehensions
+
+- Compile Scala-style `.peff` files to TypeScript with `perfectc`, watch edits with `--watch`, and check committed output with `--check`.
+- The Bun rewriter now recognizes typed `eff` calls and preserves record, string and template yields. The VS Code extension recognizes `.peff` and includes a `foryield` snippet.
+
+### Runtime and worker diagnostics
+
+- Native generators resume directly on the fiber. Typed failures survive yielding cleanup.
+- `FiberDiagnostics.start({ onIssue })` reports blocked producers, pool waits, slow cleanup, long waits and growing scopes.
+- Kafka and queue workers support `.deadLetter(sink).drainOn(signal, timeout).handle(handler)`.
+
+### Breaking changes
+
+- Keep the builder returned by Kafka `.monitor()` and `.recover()`. The original worker stays unchanged.
+- Supply dependencies before `.runExit()` or `runSafe()` and handle failures before `runSync()`. Let `runSafe` infer the error.
+- A new exception thrown in a generator is a defect. Use `yield* fail(error)` to signal a typed failure.
+
+- Use `Retry.exponential("100ms").limit(3)`, `Retry.spaced`, and `retryHttp`. Removed `RetryPolicy`, `.withMaxRetries`, `.constant`, and the duplicate HTTP retry namespace. HTTP outcomes use `RetryAttempt.error` and `.isError`.
+- Replace `fromPromise` with `tryPromise`, `raceFirst` with `race`, `raceAll` with `allSettled`, `.handleErrorWith` with `.catch`, and effect `.parMap` with `.parZipWith`.
+- Use `Stream.repeatN`, `.dedupe`, and `.deadline` in place of `repeatWith`, `distinctBy`, and `timeoutTotal`.
+- Use `QueueClosed`, `.close()`, `.isClosed`, and `.awaitClose` on queues. Use `AsyncScheduler`, `RedisSubscriptionRef`, and the types `Cause`, `Exit`, `Either`, and `Layer` without the trailing T.
+- Kafka consumers use `rebalanceTimeout`. Removed the unused topology `onBackpressure` hook, `BackpressureStats`, and `bufferStats`.
+
+### Reliability
+
+- Cancelling a retry now preserves failures from the interrupted attempt's cleanup. A worker using `.recover()` reports a failed final commit when draining.
+
+- Kafka workers discard offsets after a rejected consumer generation. A running worker with `.recover()` rejoins with a fresh consumer. Shutdown still reports the failed checkpoint.
+- Kafka workers rotate bootstrap addresses on recovery and retry nested Platformatic responses only when every cause is transient.
+- Pool shutdown attempts every release. Cancelled transaction checkouts roll back when the driver grants them. Redis drops broken subscriber connections and fences stale callbacks.
+- Worker diagnostics flag sustained saturation and Kafka rebalance storms.
+
 ## 0.9.0 (2026-12-17)
 
 ### 🚀 Features

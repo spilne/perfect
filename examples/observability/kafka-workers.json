@@ -199,6 +199,52 @@
           "legendFormat": "{{worker}} {{instance}}"
         }
       ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Rebalance storms",
+      "description": "Three or more rebalances in one minute on this subscription.",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "perfect_kafka_rebalance_storm",
+          "legendFormat": "{{worker}} {{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Worker saturation (ms)",
+      "description": "Time with every handler slot occupied. Check pool and handler wait times.",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "perfect_worker_saturated_ms",
+          "legendFormat": "{{worker}} {{instance}}"
+        }
+      ]
     }
   ]
 }

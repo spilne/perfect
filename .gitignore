@@ -15,6 +15,7 @@ bun.lockb
 
 # Performance reports
 .perf/
+/coverage/
 
 # Transform artifacts
 *.~transformed.ts

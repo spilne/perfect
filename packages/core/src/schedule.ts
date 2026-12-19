@@ -302,7 +302,7 @@ export function retryWith<A, S, In, Out = unknown>(
   const { toInput, onRetry } = opts;
   const shouldRetry = opts.while;
   function loop(state: unknown, attempts: number): Eff<A, S> {
-    return new Suspend(Op.CatchAll, eff, (cause: Cause): Eff<A, S> => {
+    return new Suspend(Op.Retry, eff, (cause: Cause): Eff<A, S> => {
       const error = Cause.firstFail(cause)?.value ?? Cause.firstDie(cause)?.value ?? cause;
       if (shouldRetry !== undefined && !shouldRetry(error)) {
         return new Suspend(Op.Fail, cause, null) as Eff<never, S>;

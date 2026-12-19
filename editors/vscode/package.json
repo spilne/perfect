@@ -17,7 +17,23 @@
     "for-comprehension"
   ],
   "contributes": {
+    "languages": [
+      {
+        "id": "perfect",
+        "aliases": ["Perfect", "perfect"],
+        "extensions": [".peff"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "snippets": [
+      { "language": "perfect", "path": "./snippets/comprehensions.json" }
+    ],
     "grammars": [
+      {
+        "language": "perfect",
+        "scopeName": "source.perfect",
+        "path": "./syntaxes/peff.tmLanguage.json"
+      },
       {
         "path": "./syntaxes/perfect-effect.tmLanguage.json",
         "scopeName": "source.ts.perfect",

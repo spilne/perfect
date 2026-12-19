@@ -1,0 +1,12 @@
+{
+  "For comprehension": {
+    "prefix": "foryield",
+    "body": [
+      "for {",
+      "  ${1:x} <- ${2:succeed(21)}",
+      "  ${3:y} <- ${4:succeed(2)}",
+      "} yield ${1} * ${3}$0"
+    ],
+    "description": "Bind two values and yield an expression"
+  }
+}

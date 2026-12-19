@@ -175,7 +175,8 @@ What the final `Cause` keeps:
 | interrupted while running | `Interrupt` |
 | a typed failure or defect is raised before the interrupt lands, and no handler above it is bypassed | the failure, then the interrupt, e.g. `(Fail(e) ; Interrupt)` |
 | interrupted, then a finalizer fails with `e` | the interrupt, then the finalizer failure: `(Interrupt ; Fail(e))` |
-| a handler that would have received a typed failure is bypassed | the typed failure is dropped; defects stay |
+| interruption skips a retry | no new attempt runs and any cleanup failure stays in the cause |
+| a handler that would have consumed or mapped a typed failure is bypassed | the typed failure is dropped; defects stay |
 
 Some details that matter when you read a cause:
 
@@ -197,6 +198,24 @@ Some details that matter when you read a cause:
 
 Put cleanup that must also run on interruption in `ensuring`, `acquireRelease`
 or `onExit`, not in `.catchAllCause`.
+
+## Choose a runner
+
+Provide services before running the program. Use `.run()` or `.runSync()`
+after handling typed failures. Use `.runExit()` when you need the cause
+tree, including defects and interruption. To return typed failures as
+data at an application boundary, let `runSafe` infer the error.
+
+```ts
+import { fail, runSafe, succeed } from "@spilne/perfect-core";
+
+const parse = (id: string) => id ? succeed(id) : fail("missing-id" as const);
+const result = await runSafe(parse(""));
+// result.error has type "missing-id" | null
+```
+
+By default defects and interrupts reject the promise. Passing
+`{ catchDefects: true }` widens the error to `unknown`.
 
 ## Defects vs failures — when to use `fail` vs `throw`
 

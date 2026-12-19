@@ -22,7 +22,17 @@
 // Nesting the same transactor joins the outer transaction (no savepoints).
 
 import type { Throws, Commits, Eff, InferEffects, Needs } from "./eff.js";
-import { tryPromise, succeed, die, failCause, sync, uninterruptibleMask } from "./constructors.js";
+import {
+  async as asyncEffect,
+  suspend,
+  fail,
+  tryPromise,
+  succeed,
+  die,
+  failCause,
+  sync,
+  uninterruptibleMask,
+} from "./constructors.js";
 import { FiberLocal } from "./fiber-local.js";
 import { eff as fromGenerator } from "./syntax/generator.js";
 import { provide, service } from "./service.js";
@@ -329,25 +339,32 @@ function fromCallback<const K extends string, H, E>(options: {
     {
       kind: options.kind,
       driver: {
-        begin: tryPromise(
-          async () => {
-            const ready = Promise.withResolvers<{ handle: H }>();
-            const finish = Promise.withResolvers<void>();
-            let opened = false;
-            const done = options.transaction((handle) => {
+        interruptibleBegin: true,
+        begin: asyncEffect<Control, E>((resume) => {
+          const ready = Promise.withResolvers<{ handle: H }>();
+          const finish = Promise.withResolvers<void>();
+          let opened = false;
+          const done = Promise.resolve().then(() =>
+            options.transaction((handle) => {
               if (opened) throw new Error("Transaction callback cannot be retried");
               opened = true;
               ready.resolve({ handle });
               return finish.promise;
-            });
-            void done.then(() => {
-              if (!opened) ready.reject(new Error("Transaction ended before begin"));
-            }, ready.reject);
-            const { handle } = await ready.promise;
-            return { handle, finish, done };
-          },
-          (cause) => options.onError("begin", cause),
-        ),
+            }),
+          );
+          void done.then(() => {
+            if (!opened) ready.reject(new Error("Transaction ended before begin"));
+          }, ready.reject);
+          // A driver may grant a queued checkout after cancellation, or the
+          // fiber may be cancelled while the handle is waiting to be resumed.
+          void ready.promise.then(
+            ({ handle }) =>
+              resume(succeed({ handle, finish, done }), () =>
+                finish.reject(new Error("Transaction cancelled before checkout")),
+              ),
+            (cause) => resume(suspend(() => fail(options.onError("begin", cause)))),
+          );
+        }, "transaction.begin"),
         commit: ({ finish, done }) =>
           tryPromise(
             async () => {

@@ -1,3 +1,4 @@
+import { runExitUnchecked } from "../src/runtime";
 import { describe, test, expect } from "bun:test";
 import {
   provide,
@@ -78,6 +79,6 @@ describe("Log annotations + timestamps", () => {
   });
 
   test("default logger context works without provide", async () => {
-    expect(await Logger.get.runExit()).toEqual(Exit.succeed(defaultLogger));
+    expect(await runExitUnchecked(Logger.get)).toEqual(Exit.succeed(defaultLogger));
   });
 });

@@ -1,0 +1,24 @@
+{
+  "scopeName": "source.perfect",
+  "patterns": [{ "include": "source.ts" }],
+  "injections": {
+    "L:source.perfect -comment -string": {
+      "patterns": [
+        {
+          "begin": "\\b(for)\\s*\\{",
+          "beginCaptures": { "1": { "name": "keyword.control.perfect" } },
+          "end": "\\}\\s*(yield)\\b",
+          "endCaptures": { "1": { "name": "keyword.control.perfect" } },
+          "name": "meta.comprehension.perfect",
+          "patterns": [{ "include": "source.ts" }]
+        }
+      ]
+    },
+    "L:meta.comprehension.perfect -comment -string": {
+      "patterns": [
+        { "match": "<-", "name": "keyword.operator.bind.perfect" },
+        { "match": "\\bval\\b", "name": "storage.type.perfect" }
+      ]
+    }
+  }
+}

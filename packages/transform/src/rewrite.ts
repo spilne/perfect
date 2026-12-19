@@ -6,7 +6,7 @@
 //    eff(($) => { const x = $(e); console.log(x); return x })
 //
 // 2. Scala for-comprehension style — MONAD-GENERIC. Desugars to plain .flatMap/.map only.
-//    Works on anything with those methods: Eff, Array, Promise, Option, Stream, custom monads.
+//    Works on anything with those methods: Eff, Array, Option, Stream, custom monads.
 //    for { x <- getX() } yield x * 2    →    getX().map((x) => x * 2)
 //    for { a <- e1; b <- e2 } yield a+b →    e1.flatMap((a) => e2.map((b) => a + b))
 //
@@ -40,7 +40,7 @@ export function rewriteEffBlocks(source: string): string {
   // splices than it has `<-` arrows and `eff(` calls. (A fixed limit of 200
   // made big generated files fail even though they were fine.) Going past
   // this number means the rewriter is stuck, which is a bug.
-  const maxSplices = countOccurrences(source, "<-") + countOccurrences(source, "eff(") + 1;
+  const maxSplices = countOccurrences(source, "<-") + countOccurrences(source, "eff") + 1;
   let splices = 0;
   let text = source;
   let mask = maskCode(source);
@@ -233,24 +233,29 @@ function findForComprehension(source: string, mask: string, from: number): Splic
 
     const braceStart = match.index + match[0].length - 1;
     const braceEnd = findMatchingBrace(mask, braceStart);
-    if (braceEnd === -1) continue;
+    const start = match.index;
+    const invalid = (reason: string) =>
+      new RewriteError(`for-comprehension at line ${lineOf(source, start)}: ${reason}`);
+    if (braceEnd === -1) throw invalid("missing closing brace");
 
-    const afterBrace = mask.slice(braceEnd + 1).match(/^\s*yield\s+/);
-    if (!afterBrace) continue; // not our for-comprehension
+    const afterBrace = mask.slice(braceEnd + 1).match(/^\s*yield\b/);
+    if (!afterBrace) throw invalid("expected yield after closing brace");
 
-    const yieldStart = braceEnd + 1 + afterBrace[0].length;
+    let yieldStart = braceEnd + 1 + afterBrace[0].length;
+    // Only skip actual whitespace. Quoted yields are spaces in the mask.
+    while (yieldStart < source.length && /\s/.test(source[yieldStart]!)) yieldStart++;
     const yieldExpr = extractExpression(source, mask, yieldStart);
-    if (!yieldExpr) continue;
+    if (!yieldExpr) throw invalid("expected an expression after yield");
 
     const fullEnd = yieldStart + yieldExpr.length;
 
     // nested regions inside the body desugar first
     const body = rewriteEffBlocks(source.slice(braceStart + 1, braceEnd));
     const stmts = parseForStatements(body, lineOf(source, match.index));
-    if (stmts.length === 0) continue;
-
-    const desugared = desugarForStatements(stmts, rewriteEffBlocks(yieldExpr.trim()));
-    if (!desugared) continue;
+    const value = rewriteEffBlocks(stripLineComments(yieldExpr).trim());
+    if (!value) throw invalid("expected an expression after yield");
+    const desugared = desugarForStatements(stmts, value.startsWith("{") ? `(${value})` : value);
+    if (!desugared) throw invalid("expected a bind such as x <- effect");
 
     return { start: match.index, end: fullEnd, replacement: desugared };
   }
@@ -380,12 +385,12 @@ function extractExpression(source: string, mask: string, start: number): string 
       continue;
     }
 
-    if (depth === 0 && (ch === "\n" || ch === ";")) break;
+    if (depth === 0 && (ch === "\n" || ch === ";" || ch === ",")) break;
 
     i++;
   }
 
-  const expr = source.slice(start, i).trim();
+  const expr = source.slice(start, i).trimEnd();
   return expr || null;
 }
 
@@ -400,12 +405,26 @@ type DollarStmt =
 
 // Rewrite the FIRST eff(($) => { … }) region found; null if none.
 function findDollarBlock(source: string, mask: string, from: number): Splice | null {
-  const pattern = /\beff\s*\(\s*\(\s*\$\s*\)\s*=>\s*\{/g;
+  const pattern = /\beff\s*(?=[<(])/g;
+  const bodyStart = /\s*\(\s*\(\s*\$\s*\)\s*=>\s*\{/y;
   pattern.lastIndex = from;
   let match: RegExpExecArray | null;
 
   while ((match = pattern.exec(mask)) !== null) {
-    const blockStart = match.index + match[0].length;
+    if (mask[match.index - 1] === "." || mask[match.index - 1] === "$") continue;
+    let cursor = pattern.lastIndex;
+    if (mask[cursor] === "<") {
+      // Type arguments can nest and contain function types.
+      let depth = 1;
+      while (++cursor < mask.length) {
+        if (mask[cursor] === "<") depth++;
+        if (mask[cursor] === ">" && mask[cursor - 1] !== "=" && --depth === 0) break;
+      }
+      cursor++;
+    }
+    bodyStart.lastIndex = cursor;
+    if (!bodyStart.test(mask)) continue;
+    const blockStart = bodyStart.lastIndex;
     const blockEnd = findMatchingBrace(mask, blockStart - 1);
     if (blockEnd === -1) continue;
 

@@ -200,6 +200,7 @@ they share one transaction domain.
 - `PgQueue` — `SKIP LOCKED` work queue
 - `PgChangeStream` — LISTEN/NOTIFY with polling replay fallback
 - `PgRateLimiter`, `PgThrottle`, `PgSingleflight`, `PgRef`
+- `PgLeasePool` — renewable leader or semaphore slots with fenced PostgreSQL writes through `lease.guarded`
 - `PgLeaderElection` — session advisory-lock leadership
 - `PgStateBackend` / `PgPartitionedStateBackend` — durable stream/topology state
 

@@ -1,8 +1,10 @@
-import { recordWait } from "./fiber-diagnostics.js";
+import { drive, type EffGen } from "./generator-driver.js";
+import { recordWait, recordCleanup } from "./fiber-diagnostics.js";
 import { Cause } from "./cause.js";
 import {
   type Eff,
   type EffectCheck,
+  type ExitCheck,
   type ErrorsOf,
   type ExitErrors,
   Suspend,
@@ -84,6 +86,7 @@ function failAfterFinalizer(finalizer: Suspend, cause: Cause): Suspend {
 // queued, would otherwise replace the node and drop the finalizer.
 function enterUninterruptible(fiber: Fiber<unknown>, k: Cont | null): Cont {
   const frame = new Cont(Op.SetInterruptible, fiber.interruptible, k);
+  recordCleanup(frame);
   fiber.interruptible = false;
   return frame;
 }
@@ -201,6 +204,10 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         const frame = k;
         k = frame.next;
         switch (frame.op) {
+          case Op.Generator: {
+            cur = drive(frame.fn as EffGen, cur, null);
+            continue loop;
+          }
           case Op.FlatMap: {
             // a throwing continuation (user callback in .map/.flatMap) is a
             // defect, not an interpreter crash
@@ -212,6 +219,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
             continue loop;
           }
           case Op.Catch:
+          case Op.Retry:
           case Op.CatchAll: {
             continue;
           }
@@ -307,9 +315,16 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
               continue loop;
             }
           }
-          if (frame.op === Op.CatchAll) {
+          if (frame.op === Op.Generator) {
+            if (fiber.interrupting && fiber.interruptible) continue;
+            cur = drive(frame.fn as EffGen, undefined, cause);
+            continue loop;
+          }
+          if (frame.op === Op.CatchAll || frame.op === Op.Retry) {
             if (fiber.interrupting && fiber.interruptible) {
-              cause = bypassHandler(cause);
+              // A retry preserves the error channel. Skipping another attempt
+              // must still report failures from the interrupted attempt's cleanup.
+              if (frame.op !== Op.Retry) cause = bypassHandler(cause);
               continue;
             }
             try {
@@ -378,8 +393,10 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         continue loop;
       }
 
+      case Op.Generator:
+      case Op.Retry:
       case Op.CatchAll: {
-        k = new Cont(Op.CatchAll, cur.b, k);
+        k = new Cont(cur.op, cur.b, k);
         cur = cur.a;
         continue loop;
       }
@@ -1127,7 +1144,7 @@ export function run<A, S>(
   });
 }
 
-export function runSync<A>(eff: Eff<A, never>): A {
+export function runSync<A, S = never>(eff: Eff<A, S> & EffectCheck<S>): A {
   // Literal-leaf fast path — see top-of-file comment for rationale.
   const node: Suspend = eff;
   if (node.op === Op.Succeed) return node.a as A;
@@ -1169,11 +1186,21 @@ export function runFiber<A, S>(
  * Use this when you want to pattern-match on success vs every flavour of
  * failure (typed error, defect, interrupt) and inspect the full Cause tree.
  */
-export function runExit<A, S = unknown>(
+export function runExit<A, S>(
+  // A low-level runner can also inspect an explicitly erased program (e.g.
+  // a heterogeneous topology). Its resulting error type stays unknown.
+  eff: Eff<A, S> & (unknown extends S ? unknown : ExitCheck<S>),
+  options?: Scheduler | RunOptions,
+): Promise<Exit<ExitErrors<S>, A>> {
+  return runExitUnchecked(eff, options);
+}
+
+/** @internal For runners which provide or validate their own dependencies. */
+export function runExitUnchecked<A, S>(
   eff: Eff<A, S>,
   options?: Scheduler | RunOptions,
 ): Promise<Exit<ExitErrors<S>, A>>;
-export function runExit<A>(
+export function runExitUnchecked<A>(
   eff: Eff<A, unknown>,
   options?: Scheduler | RunOptions,
 ): Promise<Exit<unknown, A>> {
@@ -1203,16 +1230,16 @@ export function runExit<A>(
  *   const { data, error } = await runSafe(mayFail, { catchDefects: true })
  *   // error is now typed | unknown (defects as well)
  */
-export function runSafe<A, E = unknown>(
-  eff: Eff<A, unknown>,
+export function runSafe<A, S>(
+  eff: Eff<A, S> & ExitCheck<S>,
   opts: { catchDefects: true },
   scheduler?: Scheduler,
-): Promise<{ data: A; error: null } | { data: null; error: E | unknown }>;
-export function runSafe<A, E = unknown>(
-  eff: Eff<A, unknown>,
+): Promise<{ data: A; error: null } | { data: null; error: unknown }>;
+export function runSafe<A, S>(
+  eff: Eff<A, S> & ExitCheck<S>,
   opts?: { catchDefects?: false },
   scheduler?: Scheduler,
-): Promise<{ data: A; error: null } | { data: null; error: E }>;
+): Promise<{ data: A; error: null } | { data: null; error: ExitErrors<S> }>;
 export function runSafe<A>(
   eff: Eff<A, unknown>,
   opts: { catchDefects?: boolean } = {},

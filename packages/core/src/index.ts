@@ -166,7 +166,12 @@ export type { PropertyFailure, PropertyOptions } from "./gen.js";
 export { run, runSync, runFiber, runExit, runSafe, type RunOptions } from "./runtime.js";
 export { acquireDisposable, runDisposable, type DisposableResource } from "./disposable.js";
 export { MissingServiceDefect } from "./service.js";
-export { FiberDiagnostics, type FiberInfo } from "./fiber-diagnostics.js";
+export {
+  FiberDiagnostics,
+  type FiberInfo,
+  type FiberIssue,
+  type FiberDiagnosticsOptions,
+} from "./fiber-diagnostics.js";
 export { Fiber, addFiberSupervisor } from "./fiber.js";
 export type { FiberSnapshot, FiberStatus, FiberSupervisor } from "./fiber.js";
 export { Ref } from "./ref.js";

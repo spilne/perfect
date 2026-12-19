@@ -83,6 +83,10 @@ export class WorkerPlan<
     };
     return {
       handle: <H>(handler: Handler<T, C, H>) => this.target.handle(recover(handler)),
+      drainOn: (signal: AbortSignal, input: DurationInput) => {
+        const target = this.target.drainOn(signal, input);
+        return { handle: <H>(handler: Handler<T, C, H>) => target.handle(recover(handler)) };
+      },
       drainWithin: (input: DurationInput) => {
         const ms = workerInterval("drainWithin", resolveMs(input));
         return {

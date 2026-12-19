@@ -1,5 +1,17 @@
 import { describe, test, expect } from "bun:test";
-import { eff, succeed, sync, sleep, fork, join, interrupt, run, Pool } from "../src";
+import {
+  fail,
+  type Throws,
+  eff,
+  succeed,
+  sync,
+  sleep,
+  fork,
+  join,
+  interrupt,
+  run,
+  Pool,
+} from "../src";
 import { runUnchecked } from "./run-unchecked";
 
 interface FakeConn {
@@ -190,4 +202,27 @@ describe("Pool", () => {
       /size must be >= 1/,
     );
   });
+});
+
+test("shutdown attempts every idle release even when the first one fails", async () => {
+  const disposed: number[] = [];
+  let id = 0;
+  const pool = await Pool.make<number, Throws<string>>({
+    size: 3,
+    acquire: sync(() => ++id),
+    release: (resource) => {
+      disposed.push(resource);
+      return disposed.length === 1 ? fail("close failed") : succeed(undefined);
+    },
+  }).run();
+  await pool
+    .use(() => pool.use(() => pool.use(() => succeed(undefined))))
+    .orDie()
+    .run();
+  expect(await pool.shutdown().runExit()).toMatchObject({
+    _tag: "Failure",
+    cause: { error: "close failed" },
+  });
+  await pool.shutdown().orDie().run();
+  expect(disposed.sort()).toEqual([1, 2, 3]);
 });

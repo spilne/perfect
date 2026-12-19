@@ -11,7 +11,40 @@ registry; application code can replace any of them with `provide` or `Layer`.
 
 ## Check a running application
 
-Use `FiberDiagnostics.waitingFor(ms)` on a diagnostics instance to list fibers waiting at least that long, longest first.
+Start diagnostics before starting the workers you want to observe. If an
+order queue stops moving, check whether producers are blocked on a full
+queue, handlers are waiting for the pool, or cleanup is holding up shutdown.
+
+```ts
+import { FiberDiagnostics } from "@spilne/perfect-core";
+
+const monitor = FiberDiagnostics.start({
+  waitAfter: "30s",
+  finalizerAfter: "5s",
+  maxScopeFinalizers: 1000,
+  interval: "1s",
+  onIssue: ({ reason, fiber }) => console.warn(reason, fiber.id, fiber.wait),
+});
+try {
+  const app = orders.worker().drainWithin("15s").handle(saveOrder);
+  const exit = await app.runExit({ signal: stop.signal });
+  if (exit._tag === "Failure") console.error(exit.cause);
+} finally {
+  monitor.stop();
+}
+```
+
+The callback receives each continuous issue once per fiber and reason.
+Omit it to inspect `monitor.issues()` on demand without a timer.
+`queue-backpressure` means a blocked offer and `pool-wait` means a pending
+acquisition. `long-wait` excludes sleep and idle queue takes. Inspect all
+waits with `monitor.waitingFor("10s")`, longest first. Use `monitor.dump()`
+for the parent tree and cleanup durations.
+
+Check a `slow-finalizer` against your shutdown deadline. A `scope-growth`
+alert counts pending releases. A long-lived scope may legitimately hold
+many resources, so check whether the count falls as work finishes.
+Diagnostics never cancel work. Sampling requires a responsive event loop.
 
 A supervisor can read local counters from the same handle it uses for
 shutdown. For a topology, the runner owns branch lifetimes and checkpoints.

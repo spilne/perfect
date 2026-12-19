@@ -54,6 +54,24 @@ stream is run, instead of being shared by every run of the same stream value.
 preserves every other queue backend effect. A `RedisQueue<A>`, for example,
 becomes `Stream<A, Throws<RedisError>>` rather than losing its error type.
 
+## Fusing transforms with collection
+
+```ts
+const totals = Stream.range(0, 10_000)
+  .filter(n => n % 2 === 0)
+  .map(n => n * 2);
+const count = totals.count().runSync();
+const values = totals.toArray().runSync();
+```
+
+Adjacent `map`, `filter`, `filterMap` and `tap` share a single pass.
+When followed directly by `toArray`, `count`, `last` or `drain`, pending
+transforms feed the terminal operation without building transformed
+chunks. Each run still reads the source independently. A custom `fold`
+receives each chunk after its transforms finish, preserving callback order.
+Effectful steps such as `evalMap` and explicit chunk operations keep their
+own boundaries.
+
 ## Transform
 
 |                  |                                                     |

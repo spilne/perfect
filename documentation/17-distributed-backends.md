@@ -106,12 +106,49 @@ the public `DrizzleDb` type also accepts other Drizzle PostgreSQL drivers.
 | `PgSingleflight` | one leader execution per distributed key |
 | `PgTransactor` | group Drizzle writes and PGMQ publications in one transaction |
 | `PgRef` | transactional shared reference |
+| `PgLeasePool` | renewable leadership or bounded concurrency with per-slot fencing tokens |
 | `PgLeaderElection` | session advisory-lock leadership with explicit release |
 | `PgStateBackend` | durable keyed state and checkpoint storage |
 | `PgPartitionedStateBackend` | fenced topology leases plus atomic state, progress, checkpoint, and dedupe commits |
 
 Driver failures stay typed as `Throws<PostgresError>`. Table/schema creation
 helpers are exported for applications that manage migrations explicitly.
+
+### Elect a leader and protect its writes
+
+Use one slot for a singleton task such as closing a billing period.
+Set `permits: 4` to let four workers share a downstream concurrency limit
+across replicas. Use the same key and capacity on every replica.
+
+```ts
+import { sql } from "drizzle-orm";
+import { PgLeasePool } from "@spilne/perfect-postgres";
+
+const billing = await PgLeasePool.create({ db, key: "billing-close", ttl: "30s" });
+const closePeriod = billing.withPermit(lease =>
+  lease.guarded(async tx => {
+    await tx.execute(sql`UPDATE periods SET closed = true
+      WHERE ends_at <= now() AND closed = false`);
+  })
+);
+const exit = await closePeriod.runExit({ signal: stop.signal });
+```
+
+`withPermit` polls for a free slot, renews every third of the TTL and
+releases on exit. An expired lease produces `LeaseLost`, while database
+failures produce `PostgresError`. For a single attempt, `tryAcquire()`
+returns a lease or `null`. Manual holders own renewal and release.
+
+Use the transaction passed to `guarded` for all protected database writes.
+It locks the slot and checks ownership before and after the callback.
+Keep transactions shorter than the TTL. A stalled transaction can block
+renewal or takeover until PostgreSQL releases its locks.
+
+A process can pause past expiry. For external writes, the destination
+must atomically reject older fencing tokens for the same `(key, slot)`.
+Tokens are bigint values and increase independently for each slot.
+Preserve the rows in `perfect_lease_slots` across restarts. Deleting them
+resets the fencing history. Use idempotency keys for repeatable jobs.
 
 ### Work queues without an extension
 

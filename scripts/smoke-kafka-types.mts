@@ -6,6 +6,9 @@ import {
   type KafkaEnvelope,
 } from "../packages/kafka/dist/types/index.js";
 import {
+  eff,
+  succeed,
+  runSafe,
   Retry,
   type Eff,
   type Exit,
@@ -96,3 +99,13 @@ const _recoveredExit: Promise<Exit<KafkaError | DrainTimeout | "review-down", vo
 const _missingReview: Promise<Exit<KafkaError | DrainTimeout, void>> = recovered.runExit();
 // @ts-expect-error handling failures does not supply services
 plan.deadLetter(review).drainWithin("5s").handle(needsDb).start();
+
+const checkout = eff(function* () {
+  const customer = yield* succeed({ email: "checkout@example.com" });
+  yield* save(customer.email);
+  return customer.email;
+});
+const _safe: Promise<{ data: string; error: null } | { data: null; error: "offline" }> =
+  runSafe(checkout);
+// @ts-expect-error runSafe must report the actual failure
+const _wrongSafe: Promise<{ data: string; error: null }> = runSafe(checkout);

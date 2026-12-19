@@ -129,3 +129,37 @@ describe("KafkaTopic clients", () => {
     expect(fake.producersMade()).toBe(1);
   });
 });
+
+test("failed producer and offset connections close once and allow a fresh publish", async () => {
+  const fake = fakeKafka({ partitions: 1 });
+  const closed: string[] = [];
+  const failConnect = async () => {
+    throw new Error("offline");
+  };
+  const kt = makeTopic({
+    ...fake.client,
+    producer: () => {
+      const producer = fake.client.producer();
+      if (fake.producersMade() > 1) return producer;
+      return {
+        ...producer,
+        connect: failConnect,
+        disconnect: async () => {
+          closed.push("producer");
+        },
+      };
+    },
+    consumer: (config) => ({
+      ...fake.client.consumer(config),
+      connect: failConnect,
+      disconnect: async () => {
+        closed.push("consumer");
+      },
+    }),
+  });
+  expect((await kt.publish(1).runExit())._tag).toBe("Failure");
+  await kt.publish(2).orDie().run();
+  await kt.disconnect();
+  await expect(kt.commitOffset({ group, offset: "8" })).rejects.toThrow("offline");
+  expect(closed).toEqual(["producer", "consumer"]);
+});

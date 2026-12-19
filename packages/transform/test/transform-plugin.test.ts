@@ -44,3 +44,9 @@ describe("the transform plugin", () => {
     expect(usesComprehensions("const effort = 1")).toBe(false);
   });
 });
+
+test("detects typed eff blocks before loading the file", async () => {
+  expect(
+    await load("typed.ts", "const p = eff<User, Throws<Missing>>(($) => { return $(find()); });"),
+  ).toContain("const p = find();");
+});

@@ -43,7 +43,14 @@ const serviceName = (service: string) => `_${service}._tcp.local`;
 function open(options: MdnsOptions): Eff<Mdns, Throws<ListenError>> {
   return acquireRelease(
     async<Mdns, ListenError>((resume) => {
-      const mdns = makeMdns({ ...options, loopback: true, reuseAddr: true });
+      // The selected interface controls multicast membership. Binding the UDP
+      // socket to its unicast address also filters out multicast packets.
+      const mdns = makeMdns({ ...options, bind: "0.0.0.0", loopback: true, reuseAddr: true });
+      let membershipError: Error | undefined;
+      const warning = (error: Error) => {
+        membershipError = error;
+      };
+      if (options.interface) mdns.on("warning", warning);
       const failed = (error: Error) => {
         mdns.destroy();
         resume(
@@ -59,6 +66,8 @@ function open(options: MdnsOptions): Eff<Mdns, Throws<ListenError>> {
       mdns.once("error", failed);
       mdns.once("ready", () => {
         mdns.off("error", failed);
+        mdns.off("warning", warning);
+        if (membershipError) return failed(membershipError);
         // Later errors (a packet that couldn't be sent) aren't fatal.
         mdns.on(
           "error",

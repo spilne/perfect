@@ -923,3 +923,25 @@ needsBilling.app().orDie().start();
 // @ts-expect-error run requires explicit handling of typed errors
 fail("declined").app().run();
 fail("declined").app().runExit();
+
+import { runExit as checkedExit, runSafe as checkedSafe } from "../src";
+// @ts-expect-error capturing errors doesn't provide missing dependencies
+needsBilling.runExit();
+// @ts-expect-error standalone runner also requires Billing
+checkedExit(needsBilling);
+// @ts-expect-error safe execution still needs dependencies
+checkedSafe(needsBilling);
+const safeResult: Promise<{ data: never; error: null } | { data: null; error: "declined" }> =
+  checkedSafe(fail("declined" as const));
+void safeResult;
+
+import { versionedCodec, type Codec } from "../src/connect";
+declare const idCodec: Codec<string>;
+declare const orderCodec: Codec<{ id: string }>;
+const history = versionedCodec({ version: 1, codec: idCodec });
+const latest = history.upgrade({ version: 2, codec: orderCodec, migrate: (id) => ({ id }) });
+const _version: 2 = latest.encode({ id: "1" }).version;
+// @ts-expect-error new messages must use the current payload
+latest.encode("1");
+// @ts-expect-error migration must produce the new payload
+history.upgrade({ version: 2, codec: orderCodec, migrate: (id) => id });

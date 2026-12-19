@@ -4,6 +4,7 @@ import { workerInterval, type WorkerHealth } from "@spilne/perfect-core/connect"
 interface Sample extends WorkerHealth {
   readonly partitions?: readonly { partition: number; lag: string | null; stalled: boolean }[];
   readonly rebalances?: number;
+  readonly rebalanceStorm?: boolean;
   readonly heartbeat?: "unknown" | "ok" | "error" | "stalled";
   readonly sampleError?: unknown;
 }
@@ -27,6 +28,8 @@ export function workerMetrics(meter: Meter, worker: string) {
   const ackFailures = meter.createGauge("perfect.worker.ack_failures");
   const lag = meter.createGauge("perfect.kafka.partition_lag");
   const stalled = meter.createGauge("perfect.kafka.stalled");
+  const saturated = meter.createGauge("perfect.worker.saturated_ms", { unit: "ms" });
+  const storm = meter.createGauge("perfect.kafka.rebalance_storm");
   const rebalances = meter.createGauge("perfect.kafka.rebalances");
   const heartbeatFault = meter.createGauge("perfect.kafka.heartbeat_fault");
   const sampleFailed = meter.createGauge("perfect.kafka.sample_failed");
@@ -41,6 +44,9 @@ export function workerMetrics(meter: Meter, worker: string) {
   return {
     onSample(sample: Sample) {
       active.record(sample.inFlight, labels);
+      saturated.record(sample.closed ? 0 : (sample.saturatedMs ?? 0), labels);
+      if (sample.rebalanceStorm !== undefined)
+        storm.record(Number(!sample.closed && sample.rebalanceStorm), labels);
       rate.record(sample.handledPerSecond, labels);
       failures.record(sample.handlerFailures, labels);
       ackFailures.record(sample.ackFailures, labels);

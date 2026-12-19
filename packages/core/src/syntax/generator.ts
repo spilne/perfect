@@ -7,16 +7,14 @@
 //     return a + b;
 //   });
 //
-// Runs at roughly the same cost as a composed `.flatMap` chain: the
-// interpreter walks a FlatMap tree built lazily by a driver loop. No
-// microtask per step, no build step required.
+// A dedicated continuation resumes each yield without a promise or a nested handler.
 //
 // `try/catch` inside the generator catches failures (both typed errors and
 // defects) because the driver threads causes back via `gen.throw`.
 
 import { type Eff, type InferEffects, Suspend, Op } from "../eff.js";
-import { die, succeed, fail, failCause } from "../constructors.js";
-import { Cause } from "../cause.js";
+import { die } from "../constructors.js";
+import { drive, type EffGen } from "../generator-driver.js";
 
 // Make Suspend iterable so `yield* effect` works inside generator bodies.
 // Yield the concrete effect so the generator retains each requirement, and
@@ -38,9 +36,6 @@ Suspend.prototype[Symbol.iterator] = function* (
 } as Suspend[typeof Symbol.iterator];
 
 type EffGenFn<A, S> = () => Generator<Eff<unknown, S>, A, unknown>;
-// A running generator body, with its value and effect types erased.
-type EffGen = Generator<Eff<unknown, unknown>, unknown, unknown>;
-
 /** The `$` of `eff(($) => ...)`: takes an effect and gives back its value. */
 export type Bind<S> = <A>(effect: Eff<A, S>) => A;
 
@@ -63,7 +58,7 @@ export function eff<A, S = never>(
 ): Eff<A, S>;
 export function eff<Y extends Eff<unknown, unknown>, A>(
   fn: () => Generator<Y, A, unknown>,
-): Eff<A extends Eff<infer B, unknown> ? B : A, InferEffects<Y> | InferEffects<A>>;
+): Eff<A extends Eff<infer B, unknown> ? B : A, Y["_S"] | InferEffects<A>>;
 export function eff<A, S = never>(fn: EffGenFn<A, S>): Eff<A, S>;
 export function eff(
   fn: EffGenFn<unknown, unknown> | (($: Bind<unknown>) => unknown),
@@ -95,7 +90,7 @@ export function eff(
   ) as Eff<unknown, unknown>;
 }
 
-// An interrupted fiber bypasses the handler in `reify` that would throw the
+// An interrupted fiber bypasses the continuation that would throw the
 // interrupt into the generator, leaving it suspended at a `yield*`. Returning
 // it runs its `finally` blocks (effects they yield run within this finalizer)
 // and skips its `catch` blocks. A generator that already finished is left as is.
@@ -106,40 +101,5 @@ function closeGenerator(gen: EffGen): Eff<unknown, unknown> | null {
   } catch (e) {
     return die(e);
   }
-  return step.done ? null : reify(gen, step.value);
-}
-
-function drive(gen: EffGen, input: unknown, errorCause: Cause | null): Eff<unknown, unknown> {
-  let step: IteratorResult<Eff<unknown, unknown>, unknown>;
-  const thrown = errorCause !== null ? Cause.squash(errorCause) : undefined;
-  try {
-    step = errorCause !== null ? gen.throw(thrown) : gen.next(input);
-  } catch (e) {
-    // The generator let our own throw propagate uncaught — restore the full
-    // original Cause so defects stay defects and interrupts stay interrupts.
-    // A different thrown value is a new typed failure from the body.
-    if (errorCause !== null && e === thrown) return failCause(errorCause);
-    return fail(e);
-  }
-  if (step.done) {
-    const v = step.value;
-    return v != null && v instanceof Suspend ? (v as Eff<unknown, unknown>) : succeed(v);
-  }
-  return reify(gen, step.value);
-}
-
-// Reify success/failure into a tagged sum so downstream `drive` recursion
-// doesn't get re-caught by the outer catchAllCause. The Cause is carried
-// whole; it's only squashed at the gen.throw boundary above.
-type Reified = { ok: true; val: unknown } | { ok: false; cause: Cause };
-
-function reify(gen: EffGen, yielded: Eff<unknown, unknown>): Eff<unknown, unknown> {
-  const reified = new Suspend(
-    Op.CatchAll,
-    new Suspend(Op.FlatMap, yielded, (a: unknown) => succeed({ ok: true, val: a })),
-    (cause: Cause) => succeed({ ok: false, cause }),
-  );
-  return new Suspend(Op.FlatMap, reified, (r: Reified) =>
-    r.ok ? drive(gen, r.val, null) : drive(gen, undefined, r.cause),
-  ) as Eff<unknown, unknown>;
+  return step.done ? null : (new Suspend(Op.Generator, step.value, gen) as Eff<unknown, unknown>);
 }

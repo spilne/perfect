@@ -377,6 +377,12 @@ share a publisher that waits whenever either trails by at least 2,000 records
 Initial and peak heap and RSS are sampled in bytes in the shared Node process
 after warmup and after each send. Compare runs on the same machine and workload.
 
+The 3,000-batch, four-partition job checks a minimum of 2,000 records per
+second per adapter, a maximum p99 of two seconds on each partition, and
+less than 384 MiB heap growth and 512 MiB RSS growth for the shared process.
+These broad limits catch sustained regressions on shared runners. The
+publisher window and offset checks apply to every workload.
+
 ## TypeScript consumer cost
 
 Run `bun run build:packages` and then `bun run perf:types`. The compiler checks
@@ -385,3 +391,27 @@ type instantiations, declaration bytes and TypeScript completion latency for
 topics, workers, policies and apps. Each probe checks that the expected method
 is discoverable. Timings include the compiler API round trip and exclude editor
 rendering. Use repeated runs on the same host for comparisons.
+
+The fixture allows up to 225,000 type instantiations and 320 KiB of reachable
+package declarations. These bounds allow headroom above the measured 170,016
+instantiations and 245,222 bytes. Review changes to the fixture and compiler
+version alongside any increase.
+
+## Profile allocations and TypeScript inference
+
+Run `bun run build:packages` first. Both probes consume the emitted packages.
+
+- `bun run perf:allocations` uses Node with explicit GC. It measures a native
+  generator bind, an input to a mapped and filtered stream, and a delivery
+  through the shared worker and TestQueue. The worker includes the in-memory
+  adapter and acknowledgements. A Kafka case decodes prebuilt messages and verifies
+  the final offset through a fake consumer. Both exclude network and broker costs.
+- Each JSON line reports median time per item across nine batches, estimated
+  allocated bytes per item from V8 sampling, and the five largest allocation
+  sites in total sampled bytes. The separate post-GC heap delta is for the
+  entire batch and may be negative. Compare several runs on an idle machine.
+  A single delta cannot establish a leak.
+- `bun run perf:types` checks emitted declarations, editor completions and
+  compiler instantiations. The large program binds 256 effects across 16
+  services and checks for dropped requirements. Only deterministic budgets
+  and correctness assertions gate CI. Timings help compare local runs.

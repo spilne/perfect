@@ -185,6 +185,9 @@
     "packages/transform": {
       "name": "@spilne/perfect-transform",
       "version": "0.9.0",
+      "bin": {
+        "perfectc": "./bin/perfectc.mjs",
+      },
       "devDependencies": {
         "@swc/core": "1.16.20",
       },

@@ -38,6 +38,7 @@ import type { DrizzleDb } from "../src/lib/drizzle-db";
 import { PgInbox } from "../src/lib/pg-inbox";
 import { PgQueue } from "../src/lib/pg-queue";
 import { PgChangeStream } from "../src/lib/pg-change-stream";
+import { PgLeasePool } from "../src/lib/pg-lease-pool";
 import { PgLeaderElection } from "../src/lib/pg-leader-election";
 import { PgStateBackend } from "../src/lib/pg-state-backend";
 import { PgPartitionedStateBackend } from "../src/lib/pg-partitioned-state-backend";
@@ -94,6 +95,102 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     await container?.stop();
   });
 
+  it("elects one leader, recovers expired slots and fences stale owners", async () => {
+    const key = "billing";
+    const [a, b] = await Promise.all([
+      PgLeasePool.create({ db, key }),
+      PgLeasePool.create({ db, key }),
+    ]);
+    const first = await a.tryAcquire().orDie().run();
+    expect(first).not.toBeNull();
+    expect(await b.tryAcquire().orDie().run()).toBeNull();
+    await first!.renew().orDie().run();
+    await db.execute(
+      sql`UPDATE perfect_lease_slots SET expires_at=clock_timestamp() WHERE key=${key}`,
+    );
+    const next = await b.tryAcquire().orDie().run();
+    expect(next!.token).toBeGreaterThan(first!.token);
+    await first!.release().orDie().run();
+    expect(await a.tryAcquire().orDie().run()).toBeNull();
+    let writes = 0;
+    const write = async () => ++writes;
+    for (const stale of [first!.renew(), first!.guarded(write).asVoid()]) {
+      expect(await stale.either().run()).toMatchObject({
+        _tag: "Left",
+        left: { _tag: "LeaseLost" },
+      });
+    }
+    expect(await next!.guarded(write).orDie().run()).toBe(1);
+    await next!.release().orDie().run();
+    await expect(PgLeasePool.create({ db, key, permits: 2 })).rejects.toThrow("capacity");
+  });
+
+  it("rolls back a guarded write if the lease expires inside the transaction", async () => {
+    const key = "protected";
+    const pool = await PgLeasePool.create({ db, key });
+    await db.execute(sql`CREATE TABLE protected_events (id int)`);
+    const lease = await pool.tryAcquire().orDie().run();
+    const result = await lease!
+      .guarded(async (tx) => {
+        await tx.execute(sql`INSERT INTO protected_events VALUES (1)`);
+        await tx.execute(
+          sql`UPDATE perfect_lease_slots SET expires_at=clock_timestamp() WHERE key=${key}`,
+        );
+      })
+      .either()
+      .run();
+    expect(result).toMatchObject({ _tag: "Left", left: { _tag: "LeaseLost" } });
+    expect(await sqlClient`SELECT * FROM protected_events`).toHaveLength(0);
+    await lease!.release().orDie().run();
+  });
+
+  it("bounds concurrent owners across clients and releases cancelled work", async () => {
+    const config = { db, key: "workers", permits: 2 };
+    const a = await PgLeasePool.create(config);
+    const b = await PgLeasePool.create(config);
+    const attempts = await Promise.all(
+      Array.from({ length: 12 }, (_, i) => (i % 2 ? a : b).tryAcquire().orDie().run()),
+    );
+    const acquired = attempts.filter((lease) => lease !== null);
+    expect(acquired.length).toBe(2);
+    expect(new Set(acquired.map((lease) => lease.slot)).size).toBe(2);
+    await Promise.all(acquired.map((lease) => lease.release().orDie().run()));
+    const ready = Promise.withResolvers<void>();
+    const stop = new AbortController();
+    const done = a
+      .withPermit(() => {
+        ready.resolve();
+        return sleep("30s");
+      })
+      .runExit({ signal: stop.signal });
+    await ready.promise;
+    stop.abort();
+    expect((await done)._tag).toBe("Failure");
+    const pair = await Promise.all([a, b].map((pool) => pool.tryAcquire().orDie().run()));
+    expect(pair.every(Boolean)).toBe(true);
+    await Promise.all(pair.map((lease) => lease!.release().orDie().run()));
+  });
+
+  it("renews through long work and cancels the handler when the lease is lost", async () => {
+    const key = "renewals";
+    const pool = await PgLeasePool.create({ db, key, ttl: "600ms" });
+    const token = await pool
+      .withPermit((lease) => sleep("1s").flatMap(() => lease.guarded(async () => lease.token)))
+      .orDie()
+      .run();
+    expect(token).toBe(1n);
+    const result = await pool
+      .withPermit(() =>
+        tryPromise(async () => {
+          await db.execute(
+            sql`UPDATE perfect_lease_slots SET expires_at=clock_timestamp() WHERE key=${key}`,
+          );
+        }, String).flatMap(() => sleep("30s")),
+      )
+      .either()
+      .run();
+    expect(result).toMatchObject({ _tag: "Left", left: { _tag: "LeaseLost" } });
+  }, 5000);
   it("worker commits successful jobs and redelivers failures after visibility expires", async () => {
     const jobs = await PgQueue.create<{ n: number }>(db, "worker_jobs");
     await jobs.publish({ n: 1 }).orDie().run();
@@ -608,6 +705,30 @@ describe.skipIf(!dockerAvailable)("integration — postgres:17-alpine", () => {
     expect(await countItems(other, "tx_isolation")).toBe(1);
     await other.end();
   }, 20_000);
+
+  it("cancelled checkouts release a saturated single-connection pool without executing writes", async () => {
+    await sqlClient`CREATE TABLE tx_wait (id text PRIMARY KEY)`;
+    const pool = postgres(connString(container), { max: 1 });
+    const pg = PgTransactor.make({ db: drizzle(pool) });
+    const slot = await pool.reserve();
+    try {
+      try {
+        const exit = await pg
+          .transact(insertItem(pg, "tx_wait", "cancelled"))
+          .runExit({ signal: AbortSignal.timeout(100) });
+        expect(exit._tag === "Failure" && Cause.isInterruptedOnly(exit.cause)).toBe(true);
+      } finally {
+        slot.release();
+      }
+      await pg
+        .transact(insertItem(pg, "tx_wait", "next"))
+        .orDie()
+        .run({ signal: AbortSignal.timeout(5000) });
+      expect((await pool`SELECT id FROM tx_wait`).map((row) => row.id)).toEqual(["next"]);
+    } finally {
+      await pool.end({ timeout: 1 });
+    }
+  }, 10000);
 
   it("pg-transactor: interrupting rolls back", async () => {
     await sqlClient`CREATE TABLE tx_interrupt (id text PRIMARY KEY)`;

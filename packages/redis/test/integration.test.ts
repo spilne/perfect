@@ -88,6 +88,28 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     expect(await driver.get("isolated")).toBe("ok");
   });
 
+  test("a dropped subscriber can be replaced without leaving an auto-reconnecting duplicate", async () => {
+    const channel = "connection-recovery";
+    const bus = RedisPubSub.make<number>({ redis, channel });
+    try {
+      const first = await runUnchecked(bus.subscribe);
+      const pending = first.toArray().runExit({ signal: AbortSignal.timeout(5000) });
+      expect(await driver.call("CLIENT", "KILL", "TYPE", "pubsub")).toBe(1);
+      expect((await pending)._tag).toBe("Success");
+      const replacement = await runUnchecked(bus.subscribe);
+      await runUnchecked(bus.publish(7));
+      expect(
+        await replacement
+          .head()
+          .orDie()
+          .run({ signal: AbortSignal.timeout(5000) }),
+      ).toBe(7);
+      expect(await runUnchecked(bus.subscriberCount)).toBe(0);
+    } finally {
+      await runUnchecked(bus.shutdown());
+    }
+  }, 12000);
+
   test("monitor reports Redis group backlog during processing", async () => {
     const jobs = RedisStream.make({
       redis,
@@ -334,6 +356,30 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
 
     expect(await state.entries()).toEqual([["user-1", { count: 1 }]]);
     await state.clear();
+  });
+
+  test("expired leases cannot renew, commit or displace the replacement owner", async () => {
+    const state = new RedisPartitionedStateBackend({ redis, key: "expired-lease" });
+    const scope = {
+      topologyId: TopologyId("orders"),
+      stageId: StageId("count"),
+      partition: Partition(0),
+    };
+    const lease = await state.acquire({ scope, ownerId: TopologyInstanceId("old"), leaseMs: 20 });
+    if (!lease) throw new Error("initial lease unavailable");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await state.renew({ lease, leaseMs: 1000 })).toBeUndefined();
+    expect(await state.commit({ lease, mutations: [] })).toBe("fenced");
+    const next = await state.acquire({
+      scope,
+      ownerId: TopologyInstanceId("next"),
+      leaseMs: 30000,
+    });
+    if (!next) throw new Error("replacement lease unavailable");
+    expect(next.epoch).toBeGreaterThan(lease.epoch);
+    expect(await state.release(lease)).toBe(false);
+    expect(await state.commit({ lease: next, mutations: [] })).toBe("committed");
+    expect(await state.release(next)).toBe(true);
   });
 
   test("partitioned state atomically fences owners, mutations, progress, and dedupe", async () => {

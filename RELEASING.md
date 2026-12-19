@@ -16,7 +16,10 @@ the private integration test package is excluded from versioning. Neither publis
 - Set GitHub Pages' source to **GitHub Actions** for documentation deployment.
 
 The workflow passes the existing `NPM_TOKEN` secret as `NPM_CONFIG_TOKEN`,
-the authentication variable read by Bun.
+the authentication variable read by Bun. After rotating the secret, run
+`gh workflow run release.yml --ref main` and inspect the credentials job.
+Manual runs only check `bun pm whoami`. A successful check confirms identity.
+Verify package write access separately before tagging.
 
 `NPM_RELEASE_ENABLED` is no longer used. The workflow does not create version PRs
 and does not publish on branch pushes. Pushing a release tag is the publishing trigger.

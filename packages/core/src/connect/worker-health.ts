@@ -5,6 +5,8 @@ import type { Eff } from "../eff.js";
 export interface WorkerHealth {
   readonly closed: boolean;
   readonly inFlight: number;
+  /** Time with every handler slot occupied and no completion. */
+  readonly saturatedMs?: number;
   readonly handled: number;
   readonly handlerFailures: number;
   readonly ackFailures: number;
@@ -22,6 +24,9 @@ export interface WorkerMonitorOptions<H extends WorkerHealth = WorkerHealth> {
 
 export class WorkerStats {
   private readonly start = performance.now();
+  private fullSince?: number;
+
+  constructor(private readonly concurrency = Infinity) {}
   private inFlight = 0;
   private handled = 0;
   private failures = 0;
@@ -31,10 +36,10 @@ export class WorkerStats {
   track<A, S>(work: () => Eff<A, S>): Eff<A, S> {
     return suspend(() => {
       const start = performance.now();
-      this.inFlight++;
+      if (++this.inFlight === this.concurrency) this.fullSince = start;
       return suspend(work).onExit((exit) =>
         sync(() => {
-          this.inFlight--;
+          if (--this.inFlight < this.concurrency) this.fullSince = undefined;
           this.duration = performance.now() - start;
           if (exit._tag === "Success") this.handled++;
           else if (!Cause.isInterruptedOnly(exit.cause)) this.failures++;
@@ -43,15 +48,16 @@ export class WorkerStats {
     });
   }
 
-  snapshot(closed: boolean): WorkerHealth {
+  snapshot(closed: boolean, now = performance.now()): WorkerHealth {
     return {
       closed,
       inFlight: this.inFlight,
+      saturatedMs: closed || this.fullSince === undefined ? 0 : Math.max(0, now - this.fullSince),
       handled: this.handled,
       handlerFailures: this.failures,
       ackFailures: this.ackFailures,
       lastHandlerMs: this.duration,
-      handledPerSecond: (this.handled * 1000) / Math.max(1, performance.now() - this.start),
+      handledPerSecond: (this.handled * 1000) / Math.max(1, now - this.start),
       backlog: null,
       oldestAgeMs: null,
     };

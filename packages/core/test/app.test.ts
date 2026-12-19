@@ -15,7 +15,7 @@ import {
   sync,
   TestRuntime,
 } from "../src";
-import { TestQueue } from "../src/connect";
+import { TestQueue, WorkerStats } from "../src/connect";
 
 test("independent starts and repeated stops wait for finalizers", async () => {
   let releases = 0;
@@ -195,6 +195,8 @@ test("diagnostics sample once, recover after reader errors and keep secrets out 
         backlog: null,
         oldestAgeMs: null,
         stalled: reads === 2,
+        rebalanceStorm: reads === 2,
+        saturatedMs: reads === 2 ? 60000 : 0,
         sampleError: reads === 2 ? "secret" : undefined,
       };
     });
@@ -210,7 +212,12 @@ test("diagnostics sample once, recover after reader errors and keep secrets out 
     });
     const snapshot = handle.diagnostics();
     expect(reads).toBe(2);
-    expect(snapshot.issues.map(({ code }) => code)).toEqual(["stalled", "sample-failed"]);
+    expect(snapshot.issues.map(({ code }) => code)).toEqual([
+      "rebalance-storm",
+      "capacity-stalled",
+      "stalled",
+      "sample-failed",
+    ]);
     expect(JSON.stringify(snapshot.issues)).not.toContain("secret");
     expect(handle.health().status).toBe("running");
   } finally {
@@ -306,4 +313,24 @@ test("record streams and workers share pending messages, attempts and faults", a
     .orDie()
     .run();
   expect(await first.orDie().run()).toEqual([]);
+});
+
+test("worker saturation resets as soon as a handler slot is freed", async () => {
+  const stats = new WorkerStats(2);
+  const snapshot = () => stats.snapshot(false, performance.now() + 60000);
+  const started = Promise.withResolvers<void>();
+  const task = stats
+    .track(() => sync(() => started.resolve()).flatMap(() => sleep("1m")))
+    .app()
+    .start();
+  try {
+    await started.promise;
+    expect(snapshot().saturatedMs).toBe(0);
+    const full = await stats.track(() => sync(snapshot)).run();
+    expect(full.saturatedMs).toBeGreaterThanOrEqual(60000);
+    expect(snapshot().saturatedMs).toBe(0);
+  } finally {
+    await task.stop();
+  }
+  expect(snapshot().inFlight).toBe(0);
 });

@@ -130,6 +130,8 @@ await billing.orDie().run({ signal: stop.signal });
   If a subscription or commit fails together with its final flush, recovery
   requires every failure to pass the retry predicate. Handler failures,
   cancellation and standalone cleanup failures still stop the worker.
+- Chain or save the result of `.monitor()` and `.recover()`. Both return
+  a new worker so you can reuse the original settings for another consumer.
 - `.monitor()` samples every 10 seconds by default. It reads broker offsets
   through an admin client and requires permission to read group and topic
   offsets. Without monitoring the worker makes no sampling requests.
@@ -146,6 +148,16 @@ with KafkaJS or classic Platformatic groups. This setting does not set a handler
 Platformatic's `consumer` protocol bypasses these classic group overrides.
 Check handler latency, heartbeat gaps and group membership changes together
 before changing timeouts.
+
+### When Kafka rejects a generation
+
+`topic.commit.fenced` means the broker rejected the consumer generation
+or member ID. The worker drops the old commit batch and ignores late
+acknowledgements. A running worker with `.recover()` can rejoin with a new
+consumer. During shutdown the failed commit remains visible in the exit.
+Confirm progress from the replacement worker's committed offsets. Its first
+records may repeat writes completed by the previous worker, so use idempotent
+handlers. Mixed errors such as fencing plus a permission failure remain failures.
 
 ### Finish active work on shutdown
 
@@ -187,6 +199,9 @@ Passing the same signal to `runExit` would interrupt the entire worker immediate
 ### Diagnose Kafka stalls
 
 Pass `diagnoseKafka(sample)` a live monitor sample to get current findings.
+Three rebalance signals within one minute on the same subscription produce
+`rebalance-storm`. The warning clears as signals age out. Check deployments
+and heartbeat gaps before restarting a member.
 Log the topic, group and partition alongside each suggested action. A historical
 commit failure alone does not mean the worker is still stalled.
 

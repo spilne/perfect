@@ -36,18 +36,18 @@ Valid TypeScript. The VS Code TS server treats it as a normal function call. The
 SWC WASM plugin (in `crates/swc-plugin-perfect/`) rewrites it to `.flatMap` chains
 at build time.
 
-### `for { x <- e } yield expr` — requires a source-text pre-processor
+### Scala-style comprehensions
 
-The `<-` / `yield` syntax is not valid TS — the TypeScript language server will
-show errors inside these blocks. Wire up the source-text rewriter at build time:
+Save source as `order.peff`. The extension recognizes the file, highlights
+the TypeScript and comprehension syntax, and offers a `foryield` snippet.
+Install `@spilne/perfect-transform` in the project and run
+`npx perfectc --watch order.peff` to regenerate `order.peff.ts` on save.
 
-```toml
-# bunfig.toml
-preload = ["./packages/transform/src/preload.ts"]
-```
-
-The rewriter runs before TS sees the file. Fixing the editor squiggles cleanly
-requires either a TS Language Service Plugin (TODO) or a custom `.peff` file type.
+Open the generated module beside the source for TypeScript diagnostics
+and hover information. Import `./order.peff.js` from a NodeNext project
+to get ordinary TypeScript completion on the module's exports.
+The extension provides grammar support only inside the source file.
+Putting the raw syntax in a `.ts` file still produces parser errors.
 
 ## Publishing to the marketplace
 
@@ -60,5 +60,5 @@ Details: <https://code.visualstudio.com/api/working-with-extensions/publishing-e
 ## Roadmap
 
 - [ ] TypeScript Language Service Plugin: type hints through `$()` binds
-- [ ] Custom file extension `.peff` with full `for { <- } yield` parser
+- [ ] Map generated TypeScript diagnostics back to `.peff` source ranges
 - [ ] Go-to-definition through the desugared form

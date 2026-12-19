@@ -37,6 +37,7 @@
 import { do_not_optimize } from "mitata";
 import {
   all,
+  eff,
   async,
   fork,
   join,
@@ -127,6 +128,22 @@ export const coreSuite: Suite = {
         divisor: FLATMAP_N,
         threshold: 350,
         run: () => do_not_optimize(runSync(flatMapChain(FLATMAP_N))),
+      },
+      {
+        name: "generator yield* x1000",
+        unit: "ns/item",
+        divisor: 1000,
+        threshold: 5000,
+        run: () =>
+          do_not_optimize(
+            runSync(
+              eff(function* () {
+                let n = 0;
+                for (let i = 0; i < 1000; i++) n = yield* succeed(n + 1);
+                return n;
+              }),
+            ),
+          ),
       },
       {
         name: "all(succeed) x100 fast path",

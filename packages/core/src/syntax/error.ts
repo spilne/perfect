@@ -6,7 +6,7 @@ import type { Either, WithError } from "../either.js";
 
 declare module "../eff.js" {
   interface Suspend {
-    catch<A, S, B, S2>(
+    catch<A, S, B = never, S2 = never>(
       this: Eff<A, S>,
       handler: (error: ErrorsOf<S>) => Eff<B, S2>,
     ): Eff<A | B, Exclude<S, Throws<unknown>> | S2>;

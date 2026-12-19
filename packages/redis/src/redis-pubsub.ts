@@ -16,6 +16,8 @@ interface Subscription<A> {
   readonly target: string;
   readonly pattern: boolean;
   closed: boolean;
+  shared?: SharedConnection<A>;
+  subscribed?: boolean;
 }
 
 // All subscriptions of one RedisPubSub share one subscriber connection.
@@ -30,7 +32,8 @@ interface SharedConnection<A> {
   // The SUBSCRIBE / PSUBSCRIBE in flight or done, by target. Later
   // subscribers wait for the same one.
   readonly ready: Map<string, Promise<unknown>>;
-  readonly detach: () => void;
+  readonly closed: boolean;
+  readonly close: () => void;
 }
 
 interface SubscriptionBuffer<A> {
@@ -104,19 +107,23 @@ export class RedisPubSub<A> implements PubSub<A, Throws<RedisError>> {
         return queue.close().map(() => this.subscriptionStream(buffer));
       }
 
+      const subscription: Subscription<A> = { buffer, ...params, closed: false };
+      const close = this.closeSubscription(subscription);
       return redisEff("pubsub.subscribe", async () => {
-        const subscription: Subscription<A> = {
-          buffer,
-          target: params.target,
-          pattern: params.pattern,
-          closed: false,
-        };
+        this.subscriptions.add(subscription);
         const shared = await this.sharedConnection();
+        if (subscription.closed || shared.closed || this.stopped) {
+          this.subscriptions.delete(subscription);
+          if (!this.subscriptions.size) shared.close();
+          this.closeBuffer(buffer);
+          return;
+        }
+        subscription.shared = shared;
         const byTarget = params.pattern ? shared.patterns : shared.channels;
         const key = this.readyKey(params);
         let group = byTarget.get(params.target);
         if (group === undefined) {
-          group = new Set();
+          group = new Set([subscription]);
           byTarget.set(params.target, group);
           shared.ready.set(
             key,
@@ -124,20 +131,12 @@ export class RedisPubSub<A> implements PubSub<A, Throws<RedisError>> {
               ? shared.client.psubscribe(params.target)
               : shared.client.subscribe(params.target),
           );
-        }
-        group.add(subscription);
-        this.subscriptions.add(subscription);
-        try {
-          await shared.ready.get(key);
-        } catch (cause) {
-          // The subscribe failed: undo this subscription.
-          await this.leave(subscription).catch(() => {});
-          throw cause;
-        }
-        return subscription;
-      }).map((subscription) =>
-        this.subscriptionStream(buffer).onFinalize(this.closeSubscription(subscription)),
-      );
+        } else group.add(subscription);
+        await shared.ready.get(key);
+        subscription.subscribed = true;
+      })
+        .map(() => this.subscriptionStream(buffer).onFinalize(close))
+        .onExit((exit) => (exit._tag === "Failure" ? close : succeed(undefined)));
     });
   }
 
@@ -178,16 +177,20 @@ export class RedisPubSub<A> implements PubSub<A, Throws<RedisError>> {
       deliver(patterns.get(pattern), raw);
     // The connection broke: every subscription on it fails, and the next
     // subscriber opens a new connection.
+    let closed = false;
     const failAll = (event: SubscriptionEvent<A> | null) => {
-      if (this.connection !== null) this.connection = null;
+      if (closed) return;
       for (const group of [...channels.values(), ...patterns.values()]) {
         for (const subscription of group) {
+          subscription.closed = true;
+          this.subscriptions.delete(subscription);
           if (event === null) this.closeBuffer(subscription.buffer);
           else this.offerEvent(subscription.buffer, event);
         }
       }
       channels.clear();
       patterns.clear();
+      close();
     };
     const onError = (cause: unknown) =>
       failAll({ _tag: "Error", error: toRedisError("pubsub.subscription", cause) });
@@ -197,42 +200,51 @@ export class RedisPubSub<A> implements PubSub<A, Throws<RedisError>> {
     client.on("pmessage", onPatternMessage);
     client.on("error", onError);
     client.on("close", onClose);
-    const detach = () => {
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      this.connection = null;
       const remove = client.off?.bind(client) ?? client.removeListener?.bind(client);
       remove?.("message", onMessage);
       remove?.("pmessage", onPatternMessage);
       remove?.("error", onError);
       remove?.("close", onClose);
+      closeRedisClient(client);
     };
-    return { client, channels, patterns, ready: new Map(), detach };
+    return {
+      client,
+      channels,
+      patterns,
+      ready: new Map(),
+      get closed() {
+        return closed;
+      },
+      close,
+    };
   }
 
   // Remove a subscription. The last subscriber of a target unsubscribes it,
   // and the last subscription overall closes the shared connection.
   private async leave(subscription: Subscription<A>): Promise<void> {
     this.subscriptions.delete(subscription);
-    const connection = this.connection;
-    if (connection === null) return;
-    const shared = await connection;
+    const shared = subscription.shared;
+    if (!shared || shared.closed) return;
     const byTarget = subscription.pattern ? shared.patterns : shared.channels;
     const group = byTarget.get(subscription.target);
     if (group === undefined || !group.delete(subscription) || group.size > 0) return;
     byTarget.delete(subscription.target);
     shared.ready.delete(this.readyKey(subscription));
+    // A pending SUBSCRIBE can block UNSUBSCRIBE on the same socket.
+    if (this.stopped || (!subscription.subscribed && !this.subscriptions.size)) {
+      shared.close();
+      return;
+    }
     try {
       if (subscription.pattern) await shared.client.punsubscribe(subscription.target);
       else await shared.client.unsubscribe(subscription.target);
     } finally {
       // Nobody subscribed any more (and nobody arrived meanwhile): close it.
-      if (
-        shared.channels.size === 0 &&
-        shared.patterns.size === 0 &&
-        this.connection === connection
-      ) {
-        this.connection = null;
-        shared.detach();
-        closeRedisClient(shared.client);
-      }
+      if (!this.subscriptions.size) shared.close();
     }
   }
 
@@ -284,7 +296,7 @@ export class RedisPubSub<A> implements PubSub<A, Throws<RedisError>> {
       return Array.from(this.subscriptions);
     }).flatMap((subscriptions) =>
       subscriptions.reduce<Eff<void, Throws<RedisError>>>(
-        (effect, subscription) => effect.flatMap(() => this.closeSubscription(subscription)),
+        (effect, subscription) => effect.ensuring(this.closeSubscription(subscription)),
         succeed(undefined),
       ),
     );

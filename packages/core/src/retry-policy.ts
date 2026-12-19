@@ -219,7 +219,7 @@ export function runRetry<A, S>(eff: Eff<A, S>, policy: Retry): Eff<A, S> {
   const { schedule, whenError, whenCause, onRetry, wallClockBudgetMs } = policy.impl;
 
   function loop(state: unknown, attempts: number, deadline: number): Eff<A, S> {
-    return new Suspend(Op.CatchAll, eff, (cause: Cause): Eff<A, S> => {
+    return new Suspend(Op.Retry, eff, (cause: Cause): Eff<A, S> => {
       // Defect/interrupt gate (unless whenCause explicitly allows):
       const firstFail = Cause.firstFail(cause);
       if (whenCause) {

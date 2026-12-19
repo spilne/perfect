@@ -2,14 +2,28 @@ import type { WorkerHealth } from "./connect/worker-health.js";
 import { MissingServiceDefect, type ServiceTag, type ProvidedService } from "./service.js";
 import { Cause } from "./cause.js";
 import { suspend } from "./constructors.js";
-import type { Eff, EffectCheck, ErrorsOf, ExcludeTags, ExitErrors, Throws } from "./eff.js";
+import type {
+  Eff,
+  EffectCheck,
+  ExitCheck,
+  ErrorsOf,
+  ExcludeTags,
+  ExitErrors,
+  Throws,
+} from "./eff.js";
 import { Exit } from "./exit.js";
-import { runExit, type RunOptions } from "./runtime.js";
+import { runExitUnchecked, type RunOptions } from "./runtime.js";
 
 export type AppState = "running" | "stopping" | "succeeded" | "failed" | "interrupted";
 
 export type AppMetrics =
-  | ({ kind: "worker"; stalled?: boolean; commits?: number; rebalances?: number } & WorkerHealth)
+  | ({
+      kind: "worker";
+      stalled?: boolean;
+      commits?: number;
+      rebalances?: number;
+      rebalanceStorm?: boolean;
+    } & WorkerHealth)
   | {
       kind: "topology";
       itemsProcessed: number;
@@ -24,6 +38,9 @@ export interface AppHealth {
   status: "running" | "degraded" | "stopping" | "stopped" | "failed";
 }
 const hints = {
+  "rebalance-storm": "Check group membership, deployments and heartbeat gaps.",
+  "capacity-stalled":
+    "Every worker slot has been occupied for a minute. Check connection pools and handler deadlines.",
   stalled: "Check partition progress, in-flight work and downstream deadlines.",
   "ack-failed": "Check acknowledgement or commit errors. Replayed work must be idempotent.",
   "sample-failed": "Check the worker monitor and its access to queue or broker statistics.",
@@ -63,8 +80,6 @@ export interface AppHandle<A, E = unknown> {
   /** Request shutdown once and wait for finalizers. */
   stop(): Promise<Exit<E, A>>;
 }
-
-type Ready<S> = EffectCheck<Exclude<S, Throws<unknown>>>;
 
 /** A reusable entry point. Each start owns an independent cancellation signal. */
 export class App<A, S> {
@@ -120,11 +135,11 @@ export class App<A, S> {
   }
 
   /** Start immediately. The handle reports lifecycle state, including shutdown in progress. */
-  start(this: App<A, S> & Ready<S>, options?: AppOptions): AppHandle<A, ExitErrors<S>> {
+  start(this: App<A, S> & ExitCheck<S>, options?: AppOptions): AppHandle<A, ExitErrors<S>> {
     return this.launch(options, true);
   }
 
-  runExit(this: App<A, S> & Ready<S>, options?: AppOptions): Promise<Exit<ExitErrors<S>, A>> {
+  runExit(this: App<A, S> & ExitCheck<S>, options?: AppOptions): Promise<Exit<ExitErrors<S>, A>> {
     return this.launch(options).exit;
   }
 
@@ -163,6 +178,8 @@ export class App<A, S> {
       let problems: AppIssue[] | undefined;
       if (readerFailed) problems = [issue("metrics-unavailable")];
       if (sample?.kind === "worker") {
+        if (sample.rebalanceStorm) (problems ??= []).push(issue("rebalance-storm"));
+        if ((sample.saturatedMs ?? 0) >= 60000) (problems ??= []).push(issue("capacity-stalled"));
         if (sample.stalled) (problems ??= []).push(issue("stalled"));
         if (sample.ackFailures > 0) (problems ??= []).push(issue("ack-failed"));
         if (sample.sampleError !== undefined) (problems ??= []).push(issue("sample-failed"));
@@ -209,7 +226,7 @@ export class App<A, S> {
     const effect = suspend(() =>
       this.make(controller.signal, observe || onState ? register : undefined),
     );
-    const exit = runExit(
+    const exit = runExitUnchecked(
       effect,
       this.drain ? scheduler : { scheduler, signal: controller.signal },
     ).then((result) => {

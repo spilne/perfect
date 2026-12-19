@@ -164,12 +164,23 @@ test("release rejects missing and invalid credentials before installing dependen
   const workflow = Bun.YAML.parse(
     await readFile(join(root, ".github/workflows/release.yml"), "utf8"),
   ) as {
-    jobs: { release: { steps: Array<{ run?: string }> } };
+    on: { workflow_dispatch?: unknown };
+    jobs: {
+      credentials: { steps: Array<{ run?: string }> };
+      release: { needs: string; if: string };
+      "deploy-docs": { needs: string };
+    };
   };
-  const steps = workflow.jobs.release.steps;
+  expect(workflow.on).toHaveProperty("workflow_dispatch");
+  expect(workflow.jobs.release.needs).toBe("credentials");
+  expect(workflow.jobs.release.if).toBe(
+    "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
+  );
+  expect(workflow.jobs["deploy-docs"].needs).toBe("release");
+  const steps = workflow.jobs.credentials.steps;
   const check = steps.findIndex((step) => step.run?.includes("bun pm whoami"));
   expect(check).toBeGreaterThanOrEqual(0);
-  expect(steps.findIndex((step) => step.run?.includes("bun install"))).toBeGreaterThan(check);
+  expect(steps.filter((step) => step.run)).toHaveLength(1);
   const script = steps[check]!.run!;
   for (const token of ["", "expired", "valid"]) {
     const result = Bun.spawnSync(

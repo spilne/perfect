@@ -4,9 +4,21 @@ import type {
   PartitionLifecycle,
 } from "@spilne/perfect-core/connect";
 import type { SubscriptionMonitor } from "./subscription-monitor.js";
+import { KafkaError } from "./kafka-error.js";
 import { PartitionProgress } from "./partition-progress.js";
 import type { KafkaOffset, TopicName } from "./brands.js";
 import type { KafkaConsumer, KafkaOffsetCommit } from "./kafka-types.js";
+
+function generationRejected(error: unknown): boolean {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  if (error.code === "PLT_KFK_PROTOCOL" && "apiId" in error)
+    return error.apiId === "ILLEGAL_GENERATION" || error.apiId === "UNKNOWN_MEMBER_ID";
+  return (
+    "type" in error &&
+    ((error.code === 22 && error.type === "ILLEGAL_GENERATION") ||
+      (error.code === 25 && error.type === "UNKNOWN_MEMBER_ID"))
+  );
+}
 
 interface SubscriptionOptions {
   readonly consumer: KafkaConsumer;
@@ -26,6 +38,7 @@ export class AckSubscriptionLifecycle {
     }
   >();
   stopped = false;
+  private fenced = false;
   private commitTimer: ReturnType<typeof setInterval> | undefined;
   private flushPromise: Promise<void> | null = null;
   private closePromise: Promise<void> | null = null;
@@ -102,6 +115,7 @@ export class AckSubscriptionLifecycle {
       previousOffset,
       isCurrent: () =>
         !this.stopped &&
+        !this.fenced &&
         !this.revoking.has(partition) &&
         this.deliveries.get(partition) === records,
       acknowledge: () => {
@@ -126,7 +140,7 @@ export class AckSubscriptionLifecycle {
   }
 
   flushCommits(): Promise<void> {
-    if (!this.options.autoCommit) return Promise.resolve();
+    if (!this.options.autoCommit || this.fenced) return Promise.resolve();
     if (this.flushPromise) return this.flushPromise;
     this.flushPromise = (async () => {
       // Keep a failed request intact for retry. Drain again after an
@@ -146,10 +160,33 @@ export class AckSubscriptionLifecycle {
           partitions: offsets.map((row) => row.partition),
           code: typeof code === "string" || typeof code === "number" ? code : undefined,
         });
+        // The broker rejected our membership. A later close must never
+        // submit this generation's offsets using a newly acquired identity.
+        const errors: unknown[] =
+          error instanceof AggregateError && code === "PLT_KFK_RESPONSE" ? error.errors : [error];
+        if (errors.some(generationRejected)) {
+          this.fenced = true;
+          this.pendingCommit = null;
+          this.deliveries.clear();
+          this.options.monitor?.record({
+            kind: "lost",
+            generation: this.activeGeneration,
+            partitions: [...this.activePartitions],
+          });
+          if (errors.every(generationRejected))
+            throw new KafkaError({
+              topic: this.options.topic,
+              operation: "topic.commit.fenced",
+              cause: error,
+            });
+        }
         throw error;
       } finally {
         if (started !== undefined)
-          this.options.monitor?.commit(performance.now() - started, this.pendingCommit === null);
+          this.options.monitor?.commit(
+            performance.now() - started,
+            !this.fenced && this.pendingCommit === null,
+          );
       }
     })().finally(() => {
       this.flushPromise = null;
@@ -225,6 +262,8 @@ export class AckSubscriptionLifecycle {
         await this.options.consumer.disconnect();
       } catch (cause) {
         if (failure === undefined) failure = cause;
+        else if (this.fenced)
+          failure = new AggregateError([failure, cause], "Commit fenced and disconnect failed");
       }
       if (failure !== undefined) throw failure;
     })();

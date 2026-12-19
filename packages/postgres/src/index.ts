@@ -49,3 +49,9 @@ export {
   type PgPartitionedStateBackendConfig,
 } from "./lib/pg-partitioned-state-backend.js";
 export { createTopologyStateTable, topologyState } from "./lib/pg-state-schema.js";
+export {
+  PgLeasePool,
+  LeaseLost,
+  type PgLease,
+  type PgLeasePoolConfig,
+} from "./lib/pg-lease-pool.js";

@@ -35,7 +35,7 @@ export interface KafkaRecoveryOptions {
 }
 
 function transient(error: KafkaError): boolean {
-  return transientCause(error.cause);
+  return error.operation === "topic.commit.fenced" || transientCause(error.cause);
 }
 
 function transientCause(cause: unknown): boolean {
@@ -53,7 +53,11 @@ function transientCause(cause: unknown): boolean {
   if ("canRetry" in cause) return cause.canRetry === true;
   // KafkaJS 2.2.4 throws a plain Error during disconnected metadata lookups.
   if (cause instanceof Error && cause.message === "Broker not connected") return true;
-  if (cause instanceof AggregateError && "code" in cause && cause.code === "PLT_KFK_MULTIPLE")
+  if (
+    cause instanceof AggregateError &&
+    "code" in cause &&
+    (cause.code === "PLT_KFK_MULTIPLE" || cause.code === "PLT_KFK_RESPONSE")
+  )
     return cause.errors.length > 0 && cause.errors.every(transientCause);
   return (
     "code" in cause &&
@@ -88,28 +92,34 @@ export class KafkaWorkerBuilder<T> {
       workerInterval("commitIntervalMs", options.commitIntervalMs);
   }
 
-  monitor(options: KafkaWorkerMonitorOptions): this {
+  private copy(options = this.options): KafkaWorkerBuilder<T> {
+    const next = new KafkaWorkerBuilder(this.topic, options);
+    next.recovery = this.recovery;
+    next.monitoring = this.monitoring;
+    return next;
+  }
+
+  monitor(options: KafkaWorkerMonitorOptions): KafkaWorkerBuilder<T> {
     if (options.intervalMs !== undefined) workerInterval("monitor.intervalMs", options.intervalMs);
     if (options.stallAfterMs !== undefined)
       workerInterval("monitor.stallAfterMs", options.stallAfterMs);
-    this.monitoring = options;
-    return this;
+    const next = this.copy();
+    next.monitoring = { ...options };
+    return next;
   }
 
-  recover(options: KafkaRecoveryOptions = {}): this {
+  recover(options: KafkaRecoveryOptions = {}): KafkaWorkerBuilder<T> {
     workerInteger("recover.times", options.times ?? 5, { min: 0 });
     const delay = workerInterval("recover.initialDelayMs", options.initialDelayMs ?? 500);
     workerInterval("recover.maxDelayMs", options.maxDelayMs ?? 30000, delay);
-    this.recovery = { ...options };
-    return this;
+    const next = this.copy();
+    next.recovery = { ...options };
+    return next;
   }
 
   /** Run up to this many partitions concurrently, preserving order within each. */
   parallel(concurrency: number) {
-    const worker = new KafkaWorkerBuilder(this.topic, { ...this.options, concurrency });
-    worker.recovery = this.recovery;
-    worker.monitoring = this.monitoring;
-    return worker;
+    return this.copy({ ...this.options, concurrency });
   }
   adaptive(options: AdaptiveOptions) {
     const controller = new AdaptiveConcurrency(options);
@@ -141,7 +151,7 @@ export class KafkaWorkerBuilder<T> {
     input: DurationInput,
     register?: RegisterMetrics,
   ): DrainingWorker<T, Throws<KafkaError>, KafkaRecordMetadata> {
-    const timeoutMs = resolveMs(input);
+    const timeoutMs = workerInterval("drainOn", resolveMs(input));
     return {
       handle: (handler) =>
         WorkerDrain.run(signal, timeoutMs, (gate) => this.runWorker(handler, gate, register)),
@@ -163,7 +173,7 @@ export class KafkaWorkerBuilder<T> {
     const recovery = this.recovery;
     if (!monitor && !register) return this.execute(handler, recovery, gate);
     return suspend(() => {
-      const stats = new WorkerStats();
+      const stats = new WorkerStats(this.options.concurrency ?? 1);
       let latest: KafkaWorkerHealth | undefined;
       let closed = false;
       register?.(() => ({
@@ -172,6 +182,7 @@ export class KafkaWorkerBuilder<T> {
         ackFailures: latest?.commitFailures ?? 0,
         commits: latest?.commits,
         rebalances: latest?.rebalances,
+        rebalanceStorm: latest?.rebalanceStorm,
         stalled: latest?.partitions.some((p) => p.stalled),
         backlog: latest?.backlog ?? null,
         sampleError: latest?.sampleError,
@@ -237,6 +248,7 @@ export class KafkaWorkerBuilder<T> {
               !handlerErrors.has(error) &&
               (error.operation === "topic.subscribe" ||
                 error.operation === "topic.commit" ||
+                error.operation === "topic.commit.fenced" ||
                 (index > 0 && error.operation === "topic.unsubscribe")) &&
               when(error),
           );

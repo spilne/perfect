@@ -126,3 +126,10 @@ a label. `handle.health()` reports lifecycle and sampled degradation,
 `handle.metrics()` reads local counters and `handle.diagnostics()` combines
 them with elapsed time. These reads issue no network requests. Broker lag,
 stalls and backlog require a configured monitor. Plain effects have null metrics.
+
+`perfect.worker.saturated_ms` measures how long all configured handler slots
+have been continuously occupied. It resets when a slot frees up. After one
+minute the app reports `capacity-stalled`. Compare this with backlog, expected
+handler duration and pool wait times. `perfect.kafka.rebalance_storm` is 1
+when a subscription reports at least three rebalances in the last minute.
+These are diagnostic signals. Neither triggers an automatic restart.

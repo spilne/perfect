@@ -6,6 +6,8 @@ import {
   sync,
   FiberDiagnostics,
   Queue,
+  Pool,
+  uninterruptible,
   all,
   async,
   awaitFiber,
@@ -97,4 +99,95 @@ test("a dump flags retained scoped releases without exposing the resource", asyn
     monitor.stop();
   }
   expect(releases).toBe(1);
+});
+
+test("diagnostics distinguish blocked producers, idle consumers, masked work and slow cleanup", () => {
+  const monitor = FiberDiagnostics.start({
+    waitAfter: 0,
+    finalizerAfter: 0,
+    maxScopeFinalizers: 0,
+  });
+  const scheduler = new SyncScheduler();
+  const full = runSync(Queue.bounded<number>(1));
+  const empty = runSync(Queue.bounded<number>(1));
+  const release = runSync(Queue.bounded<number>(1));
+  const pool = runSync(
+    Pool.make({ size: 1, acquire: succeed(1), release: () => succeed(undefined) }),
+  );
+  let resumeMasked!: () => void;
+  const fibers = [
+    runFiber(
+      full
+        .offer(1)
+        .flatMap(() => full.offer(2))
+        .orDie(),
+      scheduler,
+    ),
+    runFiber(empty.take().orDie(), scheduler),
+    runFiber(pool.use(() => pool.use(() => succeed(1))).orDie(), scheduler),
+    runFiber(
+      scoped(acquireRelease(succeed(1), () => succeed(undefined)).flatMap(() => sleep(60000))),
+      scheduler,
+    ),
+    runFiber(succeed(1).ensuring(release.take().orDie().asVoid()), scheduler),
+    runFiber(
+      uninterruptible(
+        async<void>((resume) => {
+          resumeMasked = () => resume(succeed(undefined));
+        }, "masked computation"),
+      ),
+      scheduler,
+    ),
+  ];
+  try {
+    scheduler.flush();
+    expect(
+      monitor
+        .issues()
+        .map(({ reason }) => reason)
+        .sort(),
+    ).toEqual(["long-wait", "pool-wait", "queue-backpressure", "scope-growth", "slow-finalizer"]);
+    expect(monitor.waitingFor("0ms").length).toBe(6);
+    expect(monitor.dump()).toContain("finalizing=");
+  } finally {
+    resumeMasked();
+    runSync(release.offer(1).orDie());
+    for (const fiber of fibers) fiber.interrupt();
+    scheduler.flush();
+    monitor.stop();
+  }
+});
+
+test("alerts report each continuous wait once and isolate callback errors", async () => {
+  expect(() => FiberDiagnostics.start({ interval: 0 })).toThrow();
+  expect(() => FiberDiagnostics.start({ waitAfter: -1 })).toThrow();
+  const reports: string[] = [];
+  const monitor = FiberDiagnostics.start({
+    interval: 1,
+    waitAfter: 0,
+    onIssue: ({ reason }) => {
+      reports.push(reason);
+      throw new Error("telemetry unavailable");
+    },
+  });
+  const scheduler = new SyncScheduler();
+  const queue = runSync(Queue.bounded<number>(1));
+  const producer = runFiber(
+    queue
+      .offer(1)
+      .flatMap(() => queue.offer(2))
+      .orDie(),
+    scheduler,
+  );
+  try {
+    scheduler.flush();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(reports).toEqual(["queue-backpressure"]);
+    monitor.stop();
+    expect(monitor.issues()).toEqual([]);
+  } finally {
+    monitor.stop();
+    producer.interrupt();
+    scheduler.flush();
+  }
 });

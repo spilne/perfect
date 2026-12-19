@@ -1,3 +1,5 @@
+import { StepScheduler } from "./step-scheduler";
+import { runFiberUnchecked } from "./run-unchecked";
 import { describe, expect, test } from "bun:test";
 import {
   Cause,
@@ -465,3 +467,52 @@ test("callback driver reports the failed phase and refuses a second invocation",
     expect(operations).toBe(Number(began));
   }
 });
+
+for (const phase of ["queued", "ready"]) {
+  test(`cancelling a ${phase} transaction rolls back checkout without entering its body`, async () => {
+    const granted = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const checkout = Promise.withResolvers<void>();
+    const outcome = Promise.withResolvers<string>();
+    const tx = Transactor.fromCallback({
+      kind: "queued",
+      transaction: async (work: (handle: number) => Promise<void>) => {
+        started.resolve();
+        await checkout.promise;
+        try {
+          const finished = work(1);
+          granted.resolve();
+          await finished;
+          outcome.resolve("commit");
+        } catch (error) {
+          outcome.resolve("rollback");
+          throw error;
+        }
+      },
+      onError: (phase) => phase,
+    });
+    const scheduler = new StepScheduler();
+    let ran = false;
+    const fiber = runFiberUnchecked(
+      tx.transact(
+        sync(() => {
+          ran = true;
+        }),
+      ),
+      scheduler,
+    );
+    scheduler.flush();
+    await started.promise;
+    if (phase === "ready") {
+      checkout.resolve();
+      await granted.promise;
+      expect(fiber.status).toBe("ready");
+    }
+    fiber.interrupt();
+    scheduler.flush();
+    expect(fiber.result).toMatchObject({ ok: false, cause: { _tag: "Interrupt" } });
+    checkout.resolve();
+    expect(await outcome.promise).toBe("rollback");
+    expect(ran).toBe(false);
+  });
+}

@@ -215,3 +215,39 @@ test("handoff waits for a commit and close waits for the handoff", async () => {
   await Promise.all([commit, tracker.settle(), close]);
   expect(events).toEqual(["commit", "accepted", "revoke", "disconnect"]);
 });
+
+test("a rejected generation fences the entire old prefix, including later completions", async () => {
+  const generation = Object.assign(new Error("illegal generation"), {
+    code: "PLT_KFK_PROTOCOL",
+    apiId: "ILLEGAL_GENERATION",
+  });
+  for (const errors of [[generation], [generation, new Error("unauthorized")]]) {
+    const response = Object.assign(new AggregateError(errors), { code: "PLT_KFK_RESPONSE" });
+    const commits: KafkaOffsetCommit[][] = [];
+    const lifecycle = new AckSubscriptionLifecycle({
+      topic: TopicName("orders"),
+      autoCommit: true,
+      consumer: {
+        async connect() {},
+        async subscribe() {},
+        async disconnect() {},
+        async commitOffsets(rows) {
+          commits.push(rows);
+          throw response;
+        },
+      },
+    });
+    lifecycle.deliver(PartitionId(0), KafkaOffset("1")).acknowledge();
+    const late = lifecycle.deliver(PartitionId(1), KafkaOffset("9"));
+    if (errors.length === 1)
+      await expect(lifecycle.flushCommits()).rejects.toMatchObject({
+        operation: "topic.commit.fenced",
+        cause: response,
+      });
+    else await expect(lifecycle.flushCommits()).rejects.toBe(response);
+    expect(late.isCurrent()).toBe(false);
+    late.acknowledge();
+    await lifecycle.close();
+    expect(commits).toHaveLength(1);
+  }
+});

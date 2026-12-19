@@ -137,7 +137,7 @@ export function retryAllCause<A, S>(
   const { shouldRetry, times, delayMs = 0, backoff = "fixed", maxDelayMs = 30_000 } = opts;
 
   function attempt(remaining: number, current: number): Eff<A, S> {
-    return new Suspend(Op.CatchAll, eff, (cause: Cause) => {
+    return new Suspend(Op.Retry, eff, (cause: Cause) => {
       if (remaining <= 0) return new Suspend(Op.Fail, cause, null);
       if (!shouldRetry(cause)) return new Suspend(Op.Fail, cause, null);
       const waitEff = current > 0 ? sleep(current) : succeed(undefined);

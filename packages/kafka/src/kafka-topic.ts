@@ -12,6 +12,7 @@
 // one native Stream chunk.
 // ---------------------------------------------------------------------------
 
+import { withAdmin } from "./with-admin.js";
 import { tryPromise, succeed, sync } from "@spilne/perfect-core";
 import type { Eff, Throws } from "@spilne/perfect-core";
 import { Chunk, type EmitResult, Stream } from "@spilne/perfect-core/stream";
@@ -32,7 +33,6 @@ import type {
   Partition,
 } from "@spilne/perfect-core/connect";
 import type {
-  KafkaAdmin,
   KafkaClient,
   KafkaConsumer,
   KafkaConsumerOptions,
@@ -161,10 +161,20 @@ export class KafkaTopic<T>
     return this._partitions ?? 1;
   }
 
+  private async openProducer(): Promise<KafkaProducer> {
+    const producer = this.kafka.producer();
+    try {
+      await producer.connect();
+      return producer;
+    } catch (cause) {
+      await producer.disconnect();
+      throw cause;
+    }
+  }
+
   private connectedProducer(): Promise<KafkaProducer> {
     if (this.producer === undefined) {
-      const producer = this.kafka.producer();
-      const ready = producer.connect().then(() => producer);
+      const ready = this.openProducer();
       this.producer = ready;
       // A failed connect is forgotten, so the next publish tries again.
       ready.catch(() => {
@@ -502,8 +512,8 @@ export class KafkaTopic<T>
       return this.kafka.setGroupOffsets({ groupId: params.group, topic: this.topic, partitions });
     }
     const consumer = this.kafka.consumer({ groupId: params.group });
-    await consumer.connect();
     try {
+      await consumer.connect();
       await consumer.commitOffsets(
         partitions.map((position) => ({ topic: this.topic, ...position })),
       );
@@ -788,21 +798,6 @@ export class KafkaTopic<T>
     const producer = this.producer;
     this.producer = undefined;
     if (producer !== undefined) await (await producer).disconnect();
-  }
-}
-
-// Connect an admin client, use it, and always disconnect it, even when
-// `use` throws. (Before, a throw left the client connected.)
-async function withAdmin<A>(
-  kafka: KafkaClient,
-  use: (admin: KafkaAdmin) => Promise<A>,
-): Promise<A> {
-  const admin = kafka.admin();
-  await admin.connect();
-  try {
-    return await use(admin);
-  } finally {
-    await admin.disconnect();
   }
 }
 
