@@ -86,27 +86,23 @@ The config form takes:
 
 ## Fluent retry policies
 
-Use a shared policy when several operations need the same retry budget.
+The warehouse returns 503 twice before the stock check succeeds. Retry
+only that status so a permanent error such as 403 surfaces immediately.
 
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-policy-fluent -->
 
 ```ts
-import { eff, fail, Retry } from "@spilne/perfect-core";
+import { succeed, fail, sync, Retry } from "@spilne/perfect-core";
 
-calls = 0;
 const policy = Retry.exponential(5)
   .limit(4)
   .withFullJitter()
-  .whenError((e: string) => e !== "fatal");
+  .whenError((status: number) => status === 503);
 
-const flaky2 = eff(function* () {
-  calls++;
-  if (calls < 3) yield* fail("transient");
-  return "recovered";
-});
-
-console.log(await flaky2.retry(policy).orDie().run()); // → "recovered"
-console.log(calls); // → 3
+let attempts = 0;
+const loadStock = sync(() => ++attempts).flatMap((n) => (n < 3 ? fail(503) : succeed("In stock")));
+console.log(await loadStock.retry(policy).orDie().run()); // → "In stock"
+console.log(attempts); // → 3
 ```
 
 <!-- @end -->

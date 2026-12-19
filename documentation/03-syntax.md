@@ -5,21 +5,8 @@ that reads a cart, checks stock and builds an order from both results,
 use `eff(function* () { ... })` and name each value with `yield*`. You can
 call a chained effect from a generator and return either style from a service.
 
-Each native bind resumes on the current fiber. Long synchronous chains
-still yield to the scheduler so another fiber can request cancellation.
-Use `yield* fail(error)` for expected failures. Throwing a new exception
-from the generator body produces a defect. A `finally` block can yield
-cleanup effects before the original failure propagates.
-
-If generator overhead shows up in a profile, compare the same path with
-`.flatMap` or the compiler plugin. See the
-[`bench/await-vs-flatmap-vs-dollar.md`](../packages/core/bench/await-vs-flatmap-vs-dollar.md).
-
-| Style | Build step? | Relative cost | Best for |
-|---|---|---|---|
-| Composed `.flatMap` | none | lowest | hot loops |
-| `eff(function*)` (recommended) | none | generator dispatch per bind | most code |
-| `eff(($) => ...)` (rewriter) | SWC/Bun plugin | compiles to method chains | readability without generator dispatch |
+Start with method chains. Both chains and generators work in plain
+TypeScript. The optional `eff($)` shorthand needs a compiler plugin.
 
 ## Composed `.flatMap`
 
@@ -45,7 +32,9 @@ With several dependent steps, a generator can make the order easier to read.
 
 ## Generator — `eff(function*)`
 
-The recommended default. Uses `yield*` to extract values from effects.
+JavaScript uses `function*` to declare a generator. Perfect drives it
+one step at a time. In `const a = yield* succeed(10)`, the step produces
+`10` and assigns it to `a`. You can keep using method chains if you prefer.
 
 <!-- @embed packages/core/examples/03-generator-syntax.ts#gen-basic -->
 
@@ -169,6 +158,24 @@ const one = succeed(1).flatMap((a) => succeed(a + 1));
 const two = eff(function* () { return (yield* one) * 10; });
 two.runSync(); // 20
 ```
+
+## Execution and performance
+
+Each native bind resumes on the current fiber. Long synchronous chains
+still yield to the scheduler so another fiber can request cancellation.
+Use `yield* fail(error)` for expected failures. Throwing a new exception
+from the generator body produces a defect. A `finally` block can yield
+cleanup effects before the original failure propagates.
+
+If generator overhead shows up in a profile, compare the same path with
+`.flatMap` or the compiler plugin. See the
+[`bench/await-vs-flatmap-vs-dollar.md`](../packages/core/bench/await-vs-flatmap-vs-dollar.md).
+
+| Style | Build step? | Relative cost | Best for |
+|---|---|---|---|
+| Composed `.flatMap` | none | lowest | hot loops |
+| `eff(function*)` | none | generator dispatch per bind | several dependent steps |
+| `eff(($) => ...)` (rewriter) | SWC/Bun plugin | compiles to method chains | readability without generator dispatch |
 
 ## Pitfalls
 

@@ -137,23 +137,22 @@ Child fibers are tied to their parent by default. Interrupting the parent
 also interrupts its children. Keep operations sharing a single
 [transaction handle](./02-effects.md#transactions) sequential.
 
-### Array form — `all([a, b, c])` → tuple
+### Keep results in input order
+
+Shipping takes longer to calculate than the subtotal. The amounts below
+are in cents. Even though the subtotal finishes first, shipping stays in
+the first slot.
 
 <!-- @embed packages/core/examples/07-concurrency.ts#all-parallel -->
 
 ```ts
-import { succeed, sleep, all } from "@spilne/perfect-core";
+import { sleep, all } from "@spilne/perfect-core";
 
-// all() runs effects in parallel and collects their results.
-const results = await all([
-  sleep(10).flatMap(() => succeed("a")),
-  sleep(20).flatMap(() => succeed("b")),
-  sleep(30).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-
-console.log(results); // → ["a", "b", "c"]
+const shipping = sleep(20).map(() => 800);
+const subtotal = sleep(5).map(() => 2400);
+const [delivery, items] = await all([shipping, subtotal]).run();
+console.log(delivery); // → 800
+console.log(items); // → 2400
 ```
 
 <!-- @end -->
@@ -185,21 +184,21 @@ propagate its failure. Use `awaitFiber(fiber)` to inspect its `Exit` instead.
 
 ## Race
 
-`a.race(b)` — fluent two-way race. The first effect to **settle** wins,
-whether it succeeds or fails: its value or its failure is the race's outcome.
-The losers are interrupted, and the race returns only once they have finished,
-finalizers included:
+A slow stock check can hold up the product page. Give it a deadline
+and show a fallback if the deadline wins. Swap the delays to see what
+happens when inventory responds in time.
+
+`race` takes the first success or failure, interrupts the other work and
+waits for cleanup.
 
 <!-- @embed packages/core/examples/07-concurrency.ts#race-method -->
 
 ```ts
-import { succeed, sleep, race } from "@spilne/perfect-core";
+import { sleep, race } from "@spilne/perfect-core";
 
-// .race(other) — fluent two-way race. The first to settle wins.
-const fast = sleep(10).flatMap(() => succeed("fast"));
-const slow = sleep(50).flatMap(() => succeed("slow"));
-
-console.log(await fast.race(slow).orDie().run()); // → "fast"
+const inventory = sleep(50).map(() => "In stock");
+const deadline = sleep(10).map(() => "Check availability at checkout");
+console.log(await inventory.race(deadline).run()); // → "Check availability at checkout"
 ```
 
 <!-- @end -->
@@ -209,17 +208,11 @@ For 3+ effects, use the variadic form:
 <!-- @embed packages/core/examples/07-concurrency.ts#race-variadic -->
 
 ```ts
-import { succeed, sleep, race } from "@spilne/perfect-core";
+import { sleep, race } from "@spilne/perfect-core";
 
-// race([...]) — variadic form for 3+ effects.
-const winner = await race([
-  sleep(30).flatMap(() => succeed("a")),
-  sleep(10).flatMap(() => succeed("b")),
-  sleep(20).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-console.log(winner); // → "b"
+const mirror = (region: string, latency: number) => sleep(latency).map(() => region);
+const winner = await race([mirror("east", 30), mirror("west", 10), mirror("central", 20)]).run();
+console.log(winner); // → "west"
 ```
 
 <!-- @end -->

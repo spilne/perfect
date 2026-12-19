@@ -43,20 +43,15 @@ assertEq(callsFlat, 3);
 // <<< example
 
 // >>> example: retry-policy-fluent
-calls = 0;
 const policy = Retry.exponential(5)
   .limit(4)
   .withFullJitter()
-  .whenError((e: string) => e !== "fatal");
+  .whenError((status: number) => status === 503);
 
-const flaky2 = eff(function* () {
-  calls++;
-  if (calls < 3) yield* fail("transient");
-  return "recovered";
-});
-
-assertEq(await flaky2.retry(policy).orDie().run(), "recovered");
-assertEq(calls, 3);
+let attempts = 0;
+const loadStock = sync(() => ++attempts).flatMap((n) => (n < 3 ? fail(503) : succeed("In stock")));
+assertEq(await loadStock.retry(policy).orDie().run(), "In stock");
+assertEq(attempts, 3);
 // <<< example
 
 // >>> example: retry-on-cause-only

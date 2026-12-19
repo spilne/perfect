@@ -104,13 +104,31 @@ in an isolated worker directly inside this guide. You can also
 [open it in StackBlitz](https://stackblitz.com/fork/github/spilne/perfect/tree/main/templates/stackblitz?title=Perfect%20Playground),
 which installs the published npm package.
 
-## Three syntactic styles
+## Combine two steps
 
-Use `.map` for a pure transformation and `.flatMap` when the next step
-returns an effect. Switch to a generator when later steps need several
-earlier values. The following examples compute the same result.
+Use `.map` when a step returns a value and `.flatMap` when it returns
+another effect. Both work in plain TypeScript.
 
-### Generator (recommended — no build step)
+<!-- @embed packages/core/examples/01-hello.ts#hello-flatmap -->
+
+```ts
+import { succeed } from "@spilne/perfect-core";
+
+const price = succeed(14);
+const quantity = succeed(3);
+
+const subtotal = price.flatMap((amount) => quantity.map((count) => amount * count));
+
+console.log(subtotal.runSync()); // → 42
+```
+
+<!-- @end -->
+
+::: details Optional generator syntax for the same subtotal
+
+`function*` is a JavaScript generator. Inside `eff`, read
+`const price = yield* ...` as “run this step and give me its value”.
+Perfect runs both steps when you call `runSync()`.
 
 <!-- @embed packages/core/examples/01-hello.ts#hello-generator -->
 
@@ -128,46 +146,9 @@ console.log(total.runSync()); // → 42
 
 <!-- @end -->
 
-### Chaining with `.flatMap`
-
-<!-- @embed packages/core/examples/01-hello.ts#hello-flatmap -->
-
-```ts
-import { succeed } from "@spilne/perfect-core";
-
-const price = succeed(14);
-const quantity = succeed(3);
-
-const subtotal = price.flatMap((amount) => quantity.map((count) => amount * count));
-
-console.log(subtotal.runSync()); // → 42
-```
-
-<!-- @end -->
-
-### `eff($)` source syntax (requires a compiler plugin)
-
-```ts
-const program = eff(($) => {
-  const price = $(succeed(14));
-  const quantity = $(succeed(3));
-  return price * quantity;
-});
-```
-
-::: details Set up the optional compiler
-
-```bash
-bun add @spilne/perfect-swc-plugin   # SWC WASM plugin — compiles eff(($) => …) in Next.js/Vite/SWC builds
-bun add @spilne/perfect-transform    # Bun-plugin rewriter — eff(($) => …) and for { x <- e } yield under Bun
-```
-
-This form is rewritten at build time into the composed `.flatMap` chain. Use
-the canonical [`@spilne/perfect-swc-plugin`](../packages/swc-plugin/) in SWC-based
-builds, or [`@spilne/perfect-transform`](../packages/transform/) for Bun preload and
-the experimental `for { ... } yield` syntax.
-
 :::
+
+The [syntax guide](./03-syntax.md) also covers the optional compiler plugin.
 
 ## Running
 

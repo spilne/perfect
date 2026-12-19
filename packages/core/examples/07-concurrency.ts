@@ -32,36 +32,23 @@ assertEq(await forkExample.orDie().run(), 42);
 // <<< example
 
 // >>> example: race-method
-// .race(other) — fluent two-way race. The first to settle wins.
-const fast = sleep(10).flatMap(() => succeed("fast"));
-const slow = sleep(50).flatMap(() => succeed("slow"));
-
-assertEq(await fast.race(slow).orDie().run(), "fast");
+const inventory = sleep(50).map(() => "In stock");
+const deadline = sleep(10).map(() => "Check availability at checkout");
+assertEq(await inventory.race(deadline).run(), "Check availability at checkout");
 // <<< example
 
 // >>> example: race-variadic
-// race([...]) — variadic form for 3+ effects.
-const winner = await race([
-  sleep(30).flatMap(() => succeed("a")),
-  sleep(10).flatMap(() => succeed("b")),
-  sleep(20).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-assertEq(winner, "b");
+const mirror = (region: string, latency: number) => sleep(latency).map(() => region);
+const winner = await race([mirror("east", 30), mirror("west", 10), mirror("central", 20)]).run();
+assertEq(winner, "west");
 // <<< example
 
 // >>> example: all-parallel
-// all() runs effects in parallel and collects their results.
-const results = await all([
-  sleep(10).flatMap(() => succeed("a")),
-  sleep(20).flatMap(() => succeed("b")),
-  sleep(30).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-
-assertEq(results, ["a", "b", "c"]);
+const shipping = sleep(20).map(() => 800);
+const subtotal = sleep(5).map(() => 2400);
+const [delivery, items] = await all([shipping, subtotal]).run();
+assertEq(delivery, 800);
+assertEq(items, 2400);
 // <<< example
 
 // >>> example: all-object

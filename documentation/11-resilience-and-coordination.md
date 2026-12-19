@@ -210,7 +210,11 @@ console.log(file); // → "report.csv"
 
 ## CircuitBreaker
 
-A breaker has three states (`cb.state`):
+The carrier is offline. After two failed shipping quotes, the third
+shopper gets an immediate fallback. Check the request count to see how
+many calls reached the carrier.
+
+::: details How the breaker opens and recovers
 
 - `"closed"`: calls run normally. After `failureThreshold` failures in a
   row, the breaker opens.
@@ -221,23 +225,24 @@ A breaker has three states (`cb.state`):
   goes back to `"open"` and the timer starts over. Other calls made during the trial fail with
   `CircuitOpen`.
 
+:::
+
 <!-- @embed packages/core/examples/14-primitives.ts#circuit-breaker -->
 
 ```ts
-import { succeed, CircuitBreaker, type Eff, type Throws } from "@spilne/perfect-core";
+import { fail, sync, CircuitBreaker } from "@spilne/perfect-core";
 
-// 3-state breaker — Closed → Open after `failureThreshold` failures.
-// While Open, calls reject fast with typed `CircuitOpen` error.
-const cb = CircuitBreaker.make<string>({
-  failureThreshold: 3,
-  resetTimeoutMs: 1000,
-});
+const breaker = CircuitBreaker.make<string>({ failureThreshold: 2, resetTimeoutMs: 30_000 });
+let requests = 0;
+const shipping = sync(() => ++requests).flatMap(() => fail("Carrier offline"));
+const quote = breaker
+  .protect(shipping)
+  .catch((error) => sync(() => (typeof error === "string" ? error : "Try again later")));
 
-// Wrap any effect with .protect()
-const safeCall = (n: number): Eff<number, Throws<string | { _tag: "CircuitOpen" }>> =>
-  cb.protect(succeed(n * 2));
-
-console.log(await safeCall(21).orDie().run()); // → 42
+console.log(await quote.run()); // → "Carrier offline"
+console.log(await quote.run()); // → "Carrier offline"
+console.log(await quote.run()); // → "Try again later"
+console.log(requests); // → 2
 ```
 
 <!-- @end -->
@@ -262,7 +267,7 @@ up every fiber and fill memory with waiting calls.
 <!-- @embed packages/core/examples/14-primitives.ts#bulkhead -->
 
 ```ts
-import { eff, succeed, sleep, fork, join, all, Bulkhead, Deferred } from "@spilne/perfect-core";
+import { eff, sleep, fork, join, all, Bulkhead, Deferred } from "@spilne/perfect-core";
 
 // At most 2 calls run at once and 1 may wait; the next one is turned away
 // at once with a typed BulkheadFull instead of piling up.
@@ -305,7 +310,7 @@ should query the DB").
 <!-- @embed packages/core/examples/14-primitives.ts#singleflight -->
 
 ```ts
-import { eff, sleep, all, Singleflight } from "@spilne/perfect-core";
+import { sleep, all, Singleflight } from "@spilne/perfect-core";
 
 // Deduplicate concurrent calls with the same key — leader runs the work
 // once, followers wait and receive the same result.
@@ -314,8 +319,7 @@ let fetchCount = 0;
 const fetchUser = (id: number) =>
   sf.do(
     `user:${id}`,
-    eff(function* () {
-      yield* sleep(10);
+    sleep(10).map(() => {
       fetchCount++;
       return { id, name: `user-${id}` };
     }),
@@ -384,24 +388,17 @@ console.log(queries); // → [["c1", "c2"]]
 
 ## RateLimiter
 
-Three strategies — `slidingWindow`, `fixedWindow`, `tokenBucket`. Each
-has fail-fast (`tryAcquire` / `acquire`) and blocking (`acquireWaiting`)
-modes.
+Ten emails are ready to send. The bucket starts with five tokens, so
+only five can go out immediately. Use `tryAcquire` to decide which ones
+to defer, or `acquireWaiting` to wait for a token.
 
 <!-- @embed packages/core/examples/14-primitives.ts#rate-limiter -->
 
 ```ts
-import { eff, RateLimiter } from "@spilne/perfect-core";
+import { all, RateLimiter } from "@spilne/perfect-core";
 
-// Three strategies. tryAcquire returns boolean; acquireWaiting blocks.
-const rl = await RateLimiter.tokenBucket({ limit: 5, windowMs: 1000 }).orDie().run();
-
-// Try 10 acquires — first 5 succeed, rest get false
-const attempts = await eff(function* () {
-  const results: boolean[] = [];
-  for (let i = 0; i < 10; i++) results.push(yield* rl.tryAcquire);
-  return results;
-})
+const emails = await RateLimiter.tokenBucket({ limit: 5, windowMs: 60_000 }).orDie().run();
+const attempts = await all(Array.from({ length: 10 }, () => emails.tryAcquire))
   .orDie()
   .run();
 console.log(attempts.filter(Boolean).length); // → 5
@@ -428,38 +425,19 @@ console.log(attempts.filter(Boolean).length); // → 5
 
 ## Latch
 
-`CountDownLatch` — N parties decrement, awaiters release when count hits
-zero. Single-shot.
+Open the store once both the catalog and checkout are ready. Each
+service calls `countDown` once. The launch waits for the second signal.
 
 <!-- @embed packages/core/examples/14-primitives.ts#latch -->
 
 ```ts
-import { eff, sync, sleep, fork, join, Latch } from "@spilne/perfect-core";
+import { Latch } from "@spilne/perfect-core";
 
-// CountDownLatch — N parties decrement, awaiters release when count hits 0.
-const events: string[] = [];
-await eff(function* () {
-  const ready = yield* Latch.make({ count: 3 });
-
-  // Awaiter blocks until the 3 parties have arrived
-  const watcher = yield* fork(
-    ready.await.flatMap(() =>
-      sync(() => {
-        events.push("released");
-      }),
-    ),
-  );
-
-  // Three workers count down at different times
-  yield* fork(sleep(10).flatMap(() => ready.countDown));
-  yield* fork(sleep(20).flatMap(() => ready.countDown));
-  yield* fork(sleep(30).flatMap(() => ready.countDown));
-
-  yield* join(watcher);
-})
-  .orDie()
-  .run();
-console.log(events); // → ["released"]
+const ready = await Latch.make({ count: 2 }).run();
+const launch = ready.await.map(() => "Store open").run();
+await ready.countDown.run();
+await ready.countDown.run();
+console.log(await launch); // → "Store open"
 ```
 
 <!-- @end -->
@@ -480,28 +458,13 @@ multi-phase tests.
 <!-- @embed packages/core/examples/14-primitives.ts#barrier -->
 
 ```ts
-import { eff, sleep, fork, join, Barrier } from "@spilne/perfect-core";
+import { all, Barrier } from "@spilne/perfect-core";
 
-// CyclicBarrier — N parties block until all have arrived, then all proceed.
-const arrived: number[] = [];
-await eff(function* () {
-  const barrier = yield* Barrier.make({ parties: 3 });
-  const party = (n: number) =>
-    eff(function* () {
-      yield* sleep(n * 5); // each party arrives at different times
-      yield* barrier.await; // blocks until all 3 are here
-      arrived.push(n);
-    });
-  const f1 = yield* fork(party(1));
-  const f2 = yield* fork(party(2));
-  const f3 = yield* fork(party(3));
-  yield* join(f1);
-  yield* join(f2);
-  yield* join(f3);
-})
-  .orDie()
-  .run();
-console.log(arrived.sort()); // → [1, 2, 3]
+const workers = ["east", "west", "central"];
+const barrier = await Barrier.make({ parties: workers.length }).run();
+const start = (name: string) => barrier.await.map(() => name);
+const started = await all(workers.map(start)).run();
+console.log(started); // → ["east", "west", "central"]
 ```
 
 <!-- @end -->

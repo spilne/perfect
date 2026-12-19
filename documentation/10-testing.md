@@ -69,20 +69,14 @@ the sleep. Run with `provide(eff, Clock, testClock)`.
 <!-- @embed packages/core/examples/12-testing.ts#test-clock -->
 
 ```ts
-import { eff, sleep, provide, Clock, TestClock } from "@spilne/perfect-core";
+import { sleep, provide, Clock, TestClock } from "@spilne/perfect-core";
 
-// TestClock gives virtual time — `sleep` doesn't wait, you advance manually.
 const clock = new TestClock();
-const program = eff(function* () {
-  const start = clock.now(); // 0
-  yield* sleep(1000); // would be 1s in real time
-  return clock.now() - start;
-});
-
-const result = provide(program, Clock, clock).run(); // a Promise, started now
-await tick(); // let the program reach its sleep
-clock.advance(1000); // fire the sleep
-// 1000ms elapsed in virtual time, ~0ms real
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const reminder = sleep(1000).map(() => clock.now());
+const result = provide(reminder, Clock, clock).run();
+await tick();
+clock.advance(1000);
 console.log(await result); // → 1000
 ```
 
@@ -110,28 +104,12 @@ Seeded PRNG for reproducibility:
 <!-- @embed packages/core/examples/12-testing.ts#test-random -->
 
 ```ts
-import { eff, provide, Random, TestRandom } from "@spilne/perfect-core";
+import { provide, Random, TestRandom } from "@spilne/perfect-core";
 
-// TestRandom — seeded for reproducibility.
-const seeded = new TestRandom(42);
-const guess = await provide(
-  eff(function* () {
-    const r = yield* Random.get;
-    return yield* r.nextInt(100);
-  }),
-  Random,
-  seeded,
-).run();
-// Deterministic output for seed=42 — re-running gives the same number.
-const second = await provide(
-  eff(function* () {
-    const r = yield* Random.get;
-    return yield* r.nextInt(100);
-  }),
-  Random,
-  new TestRandom(42),
-).run();
-console.log(guess); // → second
+const draw = Random.get.flatMap((random) => random.nextInt(100));
+const first = await provide(draw, Random, new TestRandom(42)).run();
+const replay = await provide(draw, Random, new TestRandom(42)).run();
+console.log(first === replay); // → true
 ```
 
 <!-- @end -->
@@ -154,21 +132,12 @@ Captures `log` / `warn` / `error` calls instead of writing to stdout:
 <!-- @embed packages/core/examples/12-testing.ts#test-console -->
 
 ```ts
-import { eff, provide, Console, TestConsole } from "@spilne/perfect-core";
+import { provide, Console, TestConsole } from "@spilne/perfect-core";
 
-// TestConsole captures log output instead of writing to stdout.
 const captured = new TestConsole();
-await provide(
-  eff(function* () {
-    const c = yield* Console.get;
-    yield* c.log("hello");
-    yield* c.log("world");
-    return undefined;
-  }),
-  Console,
-  captured,
-).run();
-console.log(captured.logs()); // → ["hello", "world"]
+const notify = Console.get.flatMap((output) => output.log("Order shipped"));
+await provide(notify, Console, captured).run();
+console.log(captured.logs()); // → ["Order shipped"]
 ```
 
 <!-- @end -->

@@ -104,6 +104,11 @@ A shopper orders a mug and some tea. The mug is available, but the tea is
 sold out. The first reservation must roll back when the second fails.
 Use `Transactor.memory()` to exercise that rule without a database.
 
+This example uses a JavaScript generator to keep the reservations in
+order. Read `yield* reserve("mug")` as “reserve the mug before moving on”.
+If either step fails, the transaction rolls back. See the
+[syntax guide](./03-syntax.md) for the equivalent way to chain steps.
+
 <!-- @embed packages/core/examples/18-storefront.ts#reserve-stock -->
 
 ```ts
