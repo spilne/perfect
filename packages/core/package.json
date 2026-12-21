@@ -80,7 +80,7 @@
     "bench": "bun run bench/index.ts"
   },
   "devDependencies": {
-    "effect": "^4.1.0",
+    "effect": "^4.2.1",
     "mitata": "^1.0.34"
   }
 }
