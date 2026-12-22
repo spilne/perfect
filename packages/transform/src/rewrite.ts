@@ -252,7 +252,7 @@ function findForComprehension(source: string, mask: string, from: number): Splic
     // nested regions inside the body desugar first
     const body = rewriteEffBlocks(source.slice(braceStart + 1, braceEnd));
     const stmts = parseForStatements(body, lineOf(source, match.index));
-    const value = rewriteEffBlocks(stripLineComments(yieldExpr).trim());
+    const value = rewriteEffBlocks(stripComments(yieldExpr).trim());
     if (!value) throw invalid("expected an expression after yield");
     const desugared = desugarForStatements(stmts, value.startsWith("{") ? `(${value})` : value);
     if (!desugared) throw invalid("expected a bind such as x <- effect");
@@ -385,7 +385,8 @@ function extractExpression(source: string, mask: string, start: number): string 
       continue;
     }
 
-    if (depth === 0 && (ch === "\n" || ch === ";" || ch === ",")) break;
+    if (depth === 0 && (ch === ";" || ch === ",")) break;
+    if (depth === 0 && ch === "\n" && !expressionContinues(source, start, i)) break;
 
     i++;
   }
@@ -443,10 +444,7 @@ function findDollarBlock(source: string, mask: string, from: number): Splice | n
     // nested regions inside the body desugar first
     const body = rewriteEffBlocks(source.slice(blockStart, blockEnd));
     const stmts = parseDollarStatements(body, lineOf(source, match.index));
-    if (stmts.length === 0) continue;
-
     const desugared = desugarDollarStatements(stmts);
-    if (!desugared) continue;
 
     return { start: match.index, end: fullEnd, replacement: desugared };
   }
@@ -467,9 +465,83 @@ function isBalanced(fragment: string): boolean {
   return depth === 0;
 }
 
-// Standalone `$` outside identifiers (template interpolations are masked out).
+// Standalone `$` outside identifiers, including inside `${…}` interpolations.
 function mentionsDollar(fragment: string): boolean {
-  return /(^|[^\w$])\$($|[^\w${])/.test(maskCode(fragment));
+  const mask = maskCode(fragment);
+  if (/(^|[^\w$])\$($|[^\w${])/.test(mask)) return true;
+  return interpolations(fragment).some(mentionsDollar);
+}
+
+// The code inside each `${…}` of the template literals in a comment-free fragment.
+function interpolations(fragment: string): string[] {
+  const found: string[] = [];
+  let i = 0;
+  while (i < fragment.length) {
+    const ch = fragment[i]!;
+    if (ch === "/") {
+      i = Math.max(i + 1, regexEnd(fragment, i));
+    } else if (ch === '"' || ch === "'") {
+      i = skipString(fragment, i);
+    } else if (ch === "`") {
+      const end = skipString(fragment, i);
+      for (let j = i + 1; j < end; j++) {
+        if (fragment[j] === "\\") j++;
+        else if (fragment[j] === "$" && fragment[j + 1] === "{") {
+          const close = findMatchingBraceRaw(fragment, j + 1);
+          if (close === -1) break;
+          found.push(fragment.slice(j + 2, close));
+          j = close;
+        }
+      }
+      i = end;
+    } else {
+      i++;
+    }
+  }
+  return found;
+}
+
+// True when the statement has a `return` that would leave the eff block,
+// rather than one belonging to a nested function or method.
+function hasEarlyReturn(code: string): boolean {
+  const mask = maskCode(code);
+  const functionBraces: boolean[] = [];
+  for (const match of mask.matchAll(/[{}]|(?<![.\w$])return(?![\w$])(?!\s*:)/g)) {
+    if (match[0] === "{") functionBraces.push(opensFunctionBody(mask.slice(0, match.index)));
+    else if (match[0] === "}") functionBraces.pop();
+    else if (!functionBraces.includes(true)) return true;
+  }
+  return false;
+}
+
+function opensFunctionBody(before: string): boolean {
+  const head = before.trimEnd();
+  if (head.endsWith("=>") || /\)\s*:\s*[\w$.<>[\]|& ,]+$/.test(head)) return true;
+  if (!head.endsWith(")")) return false;
+  let depth = 0;
+  for (let i = head.length - 1; i >= 0; i--) {
+    if (head[i] === ")") depth++;
+    else if (head[i] === "(" && --depth === 0) {
+      return !/\b(?:if|for|while|switch|catch|with|for\s+await)\s*$/.test(head.slice(0, i));
+    }
+  }
+  return false;
+}
+
+// The `=` that separates a declaration's pattern from its initializer — not
+// the one in `=>`, a comparison, or a nested default value.
+function initializerStart(declaration: string): number {
+  const mask = maskCode(declaration);
+  let depth = 0;
+  for (let i = 0; i < mask.length; i++) {
+    const ch = mask[i]!;
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    else if (ch === "=" && depth === 0) {
+      if (mask[i + 1] !== ">" && mask[i + 1] !== "=" && !"=!<".includes(mask[i - 1]!)) return i;
+    }
+  }
+  return -1;
 }
 
 function parseDollarStatements(body: string, blockLine: number): DollarStmt[] {
@@ -503,7 +575,7 @@ function parseDollarStatements(body: string, blockLine: number): DollarStmt[] {
       continue;
     }
 
-    const returnMatch = trimmed.match(/^return\s+([\s\S]+?)\s*;?\s*$/);
+    const returnMatch = trimmed.match(/^return(?![\w$])\s*([\s\S]+?)\s*;?\s*$/);
     if (returnMatch) {
       const expr = returnMatch[1]!;
       const inner = expr.match(/^\$\(([\s\S]+)\)$/);
@@ -522,12 +594,25 @@ function parseDollarStatements(body: string, blockLine: number): DollarStmt[] {
       continue;
     }
 
+    // A named function or class has to stay visible to the statements after
+    // it, so it is bound like any other declaration.
+    const named = trimmed.match(
+      /^(?:async\s+)?(?:function(?![\w$])\s*\*?|class(?![\w$]))\s*([A-Za-z_$][\w$]*)/,
+    );
+    if (named && !mentionsDollar(trimmed)) {
+      stmts.push({ kind: "let", pattern: named[1]!, expr: trimmed.replace(/;$/, "") });
+      continue;
+    }
+
     // pure declaration (no $) — must NOT be sync-wrapped as a statement:
     // the binding would be scoped inside the sync arrow, invisible to the
     // rest of the block. Compile to sync(() => expr).flatMap((name) => rest).
-    const letMatch = trimmed.match(/^(?:const|let|var)\s+([\s\S]+?)\s*=\s*([\s\S]+?)\s*;?\s*$/);
-    if (letMatch && !mentionsDollar(letMatch[2]!)) {
-      const declMask = maskCode(letMatch[2]!);
+    const declaration = trimmed.match(/^(?:const|let|var)\s+([\s\S]+?)\s*;?\s*$/)?.[1];
+    if (declaration && !mentionsDollar(declaration)) {
+      const equals = initializerStart(declaration);
+      const pattern = equals === -1 ? declaration : declaration.slice(0, equals).trim();
+      const expr = equals === -1 ? "undefined" : declaration.slice(equals + 1).trim();
+      const declMask = maskCode(expr);
       let depth = 0;
       let topComma = false;
       for (const ch of declMask) {
@@ -535,13 +620,15 @@ function parseDollarStatements(body: string, blockLine: number): DollarStmt[] {
         else if (ch === ")" || ch === "]" || ch === "}") depth--;
         else if (ch === "," && depth === 0) topComma = true;
       }
-      if (topComma) {
+      const uninitializedList =
+        equals === -1 && !/^[A-Za-z_$][\w$]*\s*!?(?::[\s\S]*)?$/.test(declaration);
+      if (topComma || uninitializedList) {
         throw new RewriteError(
           `multi-declarator statements are not supported inside eff(($) => …) (line ~${blockLine}) — split into separate const declarations`,
           trimmed,
         );
       }
-      stmts.push({ kind: "let", pattern: letMatch[1]!.trim(), expr: letMatch[2]!.trim() });
+      stmts.push({ kind: "let", pattern, expr });
       continue;
     }
 
@@ -557,15 +644,21 @@ function parseDollarStatements(body: string, blockLine: number): DollarStmt[] {
       );
     }
 
+    if (hasEarlyReturn(trimmed)) {
+      throw new RewriteError(
+        `\`return\` inside a statement is not supported in eff(($) => …) (line ~${blockLine}) — ` +
+          `it would not leave the block. Make the return the last statement, e.g. with a ternary`,
+        trimmed,
+      );
+    }
+
     stmts.push({ kind: "raw", code: trimmed });
   }
 
   return stmts;
 }
 
-function desugarDollarStatements(stmts: DollarStmt[]): string | null {
-  if (stmts.length === 0) return null;
-
+function desugarDollarStatements(stmts: DollarStmt[]): string {
   function desugar(index: number): string {
     if (index >= stmts.length) return "succeed(undefined)";
     const stmt = stmts[index]!;
@@ -587,32 +680,58 @@ function desugarDollarStatements(stmts: DollarStmt[]): string | null {
     }
   }
 
-  return desugar(0);
+  const result = desugar(0);
+  // A bare `$(a || b)` replaces the whole eff(…) call, so a following `.map`
+  // must not bind to only part of it.
+  return /^[\w$.]+(\([\s\S]*\))?$/.test(result) && isBalanced(result) ? result : `(${result})`;
 }
 
 // ── Statement splitting (mask-aware) ───────────────────────────────
 
-// Line comments must not survive into statements — desugared output is
-// single-line, so a trailing `// …` would swallow the generated code.
-function stripLineComments(fragment: string): string {
+// Comments must not survive into statements — desugared output is often on
+// one line, so a trailing `// …` would swallow the generated code.
+function stripComments(fragment: string): string {
   let out = "";
   let i = 0;
   while (i < fragment.length) {
     const ch = fragment[i]!;
+    let end = i + 1;
     if (ch === '"' || ch === "'" || ch === "`") {
-      const end = skipString(fragment, i);
-      out += fragment.slice(i, end);
-      i = end;
-      continue;
-    }
-    if (ch === "/" && fragment[i + 1] === "/") {
+      end = skipString(fragment, i);
+    } else if (ch === "/" && fragment[i + 1] === "/") {
       while (i < fragment.length && fragment[i] !== "\n") i++;
       continue;
+    } else if (ch === "/" && fragment[i + 1] === "*") {
+      const close = fragment.indexOf("*/", i + 2);
+      i = close === -1 ? fragment.length : close + 2;
+      out += " ";
+      continue;
+    } else if (ch === "/") {
+      end = Math.max(end, regexEnd(fragment, i));
     }
-    out += ch;
-    i++;
+    out += fragment.slice(i, end);
+    i = end;
   }
   return out;
+}
+
+// Follows JavaScript's rule that a line break does not end an expression when
+// either side of it obviously needs the other.
+function joinsLines(previous: string, next: string): boolean {
+  if (/(?:=>|[=*&|?:.%^<]|(?<!\+)\+|(?<!-)-)$/.test(previous)) return true;
+  if (previous === "return") return false;
+  if (/^[([`]/.test(next)) return !previous.endsWith("}");
+  return /^(?:\.|\?|:|\+(?!\+)|-(?!-)|[*%&|^=<>/]|(?:instanceof|in|as|satisfies|else|catch|finally)(?![\w$]))/.test(
+    next,
+  );
+}
+
+function expressionContinues(source: string, start: number, newline: number): boolean {
+  const gap = /(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*/y;
+  gap.lastIndex = newline;
+  gap.test(source);
+  const next = source.slice(gap.lastIndex, gap.lastIndex + 16);
+  return joinsLines(stripComments(source.slice(start, newline)).trimEnd(), next);
 }
 
 function splitStatements(body: string): string[] {
@@ -620,18 +739,30 @@ function splitStatements(body: string): string[] {
   const stmts: string[] = [];
   let start = 0;
   let depth = 0;
+  let afterSemicolon = true;
+
+  function push(end: number, endsWithSemicolon: boolean): void {
+    const stmt = stripComments(body.slice(start, end)).trim();
+    if (stmt) {
+      const previous = stmts.at(-1);
+      if (!afterSemicolon && previous !== undefined && joinsLines(previous, stmt)) {
+        stmts[stmts.length - 1] = `${previous}\n${stmt}`;
+      } else {
+        stmts.push(stmt);
+      }
+    }
+    if (stmt || endsWithSemicolon) afterSemicolon = endsWithSemicolon;
+  }
 
   for (let i = 0; i < mask.length; i++) {
     const ch = mask[i]!;
     if (ch === "(" || ch === "[" || ch === "{") depth++;
     else if (ch === ")" || ch === "]" || ch === "}") depth--;
     else if (depth === 0 && (ch === "\n" || ch === ";")) {
-      const stmt = stripLineComments(body.slice(start, i)).trim();
-      if (stmt) stmts.push(stmt);
+      push(i, ch === ";");
       start = i + 1;
     }
   }
-  const last = stripLineComments(body.slice(start)).trim();
-  if (last) stmts.push(last);
+  push(body.length, false);
   return stmts;
 }
