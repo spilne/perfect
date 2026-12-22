@@ -52,15 +52,20 @@ export class RedisChannel<T>
     target: string;
     pattern: boolean;
   }): Stream<T, Throws<RedisError>> {
-    const pubsub = RedisPubSub.make({
-      redis: this.redis,
-      channel: this.channel,
-      codec: this.codec,
-      bufferCapacity: this.bufferCapacity,
-    });
-    const subscription = params.pattern ? pubsub.subscribePattern(params.target) : pubsub.subscribe;
+    // Each run of the stream gets its own pubsub: a shut down one stays shut.
+    return Stream.suspend(() => {
+      const pubsub = RedisPubSub.make({
+        redis: this.redis,
+        channel: this.channel,
+        codec: this.codec,
+        bufferCapacity: this.bufferCapacity,
+      });
+      const subscription = params.pattern
+        ? pubsub.subscribePattern(params.target)
+        : pubsub.subscribe;
 
-    return this.flattenSubscription(subscription).onFinalize(pubsub.shutdown());
+      return this.flattenSubscription(subscription).onFinalize(pubsub.shutdown());
+    });
   }
 
   private flattenSubscription(

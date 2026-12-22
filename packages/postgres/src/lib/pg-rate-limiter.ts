@@ -55,7 +55,8 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
     this.db = config.db;
     this.key = config.key;
     this.limit = config.limit;
-    this.windowMs = config.windowMs;
+    // Timestamps are whole milliseconds (BIGINT).
+    this.windowMs = Math.ceil(config.windowMs);
     this.table = config.table ?? "perfect_rate_limit";
     this.tableSql = sql.identifier(this.table);
     this.setupPromise = this._setup();
@@ -142,15 +143,16 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
     });
   }
 
-  private async _activeStats(): Promise<{ count: number; oldest: number | null }> {
+  private async _activeStats(): Promise<{ count: number; oldest: number | null; now: number }> {
     await this._ensureReady();
     const rows = await execRaw(
       this.db,
-      sql`SELECT COUNT(*) AS cnt, MIN(ts) AS oldest FROM ${this.tableSql} WHERE key = ${this.key} AND ts > (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT - ${this.windowMs}`,
+      sql`SELECT COUNT(*) AS cnt, MIN(ts) AS oldest, (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT AS now FROM ${this.tableSql} WHERE key = ${this.key} AND ts > (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT - ${this.windowMs}`,
     );
     return {
       count: Number(rows[0]?.cnt ?? 0),
       oldest: rows[0]?.oldest != null ? Number(rows[0].oldest) : null,
+      now: Number(rows[0]?.now ?? Date.now()),
     };
   }
 
@@ -217,7 +219,7 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
       const d = slidingWindowDecision({
         count: s.count,
         oldestTs: s.oldest,
-        now: Date.now(),
+        now: s.now,
         limit: this.limit,
         windowMs: this.windowMs,
       });
