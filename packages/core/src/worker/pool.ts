@@ -276,9 +276,16 @@ export class WorkerPool {
         this.pending.delete(task.id);
         continue;
       }
+      try {
+        this.workers[index]!.postMessage({ id: task.id, fnSource: task.fnSource, arg: task.arg });
+      } catch (error) {
+        // The argument can't be copied to a worker.
+        this.pending.delete(task.id);
+        task.reject(error instanceof Error ? error.message : String(error));
+        continue;
+      }
       task.worker = index;
       this.load[index]!++;
-      this.workers[index]!.postMessage({ id: task.id, fnSource: task.fnSource, arg: task.arg });
     }
   }
 

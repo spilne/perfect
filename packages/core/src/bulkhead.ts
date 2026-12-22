@@ -20,6 +20,7 @@ import {
   succeed,
   suspend,
   sync,
+  uninterruptibleMask,
 } from "./constructors.js";
 import { Waiter, WaiterList } from "./internal/waiter-list.js";
 
@@ -71,33 +72,43 @@ class InProcessBulkhead implements Bulkhead {
   }
 
   protect<A, S>(eff: Eff<A, S>): Eff<A, S | Throws<BulkheadFull>> {
-    return suspend(() => {
-      if (this.line.length === 0 && this.active < this.options.maxConcurrent) {
-        return this.run(this.takeSlotNow(), eff);
-      }
-      if (this.line.length >= this.maxQueued) return fail(this.full("queue full"));
-      // Join the line right now, not once the wait starts: a slot freed in
-      // between must still come to this call.
-      const turn = this.line.push(new Turn());
-      const { maxWaitMs } = this.options;
-      const wait =
-        maxWaitMs === undefined
-          ? this.waitFor(turn)
-          : race([
-              this.waitFor(turn),
-              sleep(maxWaitMs).flatMap(() => fail(this.full("waited too long"))),
-            ]);
-      // Not getting the slot (too late, or interrupted) means leaving the
-      // line, or passing on a slot that has arrived after all.
-      const slot = onExit(wait, (exit) =>
-        sync(() => {
-          if (exit._tag === "Success") return;
-          if (turn.granted) this.freeSlot();
-          else this.line.remove(turn);
-        }),
-      );
-      return this.run(slot, eff);
-    }) as Eff<A, S | Throws<BulkheadFull>>;
+    // Masked so that no interrupt lands between claiming a slot or a place in
+    // line and installing the finalizer that gives it back.
+    return uninterruptibleMask((restore) =>
+      suspend(() => {
+        const run = () =>
+          ensuring(
+            restore(eff),
+            sync(() => this.freeSlot()),
+          );
+        if (this.line.length === 0 && this.active < this.options.maxConcurrent) {
+          this.active += 1;
+          return run();
+        }
+        if (this.line.length >= this.maxQueued) return fail(this.full("queue full"));
+        // Join the line right now, not once the wait starts: a slot freed in
+        // between must still come to this call.
+        const turn = this.line.push(new Turn());
+        const { maxWaitMs } = this.options;
+        const wait =
+          maxWaitMs === undefined
+            ? this.waitFor(turn)
+            : race([
+                this.waitFor(turn),
+                sleep(maxWaitMs).flatMap(() => fail(this.full("waited too long"))),
+              ]);
+        // Not getting the slot (too late, or interrupted) means leaving the
+        // line, or passing on a slot that has arrived after all.
+        const slot = onExit(restore(wait), (exit) =>
+          sync(() => {
+            if (exit._tag === "Success") return;
+            if (turn.granted) this.freeSlot();
+            else this.line.remove(turn);
+          }),
+        );
+        return slot.flatMap(run);
+      }),
+    ) as Eff<A, S | Throws<BulkheadFull>>;
   }
 
   get running(): Eff<number, never> {
@@ -106,25 +117,6 @@ class InProcessBulkhead implements Bulkhead {
 
   get queued(): Eff<number, never> {
     return sync(() => this.line.length);
-  }
-
-  /** Run `eff` once `slot` is ours, and give the slot back when it ends. */
-  private run<A, S, S2>(slot: Eff<void, S2>, eff: Eff<A, S>): Eff<A, S | S2> {
-    return slot.flatMap(() =>
-      ensuring(
-        eff,
-        sync(() => this.freeSlot()),
-      ),
-    ) as Eff<A, S | S2>;
-  }
-
-  // Slots are handed over through resume, so a fiber interrupted before it
-  // starts running gives its slot back (see `async`).
-  private takeSlotNow(): Eff<void, never> {
-    return async<void>((resume) => {
-      this.active += 1;
-      resume(succeed(undefined) as never, () => this.freeSlot());
-    }) as Eff<void, never>;
   }
 
   private waitFor(turn: Turn): Eff<void, never> {

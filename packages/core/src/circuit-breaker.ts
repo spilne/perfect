@@ -84,6 +84,10 @@ class InProcessCircuitBreaker<E> implements CircuitBreaker<E> {
   // that was just recovering got hit by the whole backlog.
   private probeInFlight = false;
 
+  // Advances on every state change, so a call that started before the change
+  // does not count when it finishes late.
+  private generation = 0;
+
   constructor(private readonly opts: CircuitBreakerOptions<E>) {}
 
   get state(): Eff<CircuitState, never> {
@@ -109,10 +113,19 @@ class InProcessCircuitBreaker<E> implements CircuitBreaker<E> {
           if (this.probeInFlight) return fail(this.openError());
           this.probeInFlight = true;
         }
+        const generation = this.generation;
+        const isCurrent = () => generation === this.generation;
         const guarded = eff
-          .flatMap((value: A) => sync(() => this.recordSuccess()).map(() => value))
+          .flatMap((value: A) =>
+            sync(() => {
+              if (isCurrent()) this.recordSuccess();
+              return value;
+            }),
+          )
           .catch((e) =>
-            sync(() => this.recordFailure(e as E, clock.now())).flatMap(() => fail(e)),
+            sync(() => {
+              if (isCurrent()) this.recordFailure(e as E, clock.now());
+            }).flatMap(() => fail(e)),
           ) as Eff<A, S | Throws<E>>;
         // However the probe ends (success, failure, defect, interrupt), the
         // next call may probe again if we are still half-open.
@@ -120,7 +133,8 @@ class InProcessCircuitBreaker<E> implements CircuitBreaker<E> {
           ? ensuring(
               guarded,
               sync(() => {
-                this.probeInFlight = false;
+                // A reset() may have let a newer probe start since.
+                if (isCurrent()) this.probeInFlight = false;
               }),
             )
           : guarded;
@@ -132,6 +146,7 @@ class InProcessCircuitBreaker<E> implements CircuitBreaker<E> {
     return sync(() => {
       this.internal = { state: "closed", consecutiveFailures: 0, openedAt: 0 };
       this.probeInFlight = false;
+      this.generation++;
     });
   }
 
@@ -139,6 +154,8 @@ class InProcessCircuitBreaker<E> implements CircuitBreaker<E> {
     if (this.internal.state !== "open") return;
     if (now - this.internal.openedAt >= this.opts.resetTimeoutMs) {
       this.internal.state = "half-open";
+      this.probeInFlight = false;
+      this.generation++;
     }
   }
 
@@ -156,6 +173,7 @@ class InProcessCircuitBreaker<E> implements CircuitBreaker<E> {
   }
 
   private recordSuccess(): void {
+    if (this.internal.state !== "closed") this.generation++;
     this.internal.state = "closed";
     this.internal.consecutiveFailures = 0;
     this.internal.openedAt = 0;
@@ -166,12 +184,14 @@ class InProcessCircuitBreaker<E> implements CircuitBreaker<E> {
     if (this.internal.state === "half-open") {
       this.internal.state = "open";
       this.internal.openedAt = now;
+      this.generation++;
       return;
     }
     this.internal.consecutiveFailures++;
     if (this.internal.consecutiveFailures >= this.opts.failureThreshold) {
       this.internal.state = "open";
       this.internal.openedAt = now;
+      this.generation++;
     }
   }
 }

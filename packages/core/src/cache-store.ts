@@ -43,6 +43,9 @@ class InMemoryCacheStore<K, V> implements CacheStore<K, V> {
   private readonly entries = new Map<K, Entry<V>>();
   private readonly defaultTtl: number;
   private readonly maxSize: number;
+  // Expired entries are otherwise removed only when read. Dropping them each
+  // time the map doubles keeps the cost small on average.
+  private sweepAt = 64;
 
   constructor(opts: MemoryCacheStoreOptions = {}) {
     this.defaultTtl = opts.ttlMs ?? Infinity;
@@ -53,7 +56,7 @@ class InMemoryCacheStore<K, V> implements CacheStore<K, V> {
     return clockNow.map((now: number) => {
       const entry = this.entries.get(key);
       if (!entry) return undefined;
-      if (now > entry.expiresAt) {
+      if (now >= entry.expiresAt) {
         this.entries.delete(key);
         return undefined;
       }
@@ -68,6 +71,7 @@ class InMemoryCacheStore<K, V> implements CacheStore<K, V> {
     return clockNow.map((now: number) => {
       const ttl = ttlMs ?? this.defaultTtl;
       const expiresAt = ttl === Infinity ? Infinity : now + ttl;
+      this.sweep(now);
       this.entries.delete(key); // ensure insertion order = recency
       if (this.entries.size >= this.maxSize) {
         const oldest = this.entries.keys().next().value;
@@ -75,6 +79,14 @@ class InMemoryCacheStore<K, V> implements CacheStore<K, V> {
       }
       this.entries.set(key, { value, expiresAt });
     });
+  }
+
+  private sweep(now: number): void {
+    if (this.entries.size < this.sweepAt) return;
+    for (const [key, entry] of this.entries) {
+      if (now >= entry.expiresAt) this.entries.delete(key);
+    }
+    this.sweepAt = Math.max(64, this.entries.size * 2);
   }
 
   delete(key: K): Eff<void, never> {
@@ -87,7 +99,7 @@ class InMemoryCacheStore<K, V> implements CacheStore<K, V> {
     return clockNow.map((now: number) => {
       const entry = this.entries.get(key);
       if (!entry) return false;
-      if (now > entry.expiresAt) {
+      if (now >= entry.expiresAt) {
         this.entries.delete(key);
         return false;
       }

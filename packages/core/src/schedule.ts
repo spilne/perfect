@@ -101,9 +101,11 @@ export const Schedule = {
     const cron = typeof expression === "string" ? Cron.parse(expression, options) : expression;
     return {
       initial: undefined,
-      step: (_input, state, now = Date.now()) => {
-        const at = cron.next(now);
-        return { _tag: "Continue", delay: at - now, output: at, state };
+      // The state is the last scheduled time: a timer that fires a little
+      // early must not get the same time again.
+      step: (_input, last: number | undefined, now = Date.now()) => {
+        const at = cron.next(Math.max(now, last ?? now));
+        return { _tag: "Continue", delay: at - now, output: at, state: at };
       },
     };
   },
@@ -303,6 +305,9 @@ export function retryWith<A, S, In, Out = unknown>(
   const shouldRetry = opts.while;
   function loop(state: unknown, attempts: number): Eff<A, S> {
     return new Suspend(Op.Retry, eff, (cause: Cause): Eff<A, S> => {
+      if (Cause.isInterruptedOnly(cause)) {
+        return new Suspend(Op.Fail, cause, null) as Eff<never, S>;
+      }
       const error = Cause.firstFail(cause)?.value ?? Cause.firstDie(cause)?.value ?? cause;
       if (shouldRetry !== undefined && !shouldRetry(error)) {
         return new Suspend(Op.Fail, cause, null) as Eff<never, S>;
