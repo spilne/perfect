@@ -117,6 +117,11 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
             return [];
           }
           const decoded: Receipt<T, M>[] = [];
+          const held: Delivery<M>[] = [];
+          // Gives back what this read will not hand out. A managed stream's
+          // finalizer already returns the decoded ones.
+          const releaseFrom = (start: number) =>
+            release([...(managed ? [] : held), ...items.slice(start)]);
           for (const [index, item] of items.entries()) {
             let value: T;
             try {
@@ -126,8 +131,7 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
                 if (!broker.quarantine) throw new BrokerError(broker.name, "receive", cause);
                 await broker.quarantine({ body: item.body, metadata: item.metadata, cause });
               } catch (error) {
-                await release(items.slice(index));
-                if (!managed) await release(items.slice(0, index));
+                await releaseFrom(index);
                 throw error instanceof BrokerError
                   ? error
                   : new BrokerError(broker.name, "quarantine", error);
@@ -135,13 +139,13 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
               try {
                 await item.ack();
               } catch (error) {
-                await release(items.slice(index + 1));
+                await releaseFrom(index + 1);
                 throw new BrokerError(broker.name, "ack", error);
               }
               continue;
             }
             if (signal.aborted) {
-              await release(items.slice(index));
+              await releaseFrom(index);
               return [];
             }
             if (managed) pending.add(item);
@@ -164,6 +168,7 @@ export class BrokerQueue<T, M extends Metadata = Metadata>
             };
             if (managed && broker.renewEveryMs !== undefined) this.leases.set(receipt, item);
             decoded.push(receipt);
+            held.push(item);
           }
           return decoded;
         },

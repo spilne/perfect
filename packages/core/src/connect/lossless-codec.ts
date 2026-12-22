@@ -63,7 +63,9 @@ function encodeValue(value: unknown): unknown {
   }
   if (typeof value !== "object") return value; // string, boolean
 
-  if (value instanceof Date) return { __t: "date", v: value.toISOString() };
+  if (value instanceof Date) {
+    return { __t: "date", v: Number.isNaN(value.getTime()) ? null : value.toISOString() };
+  }
   if (value instanceof RegExp)
     return { __t: "regexp", v: { source: value.source, flags: value.flags } };
   if (value instanceof URL) return { __t: "url", v: value.href };
@@ -86,14 +88,15 @@ function encodeValue(value: unknown): unknown {
   // Plain object. If it happens to carry a `__t` key, escape the whole object
   // so the decoder treats it as a literal and doesn't try to hydrate it.
   if (isTagged(value)) {
-    const cloned: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) cloned[k] = encodeValue(v);
-    return { __t: "raw", v: cloned };
+    return { __t: "raw", v: mapValues(value, encodeValue) };
   }
 
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) out[k] = encodeValue(v);
-  return out;
+  return mapValues(value, encodeValue);
+}
+
+// fromEntries defines own properties, so a "__proto__" key stays a key.
+function mapValues(obj: object, f: (value: unknown) => unknown): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, f(v)]));
 }
 
 function decodeValue(value: unknown): unknown {
@@ -115,7 +118,7 @@ function decodeValue(value: unknown): unknown {
       case "bigint":
         return BigInt(value.v as string);
       case "date":
-        return new Date(value.v as string);
+        return new Date(value.v === null ? Number.NaN : (value.v as string));
       case "regexp": {
         const { source, flags } = value.v as { source: string; flags: string };
         return new RegExp(source, flags);
@@ -142,17 +145,11 @@ function decodeValue(value: unknown): unknown {
       case "raw":
         // Literal object that happens to have a __t field. Decode its inner
         // values but don't try to hydrate the outer object.
-        return decodePlainObject(value.v as Record<string, unknown>);
+        return mapValues(value.v as object, decodeValue);
     }
   }
 
-  return decodePlainObject(value as Record<string, unknown>);
-}
-
-function decodePlainObject(obj: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) out[k] = decodeValue(v);
-  return out;
+  return mapValues(value, decodeValue);
 }
 
 /**

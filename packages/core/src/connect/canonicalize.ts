@@ -80,29 +80,34 @@ function stringify(value: unknown, seen: WeakSet<object>): string {
     return `{"$error":{"name":${JSON.stringify(value.name)},"message":${JSON.stringify(value.message)}}}`;
   }
   if (value instanceof Map) {
-    assertUnseen(value, seen);
+    enter(value, seen);
     const entries = [...value.entries()]
       .map(([k, v]) => [stringify(k, seen), stringify(v, seen)] as const)
       // Sort by the canonicalized key so insertion order doesn't leak.
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const body = entries.map(([k, v]) => `[${k},${v}]`).join(",");
+    seen.delete(value);
     return `{"$map":[${body}]}`;
   }
   if (value instanceof Set) {
-    assertUnseen(value, seen);
+    enter(value, seen);
     const members = [...value.values()].map((v) => stringify(v, seen)).sort();
+    seen.delete(value);
     return `{"$set":[${members.join(",")}]}`;
   }
   if (Array.isArray(value)) {
-    assertUnseen(value, seen);
-    return `[${value.map((v) => stringify(v, seen)).join(",")}]`;
+    enter(value, seen);
+    const items = value.map((v) => stringify(v, seen)).join(",");
+    seen.delete(value);
+    return `[${items}]`;
   }
 
   // Plain object — sort keys so `{ a, b }` and `{ b, a }` hash the same.
   const obj = value as Record<string, unknown>;
-  assertUnseen(obj, seen);
+  enter(obj, seen);
   const keys = Object.keys(obj).sort();
   const body = keys.map((k) => `${JSON.stringify(k)}:${stringify(obj[k], seen)}`).join(",");
+  seen.delete(obj);
   return `{${body}}`;
 }
 
@@ -117,7 +122,8 @@ function encodeNumber(n: number): string {
   return JSON.stringify(n);
 }
 
-function assertUnseen(v: object, seen: WeakSet<object>): void {
+// `seen` holds the objects we are currently inside; meeting one again is a cycle.
+function enter(v: object, seen: WeakSet<object>): void {
   if (seen.has(v)) {
     throw new TypeError("canonicalJSON: cannot serialize cyclic structure");
   }
