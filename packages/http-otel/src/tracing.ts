@@ -97,7 +97,7 @@ export function tracingMiddleware(opts: TracingOptions = {}): HttpMiddleware {
     onError: (ctx, error) => {
       const span = spanByContext.get(ctx);
       if (!span) return;
-      const status = error._tag === "HttpStatusError" ? error.status : 0;
+      const status = "status" in error ? error.status : 0;
       if (status > 0) {
         span.setAttribute("http.response.status_code", status);
         span.setAttribute("http.status_code", status);

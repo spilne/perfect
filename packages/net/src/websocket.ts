@@ -159,6 +159,7 @@ function connectionOver<M>(
           cause: error,
         }),
       );
+      socket.close(4007, "bad message");
     }
   });
   socket.addEventListener("close", (event: CloseEvent) => {

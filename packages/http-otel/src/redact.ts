@@ -55,5 +55,5 @@ export function redactHeaders(
 export function redactUrl(url: string, includeQuery = false): string {
   const end = url.search(includeQuery ? /#/ : /[?#]/);
   const visible = end === -1 ? url : url.slice(0, end);
-  return visible.replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/]*@/i, "$1");
+  return visible.replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i, "$1");
 }

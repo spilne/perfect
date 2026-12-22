@@ -38,6 +38,11 @@ export class FrameReader {
 
   constructor(private readonly maxFrameBytes = DEFAULT_MAX_FRAME_BYTES) {}
 
+  /** Whether bytes of an unfinished frame are waiting for the rest. */
+  get midFrame(): boolean {
+    return this.buffered > 0 || this.expected !== undefined;
+  }
+
   /** Add bytes; returns every frame they complete. Throws FrameTooBig. */
   push(bytes: Uint8Array): Uint8Array[] {
     if (bytes.length > 0) {

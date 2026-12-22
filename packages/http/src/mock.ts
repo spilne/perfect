@@ -70,7 +70,10 @@ interface RegisteredRoute {
 }
 
 function pathMatches(matcher: string | RegExp, path: string): boolean {
-  return typeof matcher === "string" ? path === matcher : matcher.test(path);
+  if (typeof matcher === "string") return path === matcher;
+  // A /g or /y pattern remembers where its last match ended.
+  matcher.lastIndex = 0;
+  return matcher.test(path);
 }
 
 // Test whether an arbitrary value is a typed HttpClientError.

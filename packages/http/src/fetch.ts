@@ -15,11 +15,18 @@ import { type Eff, type Throws, fail, succeed, tryPromise } from "@spilne/perfec
 import {
   type HttpClientError,
   HttpParseError,
+  HttpNetworkError,
   HttpStatusError,
+  HttpTimeoutError,
   HttpUnknownError,
 } from "./errors.js";
 import { type ResponseParser } from "./response.js";
-import { type HttpRequestOptions, type HttpTransport, defaultTransport } from "./transport.js";
+import {
+  type HttpRequestOptions,
+  type HttpTransport,
+  DEFAULT_TIMEOUT_MS,
+  defaultTransport,
+} from "./transport.js";
 
 /** Transport override available on every request-taking function. */
 export interface WithTransport {
@@ -33,6 +40,25 @@ export type AcceptStatus = (status: number) => boolean;
 const DEFAULT_ACCEPT: AcceptStatus = (s) => s >= 200 && s < 300;
 
 const urlOf = (url: string | URL): string => (typeof url === "string" ? url : url.toString());
+
+export const isTimeout = (cause: unknown): boolean =>
+  cause instanceof DOMException && cause.name === "TimeoutError";
+
+export const bodyTimeout = (url: string, timeoutMs: number): HttpTimeoutError =>
+  new HttpTimeoutError({ url, timeoutMs, message: `Response body from ${url} timed out` });
+
+/** Only a SyntaxError means the body was bad; anything else means it never arrived. */
+function bodyError(params: {
+  url: string;
+  timeoutMs: number | undefined;
+  cause: unknown;
+  message: string;
+}): HttpClientError {
+  const { url, cause, message } = params;
+  if (isTimeout(cause)) return bodyTimeout(url, params.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  if (cause instanceof SyntaxError) return new HttpParseError({ url, cause, message });
+  return new HttpNetworkError({ url, cause, message: `Failed to read response body from ${url}` });
+}
 
 // ── Tier 1: raw fetch ─────────────────────────────────────────────
 
@@ -142,9 +168,10 @@ export function httpRequest<T, E = string>(
     .flatMap((response): Eff<unknown, Throws<HttpClientError>> =>
       tryPromise(
         () => response.json(),
-        (cause): HttpClientError =>
-          new HttpParseError({
+        (cause) =>
+          bodyError({
             url,
+            timeoutMs: options.timeoutMs,
             cause,
             message: `Failed to parse JSON from ${url}`,
           }),
@@ -177,9 +204,10 @@ export function httpRequestJson<E = string>(
   return httpFetchOk(options).flatMap((response) =>
     tryPromise(
       () => response.json(),
-      (cause): HttpClientError =>
-        new HttpParseError({
+      (cause) =>
+        bodyError({
           url,
+          timeoutMs: options.timeoutMs,
           cause,
           message: `Failed to parse JSON from ${url}`,
         }),
@@ -199,9 +227,10 @@ export function httpRequestText<E = string>(
   return httpFetchOk(options).flatMap((response) =>
     tryPromise(
       () => response.text(),
-      (cause): HttpClientError =>
-        new HttpParseError({
+      (cause) =>
+        bodyError({
           url,
+          timeoutMs: options.timeoutMs,
           cause,
           message: `Failed to read text from ${url}`,
         }),

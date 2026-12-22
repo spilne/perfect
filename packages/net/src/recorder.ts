@@ -58,12 +58,24 @@ export const Recorder = {
   ): Eff<{ connection: Connection<M>; transcript: Eff<Transcript<M>, never> }, never> {
     return currentClock.map((clock) => {
       const recorded: Recorded<M>[] = [];
-      const note = (direction: Recorded<M>["direction"], message: M) =>
-        recorded.push({ direction, atMs: clock.now(), message });
+      const note = (direction: Recorded<M>["direction"], message: M) => {
+        const entry = { direction, atMs: clock.now(), message };
+        recorded.push(entry);
+        return entry;
+      };
       return {
         connection: {
           remote: connection.remote,
-          send: (message) => connection.send(message).map(() => void note("sent", message)),
+          // Written down before sending: the reply can arrive while the send
+          // is still waiting for the socket to drain.
+          send: (message) =>
+            suspend(() => {
+              const entry = note("sent", message);
+              return connection.send(message).catch((error) => {
+                recorded.splice(recorded.indexOf(entry), 1);
+                return fail(error);
+              });
+            }),
           messages: connection.messages.tap((message) => void note("received", message)),
           close: connection.close,
         },
