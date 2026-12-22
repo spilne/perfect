@@ -8,27 +8,71 @@ export type Cause<E = unknown> =
 type FailNode<E> = { readonly _tag: "Fail"; readonly error: E };
 type DieNode = { readonly _tag: "Die"; readonly defect: unknown };
 
-function foldLeafs<E, B>(
-  c: Cause<E>,
-  onFail: (e: E) => B,
-  onDie: (d: unknown) => B,
-  onInterrupt: () => B,
-  combine: (a: B, b: B) => B,
+// Folds the tree bottom-up, left before right. It keeps its own stack because
+// a cause can be far deeper than the call stack allows: every failing sibling
+// or finalizer adds a level.
+function foldTree<E, B>(
+  cause: Cause<E>,
+  leaf: (leaf: Cause<E>) => B,
+  node: (node: Cause<E> & { readonly left: Cause<E> }, left: B, right: B) => B,
 ): B {
-  switch (c._tag) {
-    case "Fail":
-      return onFail(c.error);
-    case "Die":
-      return onDie(c.defect);
-    case "Interrupt":
-      return onInterrupt();
-    case "Both":
-    case "Then":
-      return combine(
-        foldLeafs(c.left, onFail, onDie, onInterrupt, combine),
-        foldLeafs(c.right, onFail, onDie, onInterrupt, combine),
+  if (cause._tag !== "Both" && cause._tag !== "Then") return leaf(cause);
+  const todo: Array<{ cause: Cause<E>; childrenDone: boolean }> = [{ cause, childrenDone: false }];
+  const results: B[] = [];
+  while (todo.length > 0) {
+    const { cause: next, childrenDone } = todo.pop()!;
+    if (next._tag !== "Both" && next._tag !== "Then") results.push(leaf(next));
+    else if (childrenDone) {
+      const right = results.pop()!;
+      const left = results.pop()!;
+      results.push(node(next, left, right));
+    } else {
+      todo.push(
+        { cause: next, childrenDone: true },
+        { cause: next.right, childrenDone: false },
+        { cause: next.left, childrenDone: false },
       );
+    }
   }
+  return results[0]!;
+}
+
+/**
+ * @internal Rebuild a cause leaf by leaf. A leaf mapped to null is dropped;
+ * null comes back when nothing is left.
+ */
+export function mapCauseLeaves<E, E2>(
+  cause: Cause<E>,
+  f: (leaf: Cause<E>) => Cause<E2> | null,
+): Cause<E2> | null {
+  return foldTree<E, Cause<E2> | null>(cause, f, (node, left, right) => {
+    if (left === null) return right;
+    if (right === null) return left;
+    const unchanged =
+      left === (node.left as unknown) && right === (node as { right?: unknown }).right;
+    return unchanged ? (node as unknown as Cause<E2>) : { _tag: node._tag as "Both", left, right };
+  });
+}
+
+// The first leaf, left to right, that `pick` accepts.
+function findLeaf<E, B>(cause: Cause<E>, pick: (leaf: Cause<E>) => B | null): B | null {
+  const todo: Cause<E>[] = [cause];
+  while (todo.length > 0) {
+    const next = todo.pop()!;
+    if (next._tag === "Both" || next._tag === "Then") todo.push(next.right, next.left);
+    else {
+      const found = pick(next);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+function forEachLeaf<E>(cause: Cause<E>, visit: (leaf: Cause<E>) => void): void {
+  findLeaf<E, never>(cause, (leaf) => {
+    visit(leaf);
+    return null;
+  });
 }
 
 export const Cause = {
@@ -48,116 +92,42 @@ export const Cause = {
   // tree queries
   failures: <E>(c: Cause<E>): E[] => {
     const out: E[] = [];
-    foldLeafs<E, void>(
-      c,
-      (e) => {
-        out.push(e);
-      },
-      () => {},
-      () => {},
-      () => {},
-    );
+    forEachLeaf(c, (leaf) => {
+      if (leaf._tag === "Fail") out.push(leaf.error);
+    });
     return out;
   },
 
   defects: <E>(c: Cause<E>): unknown[] => {
     const out: unknown[] = [];
-    foldLeafs<E, void>(
-      c,
-      () => {},
-      (d) => {
-        out.push(d);
-      },
-      () => {},
-      () => {},
-    );
+    forEachLeaf(c, (leaf) => {
+      if (leaf._tag === "Die") out.push(leaf.defect);
+    });
     return out;
   },
 
-  hasFail: <E>(c: Cause<E>): boolean =>
-    foldLeafs<E, boolean>(
-      c,
-      () => true,
-      () => false,
-      () => false,
-      (a, b) => a || b,
-    ),
+  hasFail: <E>(c: Cause<E>): boolean => Cause.firstFail(c) !== null,
 
-  hasDie: <E>(c: Cause<E>): boolean =>
-    foldLeafs<E, boolean>(
-      c,
-      () => false,
-      () => true,
-      () => false,
-      (a, b) => a || b,
-    ),
+  hasDie: <E>(c: Cause<E>): boolean => Cause.firstDie(c) !== null,
 
   hasInterrupt: <E>(c: Cause<E>): boolean =>
-    foldLeafs<E, boolean>(
-      c,
-      () => false,
-      () => false,
-      () => true,
-      (a, b) => a || b,
-    ),
+    findLeaf(c, (leaf) => (leaf._tag === "Interrupt" ? true : null)) !== null,
 
   // True iff the only leaves are Interrupt.
   isInterruptedOnly: <E>(c: Cause<E>): boolean =>
-    foldLeafs<E, boolean>(
-      c,
-      () => false,
-      () => false,
-      () => true,
-      (a, b) => a && b,
-    ),
+    findLeaf(c, (leaf) => (leaf._tag === "Interrupt" ? null : true)) === null,
 
   // Drop Interrupt leaves; returns null if the whole tree collapses to interrupts.
-  stripInterrupts: <E>(c: Cause<E>): Cause<E> | null => {
-    switch (c._tag) {
-      case "Fail":
-        return c;
-      case "Die":
-        return c;
-      case "Interrupt":
-        return null;
-      case "Both":
-      case "Then": {
-        const l = Cause.stripInterrupts(c.left);
-        const r = Cause.stripInterrupts(c.right);
-        if (l === null) return r;
-        if (r === null) return l;
-        return { _tag: c._tag, left: l, right: r };
-      }
-    }
-  },
+  stripInterrupts: <E>(c: Cause<E>): Cause<E> | null =>
+    mapCauseLeaves<E, E>(c, (leaf) => (leaf._tag === "Interrupt" ? null : leaf)),
 
   // First Fail error, searching left-first.
-  firstFail: <E>(c: Cause<E>): { value: E } | null => {
-    switch (c._tag) {
-      case "Fail":
-        return { value: c.error };
-      case "Die":
-      case "Interrupt":
-        return null;
-      case "Both":
-      case "Then":
-        return Cause.firstFail(c.left) ?? Cause.firstFail(c.right);
-    }
-  },
+  firstFail: <E>(c: Cause<E>): { value: E } | null =>
+    findLeaf(c, (leaf) => (leaf._tag === "Fail" ? { value: leaf.error } : null)),
 
   // First Die defect, searching left-first.
-  firstDie: <E>(c: Cause<E>): { value: unknown } | null => {
-    switch (c._tag) {
-      case "Die":
-        return { value: c.defect };
-      case "Fail":
-      case "Interrupt":
-        return null;
-      case "Both":
-      case "Then":
-        return Cause.firstDie(c.left) ?? Cause.firstDie(c.right);
-    }
-  },
+  firstDie: <E>(c: Cause<E>): { value: unknown } | null =>
+    findLeaf(c, (leaf) => (leaf._tag === "Die" ? { value: leaf.defect } : null)),
 
   // Produce a single value representing the cause — for throwing from run().
   // Preference: first Fail > first Die > Interrupt.
@@ -177,20 +147,10 @@ export const Cause = {
    *   (a & b)          — parallel composite (Both branches failed)
    *   (a ; b)          — sequential composite (Then composition)
    */
-  pretty: <E>(c: Cause<E>): string => {
-    switch (c._tag) {
-      case "Fail":
-        return `Fail(${formatValue(c.error)})`;
-      case "Die":
-        return `Die(${formatValue(c.defect)})`;
-      case "Interrupt":
-        return "Interrupt";
-      case "Both":
-        return `(${Cause.pretty(c.left)} & ${Cause.pretty(c.right)})`;
-      case "Then":
-        return `(${Cause.pretty(c.left)} ; ${Cause.pretty(c.right)})`;
-    }
-  },
+  pretty: <E>(c: Cause<E>): string =>
+    foldTree<E, string>(c, prettyLeaf, (node, left, right) =>
+      node._tag === "Both" ? `(${left} & ${right})` : `(${left} ; ${right})`,
+    ),
 
   /**
    * Multi-line indented representation with structure preserved. For
@@ -198,6 +158,12 @@ export const Cause = {
    */
   prettyMultiline: <E>(c: Cause<E>): string => prettyMultilineInner(c, ""),
 } as const;
+
+function prettyLeaf<E>(c: Cause<E>): string {
+  if (c._tag === "Fail") return `Fail(${formatValue(c.error)})`;
+  if (c._tag === "Die") return `Die(${formatValue(c.defect)})`;
+  return "Interrupt";
+}
 
 function formatValue(v: unknown): string {
   if (v instanceof Error) return `${v.name}: ${v.message}`;

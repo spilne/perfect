@@ -945,3 +945,12 @@ const _version: 2 = latest.encode({ id: "1" }).version;
 latest.encode("1");
 // @ts-expect-error migration must produce the new payload
 history.upgrade({ version: 2, codec: orderCodec, migrate: (id) => id });
+
+// Recovering from failures does not supply the services the effect needs.
+{
+  const Db = service<number>()("type-errors/Db");
+  // @ts-expect-error — catchAllCause keeps Needs
+  void run(Db.get.catchAllCause(() => succeed(0)));
+  // @ts-expect-error — orElse keeps Needs
+  void run(Db.get.orElse(() => succeed(0)));
+}

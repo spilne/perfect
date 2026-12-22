@@ -125,7 +125,7 @@ function reader<A>(
     (provider: ConfigProvider) => {
       const text = provider.read(name);
       if (text === undefined || text === "") {
-        if (options && "default" in options) return succeed(options.default as A);
+        if (options?.default !== undefined) return succeed(options.default);
         return fail(configError([{ name, problem: "missing", message: `${name} is not set` }]));
       }
       const parsed = parse(text);
@@ -155,7 +155,8 @@ export const Config = {
   /** A number, optionally a whole number and within `min`..`max`. */
   number(name: string, options?: NumberOptions): ConfigReader<number> {
     return reader<number>(name, options, (text) => {
-      const value = Number(text.trim());
+      // Number("") is 0, so blank text needs its own check.
+      const value = text.trim() === "" ? NaN : Number(text);
       if (!Number.isFinite(value)) return { problem: `"${text}" is not a number` };
       if (options?.integer && !Number.isInteger(value)) {
         return { problem: `"${text}" is not a whole number` };
@@ -220,9 +221,7 @@ export const Config = {
   /** Text that must not be logged; see {@link Secret}. */
   secret(name: string, options?: ConfigOptions<string>): ConfigReader<Secret> {
     const fallback =
-      options !== undefined && "default" in options
-        ? { default: new Secret(options.default!) }
-        : undefined;
+      options?.default === undefined ? undefined : { default: new Secret(options.default) };
     return reader<Secret>(name, fallback, (text) => ({ ok: new Secret(text) }));
   },
 

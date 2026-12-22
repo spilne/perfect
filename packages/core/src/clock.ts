@@ -34,12 +34,25 @@ export const clockNow: Eff<number, never> = new Suspend(
 
 // ── Real clock: wall time via setTimeout / Date.now ────────────────
 
+// setTimeout fires at once for a longer delay, so longer sleeps are chained.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 export class RealClock implements Clock {
   sleep(ms: number): Eff<void, never> {
     return new Suspend(
       Op.Async,
       (resume: (v: Suspend) => void) => {
-        const id = setTimeout(() => resume(new Suspend(Op.Succeed, undefined, null)), ms);
+        let id: ReturnType<typeof setTimeout>;
+        const wait = (left: number): void => {
+          id = setTimeout(
+            () => {
+              if (left > MAX_TIMER_MS) wait(left - MAX_TIMER_MS);
+              else resume(new Suspend(Op.Succeed, undefined, null));
+            },
+            Math.min(left, MAX_TIMER_MS),
+          );
+        };
+        wait(ms);
         return () => clearTimeout(id);
       },
       "sleep",

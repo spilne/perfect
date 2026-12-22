@@ -1,6 +1,6 @@
 import { drive, type EffGen } from "./generator-driver.js";
 import { recordWait, recordCleanup } from "./fiber-diagnostics.js";
-import { Cause } from "./cause.js";
+import { Cause, mapCauseLeaves } from "./cause.js";
 import {
   type Eff,
   type EffectCheck,
@@ -21,6 +21,7 @@ import {
   notifyFiberStart,
 } from "./fiber.js";
 import { Scope } from "./scope.js";
+import { suspend } from "./constructors.js";
 import { type Scheduler, SyncScheduler, DEFAULT_BUDGET, getDefaultScheduler } from "./scheduler.js";
 import { Clock, realClock } from "./clock.js";
 import { Random, realRandom } from "./random.js";
@@ -100,27 +101,8 @@ function withInterrupt(cause: Cause): Cause {
 // mapped them, so keeping them would surface errors the effect's type says
 // were handled. Defects and the interrupt stay.
 function bypassHandler(cause: Cause): Cause {
-  const kept = stripFailures(cause);
+  const kept = mapCauseLeaves(cause, (leaf) => (leaf._tag === "Fail" ? null : leaf));
   return kept === null ? Cause.interrupt() : withInterrupt(kept);
-}
-
-function stripFailures(cause: Cause): Cause | null {
-  switch (cause._tag) {
-    case "Fail":
-      return null;
-    case "Die":
-    case "Interrupt":
-      return cause;
-    case "Both":
-    case "Then": {
-      const left = stripFailures(cause.left);
-      const right = stripFailures(cause.right);
-      if (left === null) return right;
-      if (right === null) return left;
-      if (left === cause.left && right === cause.right) return cause;
-      return { _tag: cause._tag, left, right };
-    }
-  }
 }
 
 // An Op.Ensuring finalizer is an effect, or a function of the body's Exit
@@ -592,11 +574,21 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         // fiber-level scope — closed when the fiber completes (success,
         // failure, or interrupt paths all close fiber.scope). A finalizer
         // must never be silently dropped.
+        // The release runs later, outside any provide() around this node, so
+        // it takes the services of this point with it.
+        const acquiredIn = context;
         k = new Cont(
           Op.FlatMap,
           (resource: unknown) => {
             if (!fiber.scope) fiber.scope = new Scope();
-            fiber.scope.addFinalizer(() => release(resource));
+            fiber.scope.addFinalizer(
+              () =>
+                new Suspend(
+                  Op.Provide,
+                  suspend(() => release(resource)),
+                  acquiredIn,
+                ) as Eff<void, unknown>,
+            );
             return new Suspend(Op.Succeed, resource, null);
           },
           k,
@@ -1116,6 +1108,9 @@ function startFiberPromise<A, T>(
       signal?.removeEventListener("abort", onAbort);
       settle(r, resolve, reject);
     });
+    // Before the signal can interrupt: an already aborted one ends the fiber
+    // right away, and supervisors must see it start before it ends.
+    notifyFiberStart(fiber);
     if (signal) {
       if (signal.aborted) fiber.interrupt();
       else signal.addEventListener("abort", onAbort, { once: true });
@@ -1125,7 +1120,6 @@ function startFiberPromise<A, T>(
     // listener fires synchronously and the Promise resolves on the next
     // microtask anyway (per Promise spec). If the fiber suspends on an
     // async op, runFiberLoop registers the resume callback and returns.
-    notifyFiberStart(fiber);
     runFiberLoop(fiber);
   });
 }
@@ -1164,7 +1158,13 @@ export function runSync<A, S = never>(eff: Eff<A, S> & EffectCheck<S>): A {
   fiber.scheduleRun();
   scheduler.flush();
 
-  if (!done) throw new Error("runSync: effect did not complete synchronously");
+  if (!done) {
+    // Nothing flushes this scheduler again, so the fiber could never go on.
+    // Interrupting it cancels its wait and runs its finalizers.
+    fiber.interrupt();
+    scheduler.flush();
+    throw new Error("runSync: effect did not complete synchronously");
+  }
   if (error !== undefined) throw Cause.squash(error);
   return result as A;
 }

@@ -25,9 +25,12 @@ declare module "../eff.js" {
     catchAllCause<A, S, B, S2>(
       this: Eff<A, S>,
       handler: (cause: Cause) => Eff<B, S2>,
-    ): Eff<A | B, S2>;
+    ): Eff<A | B, Exclude<S, Throws<unknown>> | S2>;
 
-    orElse<A, S1, B, S2>(this: Eff<A, S1>, that: () => Eff<B, S2>): Eff<A | B, S2>;
+    orElse<A, S1, B, S2>(
+      this: Eff<A, S1>,
+      that: () => Eff<B, S2>,
+    ): Eff<A | B, Exclude<S1, Throws<unknown>> | S2>;
 
     orDie<A, S>(this: Eff<A, S>): Eff<A, Exclude<S, Throws<unknown>>>;
 
@@ -141,6 +144,17 @@ declare module "../eff.js" {
   }
 }
 
+// Handles the first typed failure. When `handle` returns undefined, or there
+// is no typed failure, the whole cause goes on unchanged, so declining an
+// error cannot lose the defects that came with it.
+function onFailure(self: Suspend, handle: (error: unknown) => Suspend | undefined): AnyEff {
+  return new Suspend(Op.CatchAll, self, (cause: Cause) => {
+    const failure = Cause.firstFail(cause);
+    const handled = failure === null ? undefined : handle(failure.value);
+    return handled ?? new Suspend(Op.Fail, cause, null);
+  }) as AnyEff;
+}
+
 // Implementations work on erased types; the public signatures above are
 // the contract, so each one is cast once to its declared method type.
 type AnyEff = Eff<unknown, unknown>;
@@ -155,22 +169,19 @@ Suspend.prototype.catchTag = function (
   tag: string,
   handler: (error: never) => Suspend,
 ) {
-  return new Suspend(Op.Catch, this, (error: unknown) => {
+  return onFailure(this, (error) => {
     if (error !== null && typeof error === "object" && (error as Tagged)._tag === tag) {
       return handler(error as never);
     }
-    return fail(error);
-  }) as AnyEff;
+    return undefined;
+  });
 } as Suspend["catchTag"];
 
 Suspend.prototype.catchSome = function (
   this: Suspend,
   handler: (error: unknown) => Suspend | undefined,
 ) {
-  return new Suspend(Op.Catch, this, (error: unknown) => {
-    const alt = handler(error);
-    return alt ?? fail(error);
-  }) as AnyEff;
+  return onFailure(this, handler);
 } as Suspend["catchSome"];
 
 Suspend.prototype.catchAllCause = function (this: Suspend, handler: (cause: Cause) => Suspend) {
@@ -219,15 +230,18 @@ function rethrowOutcome(
 }
 
 Suspend.prototype.mapError = function (this: Suspend, f: (e: unknown) => unknown) {
-  return new Suspend(Op.Catch, this, (e: unknown) => fail(f(e))) as AnyEff;
+  return new Suspend(Op.CatchAll, this, (cause: Cause) => {
+    const mapped = ExitNS.mapError(ExitNS.failure(cause), f);
+    return new Suspend(Op.Fail, mapped._tag === "Failure" ? mapped.cause : cause, null);
+  }) as AnyEff;
 } as Suspend["mapError"];
 
 Suspend.prototype.tapError = function (this: Suspend, f: (e: unknown) => Suspend) {
-  return new Suspend(
-    Op.Catch,
-    this,
-    (e: unknown) => new Suspend(Op.FlatMap, f(e), () => fail(e)),
-  ) as AnyEff;
+  return new Suspend(Op.CatchAll, this, (cause: Cause) => {
+    const failure = Cause.firstFail(cause);
+    const reraise = new Suspend(Op.Fail, cause, null);
+    return failure === null ? reraise : new Suspend(Op.FlatMap, f(failure.value), () => reraise);
+  }) as AnyEff;
 } as Suspend["tapError"];
 
 Suspend.prototype.tapErrorCause = function (this: Suspend, f: (cause: Cause) => Suspend) {
@@ -250,13 +264,13 @@ Suspend.prototype.catchTags = function (
   this: Suspend,
   handlers: Record<string, ((error: unknown) => Suspend) | undefined>,
 ) {
-  return new Suspend(Op.Catch, this, (error: unknown) => {
+  return onFailure(this, (error) => {
     if (error !== null && typeof error === "object" && (error as Tagged)._tag in handlers) {
       const handler = handlers[(error as Tagged)._tag];
       if (typeof handler === "function") return handler(error);
     }
-    return fail(error);
-  }) as AnyEff;
+    return undefined;
+  });
 } as Suspend["catchTags"];
 
 Suspend.prototype.matchTag = function (
