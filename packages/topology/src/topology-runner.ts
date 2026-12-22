@@ -146,7 +146,9 @@ class RateLimiter {
     while (true) {
       const now = Date.now();
       const elapsed = (now - this.lastRefill) / 1000;
-      this.tokens = Math.min(this.maxPerSecond, this.tokens + elapsed * this.maxPerSecond);
+      // A rate below 1 still has to be able to save up one whole token.
+      const burst = Math.max(1, this.maxPerSecond);
+      this.tokens = Math.min(burst, this.tokens + elapsed * this.maxPerSecond);
       this.lastRefill = now;
       if (this.tokens >= 1) {
         this.tokens -= 1;
@@ -239,6 +241,11 @@ class TopologyRunnerInstance {
   private readonly batches = new WeakMap<PartitionContext, CommitBatch>();
   private readonly batchSize: number;
   private readonly batchWaitMs: number;
+  // Which managed sources hold each partition. A join's two sources share a
+  // partition's state and lease, so only the last one to give it up releases it.
+  private readonly holders = new Map<Partition, Set<object>>();
+  // Assignment changes of one partition run one at a time.
+  private readonly ownershipChanges = new Map<Partition, Promise<void>>();
   // How many sources the topology reads, and how many have ended.
   private sources = 0;
   private endedSources = 0;
@@ -441,16 +448,31 @@ class TopologyRunnerInstance {
       subscription.setPartitionLifecycle({
         assigned: async ({ partitions }) => {
           await Promise.all(
-            partitions.map((partition) => this.partitionLifecycle.activate(partition)),
+            partitions.map((partition) =>
+              this.changeOwnership(partition, async () => {
+                const holders = this.holders.get(partition) ?? new Set();
+                this.holders.set(partition, holders.add(subscription));
+                await this.partitionLifecycle.activate(partition);
+              }),
+            ),
           );
         },
         revoking: async ({ partitions }) => {
           await Promise.all(
-            partitions.map(async (partition) => {
-              const context = this.partitionLifecycle.contexts.get(partition);
-              if (context) await this.commitBatch(context);
-              await this.partitionLifecycle.revoke(partition, { waitForInflight: !closing });
-            }),
+            partitions.map((partition) =>
+              this.changeOwnership(partition, async () => {
+                const context = this.partitionLifecycle.contexts.get(partition);
+                if (context) await this.commitBatch(context);
+                const holders = this.holders.get(partition);
+                holders?.delete(subscription);
+                if (holders?.size) return;
+                await this.partitionLifecycle.revoke(partition, {
+                  waitForInflight: !closing,
+                  // Records that finish during the wait must be committed to count as done.
+                  flush: context && (() => this.commitBatch(context)),
+                });
+              }),
+            ),
           );
         },
       });
@@ -477,6 +499,16 @@ class TopologyRunnerInstance {
     return this.prepareRecords(envelopes, managed).concat(
       Stream.suspend(() => Stream.fromArray(this.endOfInputMarkers())),
     );
+  }
+
+  private changeOwnership(partition: Partition, change: () => Promise<void>): Promise<void> {
+    const previous = this.ownershipChanges.get(partition) ?? Promise.resolve();
+    const next = previous.then(change);
+    this.ownershipChanges.set(
+      partition,
+      next.catch(() => {}),
+    );
+    return next;
   }
 
   /**
@@ -764,7 +796,12 @@ class TopologyRunnerInstance {
             return [this.skipped(record)];
           }
 
-          state.manager.add(keyFn(record.value), record.value, time);
+          state.manager.add(
+            keyFn(record.value),
+            record.value,
+            time,
+            state.newestEventTime - lateness,
+          );
           if (time > state.newestEventTime) {
             state.newestEventTime = time;
             this.putMutation(record, newestEntry, time);
@@ -937,6 +974,8 @@ class TopologyRunnerInstance {
       : this.partitionLifecycle.activate(partition);
     if (owned === undefined) return undefined;
     const context = await owned;
+    // The lease is being given up, so this record is for the next owner.
+    if (context.releasing) return undefined;
     const sourceOffset =
       envelope.metadata.offset === undefined ? undefined : String(envelope.metadata.offset);
     const sourceId =
@@ -945,10 +984,18 @@ class TopologyRunnerInstance {
         : SourceRecordId(
             `${String(envelope.metadata.topic ?? this.topologyId)}:${partition}:${sourceOffset}`,
           );
-    const duplicate =
-      sourceId !== undefined &&
-      (context.inflightSources.has(sourceId) ||
-        (await this.stateBackend.isProcessed({ lease: context.lease, sourceId })));
+    // Counted before the duplicate check, so a revocation waits for this record.
+    context.inflight += 1;
+    let duplicate: boolean;
+    try {
+      duplicate =
+        sourceId !== undefined &&
+        (context.inflightSources.has(sourceId) ||
+          (await this.stateBackend.isProcessed({ lease: context.lease, sourceId })));
+    } catch (error) {
+      context.inflight -= 1;
+      throw error;
+    }
     // Another copy of this record is skipped while this one is in flight. It
     // is still acked: records commit in order, so by the time the copy
     // commits, this one has, and the backend reports the copy as a duplicate.
@@ -957,7 +1004,6 @@ class TopologyRunnerInstance {
 
     const raw = envelope.metadata.timestamp;
     const timestamp = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
-    context.inflight += 1;
     return {
       eventTime:
         typeof timestamp === "number" && Number.isSafeInteger(timestamp) && timestamp >= 0
@@ -1293,7 +1339,10 @@ class TopologyRunnerInstance {
             `${this.instanceId}:checkpoint:${++this.checkpointSequence}`,
           ),
         });
-        if (result === "fenced") throw new Error("partition state lease was fenced");
+        // A revocation may have released the lease while this was on its way.
+        if (result === "fenced" && !context.releasing) {
+          throw new Error("partition state lease was fenced");
+        }
       }
       if (this.legacyStateBackend) {
         await this.legacyStateBackend.checkpoint({
@@ -1442,12 +1491,11 @@ class TopologyRunnerInstance {
 
   private putMutation(record: TopologyRecord, key: string, value: unknown): void {
     record.completion.context.values.set(key, value);
-    // With batching, the commit happens after later records have run, and
-    // operators keep changing the same objects (an open window, say). Save a
-    // copy as it is now, so a later record's change, which may never be
-    // committed, can't sneak into this one.
-    const saved = this.batchSize > 1 ? structuredClone(value) : value;
-    record.completion.mutations.set(key, { type: "put", key, value: saved });
+    // The commit can happen after later records have run (batched, or still in
+    // an async step), and operators keep changing the same objects (an open
+    // window, say). Save a copy as it is now, so a later record's change,
+    // which may never be committed, can't sneak into this one.
+    record.completion.mutations.set(key, { type: "put", key, value: structuredClone(value) });
   }
 
   private deleteMutation(record: TopologyRecord, key: string): void {

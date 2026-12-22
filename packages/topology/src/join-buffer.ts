@@ -73,7 +73,7 @@ export class JoinBuffer<L, R> {
 
     const leftItems = this.leftBuffer.get(key);
     if (leftItems) {
-      const filtered = leftItems.filter((item) => item.timestamp > cutoff);
+      const filtered = leftItems.filter((item) => item.timestamp >= cutoff);
       if (filtered.length !== leftItems.length) this.changed.add(key);
       if (filtered.length === 0) this.leftBuffer.delete(key);
       else this.leftBuffer.set(key, filtered);
@@ -81,7 +81,7 @@ export class JoinBuffer<L, R> {
 
     const rightItems = this.rightBuffer.get(key);
     if (rightItems) {
-      const filtered = rightItems.filter((item) => item.timestamp > cutoff);
+      const filtered = rightItems.filter((item) => item.timestamp >= cutoff);
       if (filtered.length !== rightItems.length) this.changed.add(key);
       if (filtered.length === 0) this.rightBuffer.delete(key);
       else this.rightBuffer.set(key, filtered);
