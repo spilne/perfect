@@ -20,6 +20,8 @@ export interface PgLeaderElectionConfig {
 export class PgLeaderElection implements LeaderElection {
   private readonly db: DrizzleDb;
   private readonly lockId: number;
+  // Advisory locks stack: each successful try needs its own unlock.
+  private held = 0;
 
   constructor(config: PgLeaderElectionConfig) {
     this.db = config.db;
@@ -31,11 +33,17 @@ export class PgLeaderElection implements LeaderElection {
       this.db,
       sql`SELECT pg_try_advisory_lock(${this.lockId}) as acquired`,
     );
-    return result?.acquired === true;
+    if (result?.acquired !== true) return false;
+    this.held++;
+    return true;
   }
 
   async release(): Promise<void> {
-    await execRaw(this.db, sql`SELECT pg_advisory_unlock(${this.lockId})`);
+    const times = Math.max(1, this.held);
+    this.held = 0;
+    for (let i = 0; i < times; i++) {
+      await execRaw(this.db, sql`SELECT pg_advisory_unlock(${this.lockId})`);
+    }
   }
 }
 

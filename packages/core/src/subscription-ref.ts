@@ -10,6 +10,8 @@
 // Built atop Ref<A> + PubSub<A>. Eff-typed contract; in-process by default.
 
 import { type Eff } from "./eff.js";
+import { uninterruptible } from "./constructors.js";
+import { InProcessSemaphore } from "./semaphore.js";
 import { type Ref, Ref as RefNS } from "./ref.js";
 import { type PubSub, PubSub as PubSubNS } from "./pubsub.js";
 import { Stream } from "./stream/index.js";
@@ -29,6 +31,10 @@ export interface SubscriptionRef<A, S = never> {
 }
 
 class InProcessSubscriptionRef<A> implements SubscriptionRef<A> {
+  // Keeps storing and publishing a value one step, also as seen by a
+  // subscription being made.
+  private readonly lock = new InProcessSemaphore(1);
+
   constructor(
     private readonly ref: Ref<A>,
     private readonly pubsub: PubSub<A>,
@@ -39,23 +45,27 @@ class InProcessSubscriptionRef<A> implements SubscriptionRef<A> {
   }
 
   set(value: A): Eff<void, never> {
-    return this.ref
-      .set(value)
-      .flatMap(() => this.pubsub.publish(value).map(() => undefined)) as Eff<void, never>;
+    return this.change(this.ref.set(value).map(() => value));
   }
 
   update(f: (a: A) => A): Eff<void, never> {
-    return this.ref
-      .updateAndGet(f)
-      .flatMap((next: A) => this.pubsub.publish(next).map(() => undefined)) as Eff<void, never>;
+    return this.change(this.ref.updateAndGet(f));
   }
 
   get changes(): Eff<Stream<A, never>, never> {
-    return this.ref.get.flatMap((current: A) =>
-      this.pubsub.subscribe.map((subscribed: Stream<A, never>) =>
-        Stream.of(current).concat(subscribed),
+    return this.lock.withPermit(
+      this.ref.get.flatMap((current: A) =>
+        this.pubsub.subscribe.map((subscribed: Stream<A, never>) =>
+          Stream.of(current).concat(subscribed),
+        ),
       ),
     );
+  }
+
+  private change(store: Eff<A, never>): Eff<void, never> {
+    return this.lock.withPermit(
+      uninterruptible(store.flatMap((value: A) => this.pubsub.publish(value).map(() => undefined))),
+    ) as Eff<void, never>;
   }
 }
 

@@ -31,7 +31,7 @@ export interface KafkaShuffleTransportConfig {
 export class KafkaShuffleTransport implements ShuffleTransport<unknown, Throws<KafkaError>> {
   private readonly kafka: KafkaClient;
   private readonly partitions: number;
-  private readonly topics = new Map<ChannelName, KafkaTopic<unknown>>();
+  private readonly topics: KafkaTopic<unknown>[] = [];
 
   constructor(config: KafkaShuffleTransportConfig) {
     this.kafka = config.kafka;
@@ -73,14 +73,13 @@ export class KafkaShuffleTransport implements ShuffleTransport<unknown, Throws<K
       onMissingOffset: "earliest",
       codec: params.codec,
     });
-    this.topics.set(params.name, kt as KafkaTopic<unknown>);
+    this.topics.push(kt as KafkaTopic<unknown>);
 
     return { source: kt, sink: kt };
   }
 
   /** Disconnect all managed topics. */
   async disconnect(): Promise<void> {
-    await Promise.all([...this.topics.values()].map((t) => t.disconnect()));
-    this.topics.clear();
+    await Promise.all(this.topics.splice(0).map((t) => t.disconnect()));
   }
 }

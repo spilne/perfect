@@ -23,6 +23,7 @@ import {
   scoped,
   succeed,
   suspend,
+  sync,
   uninterruptibleMask,
   type Eff,
   type Throws,
@@ -70,11 +71,16 @@ function hold<M>(
             .flatMap((connection) => opened.succeed(connection).flatMap(() => letGo.await))
             .catch((error) => opened.fail(error).map(() => undefined)),
         ),
-      ).flatMap(() =>
-        opened.await.map((connection) => ({
-          connection,
-          release: letGo.succeed(undefined).map(() => undefined),
-        })),
+      ).flatMap((holder) =>
+        opened.await
+          .map((connection) => ({
+            connection,
+            release: letGo.succeed(undefined).map(() => undefined),
+          }))
+          // Nobody will ever let go of a connection we stopped waiting for.
+          .onExit((exit) =>
+            exit._tag === "Failure" ? sync(() => holder.interrupt()) : succeed(undefined),
+          ),
       ),
     ),
   );
@@ -96,6 +102,8 @@ export const Resilient = {
       let current: Held<M> | undefined;
       // A reconnect in progress, shared by everyone who needs the connection.
       let reconnecting: Eff<Held<M>, Throws<ConnectError>> | undefined;
+      // Stops the reconnect in progress and fails those waiting for it.
+      let abandon: Eff<void, never> = succeed(undefined);
       let closed = false;
       let remote = "";
 
@@ -129,7 +137,12 @@ export const Resilient = {
               reconnecting = undefined;
               return result.fail(error);
             });
-          return forkDaemon(attempt).flatMap(() => restore(result.await));
+          return forkDaemon(attempt.interruptible()).flatMap((attempting) => {
+            abandon = sync(() => attempting.interrupt())
+              .flatMap(() => result.fail(closedError()))
+              .map(() => undefined);
+            return restore(result.await);
+          });
         }),
       );
 
@@ -173,19 +186,24 @@ export const Resilient = {
       const messagesFrom = (): Stream<M, Throws<NetError>> =>
         closed
           ? Stream.empty()
-          : Stream.fromEffect(connection.catch((error) => fail(asNetError(error)))).flatMap((c) =>
-              c.messages
+          : Stream.fromEffect(
+              connection.catch((error) => (closed ? succeed(undefined) : fail(asNetError(error)))),
+            ).flatMap((c) => {
+              if (c === undefined) return Stream.empty();
+              return c.messages
                 .catch((error): Stream<M, Throws<NetError>> =>
                   error._tag === "ConnectionError" ? Stream.empty() : Stream.fail(error),
                 )
-                .concat(Stream.suspend(() => Stream.fromEffect(drop(c)).flatMap(messagesFrom))),
-            );
+                .concat(Stream.suspend(() => Stream.fromEffect(drop(c)).flatMap(messagesFrom)));
+            });
 
       const close: Eff<void, never> = suspend(() => {
         closed = true;
         const held = current;
         current = undefined;
-        return held ? held.connection.close.flatMap(() => held.release) : succeed(undefined);
+        return abandon.flatMap(() =>
+          held ? held.connection.close.flatMap(() => held.release) : succeed(undefined),
+        );
       });
 
       const resilient: Connection<M> = {

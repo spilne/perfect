@@ -37,6 +37,10 @@ export class RedisCacheStore<K, V> implements CacheStore<K, V, Throws<RedisError
     return `${this.prefix}${this.encodeKey(key)}`;
   }
 
+  private matchPattern(): string {
+    return `${this.prefix.replace(/[*?[\]\\]/g, "\\$&")}*`;
+  }
+
   get(key: K): Eff<V | undefined, Throws<RedisError>> {
     return redisEff("cache.get", async () => {
       const raw = await this.redis.get(this.key(key));
@@ -74,7 +78,7 @@ export class RedisCacheStore<K, V> implements CacheStore<K, V, Throws<RedisError
         const [next, keys] = await this.redis.scan(
           cursor,
           "MATCH",
-          `${this.prefix}*`,
+          this.matchPattern(),
           "COUNT",
           100,
         );
@@ -92,7 +96,7 @@ export class RedisCacheStore<K, V> implements CacheStore<K, V, Throws<RedisError
         const [next, keys] = await this.redis.scan(
           cursor,
           "MATCH",
-          `${this.prefix}*`,
+          this.matchPattern(),
           "COUNT",
           100,
         );

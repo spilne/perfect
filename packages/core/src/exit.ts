@@ -1,4 +1,4 @@
-import { Cause } from "./cause.js";
+import { Cause, mapCauseLeaves } from "./cause.js";
 
 export type Exit<E = unknown, A = unknown> =
   | { readonly _tag: "Success"; readonly value: A }
@@ -28,23 +28,10 @@ export const Exit = {
 
   mapError: <E, A, E2>(e: Exit<E, A>, f: (e: E) => E2): Exit<E2, A> => {
     if (e._tag === "Success") return e;
-    const out = Cause.failures(e.cause).map(f);
-    // rebuild: keep defects/interrupts structure; replace Fail leaves
-    const rebuild = (c: Cause<E>, idx: { i: number }): Cause<E2> => {
-      switch (c._tag) {
-        case "Fail":
-          return Cause.fail(out[idx.i++]!);
-        case "Die":
-          return c as Cause<E2>;
-        case "Interrupt":
-          return c;
-        case "Both":
-          return Cause.both(rebuild(c.left, idx), rebuild(c.right, idx));
-        case "Then":
-          return Cause.then(rebuild(c.left, idx), rebuild(c.right, idx));
-      }
-    };
-    return Exit.failure(rebuild(e.cause, { i: 0 }));
+    const mapped = mapCauseLeaves<E, E2>(e.cause, (leaf) =>
+      leaf._tag === "Fail" ? Cause.fail(f(leaf.error)) : (leaf as Cause<E2>),
+    );
+    return Exit.failure(mapped!);
   },
 
   match: <E, A, B>(e: Exit<E, A>, onSuccess: (a: A) => B, onFailure: (cause: Cause<E>) => B): B =>

@@ -73,7 +73,8 @@ export class RedisRateLimiter implements RateLimiter<Throws<RedisError>> {
         RATE_LIMIT_SCRIPT,
         1,
         this.key,
-        this.windowMs,
+        // PEXPIRE only takes whole milliseconds.
+        Math.ceil(this.windowMs),
         this.limit,
         consume ? 1 : 0,
         crypto.randomUUID(),

@@ -343,16 +343,25 @@ export function createPlatformaticClient(
         },
         createTopics: async (params) => {
           for (const topic of params.topics) {
-            await admin.createTopics({
-              topics: [topic.topic],
-              partitions: topic.numPartitions,
-              replicas: topic.replicationFactor,
-            });
+            try {
+              await admin.createTopics({
+                topics: [topic.topic],
+                partitions: topic.numPartitions,
+                replicas: topic.replicationFactor,
+              });
+            } catch (error) {
+              if (!topicAlreadyExists(error)) throw error;
+            }
           }
         },
       };
     },
   };
+}
+
+function topicAlreadyExists(error: unknown): boolean {
+  if (error instanceof AggregateError) return error.errors.every(topicAlreadyExists);
+  return error instanceof Error && "apiId" in error && error.apiId === "TOPIC_ALREADY_EXISTS";
 }
 
 async function* eventIterable<T>(

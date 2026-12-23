@@ -30,7 +30,7 @@ export async function ensureTable(db: DrizzleDb, table: PgTable): Promise<void> 
 
   // Build column definitions
   const columnDefs = config.columns.map((col) => {
-    const parts: string[] = [`"${col.name}"`, col.getSQLType()];
+    const parts: string[] = [quoteName(col.name), col.getSQLType()];
 
     if (col.notNull) parts.push("NOT NULL");
 
@@ -39,7 +39,7 @@ export async function ensureTable(db: DrizzleDb, table: PgTable): Promise<void> 
       if (def && typeof def === "object" && "toQuery" in def) {
         // SQL expression default (e.g., now())
         const query = (def as { toQuery: (config: QueryEscapes) => { sql: string } }).toQuery({
-          escapeName: (n: string) => `"${n}"`,
+          escapeName: quoteName,
           escapeParam: (_p: unknown, i: number) => `$${i}`,
           escapeString: (s: string) => `'${s}'`,
         });
@@ -58,12 +58,12 @@ export async function ensureTable(db: DrizzleDb, table: PgTable): Promise<void> 
 
   // Composite primary key (if any)
   const compositePks = config.primaryKeys.map(
-    (pk) => `PRIMARY KEY (${pk.columns.map((c) => `"${c.name}"`).join(", ")})`,
+    (pk) => `PRIMARY KEY (${pk.columns.map((c) => quoteName(c.name)).join(", ")})`,
   );
 
   const allDefs = [...columnDefs, ...compositePks];
 
-  const createSql = `CREATE TABLE IF NOT EXISTS "${config.name}" (\n  ${allDefs.join(",\n  ")}\n)`;
+  const createSql = `CREATE TABLE IF NOT EXISTS ${quoteName(config.name)} (\n  ${allDefs.join(",\n  ")}\n)`;
   await db.execute(sql.raw(createSql));
 
   // Create indexes. Respects drizzle's optional `.using('gin' | ...)` access
@@ -77,12 +77,14 @@ export async function ensureTable(db: DrizzleDb, table: PgTable): Promise<void> 
   for (const idx of config.indexes) {
     const uniquePrefix = idx.config.unique ? sql.raw("UNIQUE ") : sql.raw("");
     const name = sql.raw(
-      `"${
-        idx.config.name ?? `idx_${config.name}_${idx.config.columns.map(columnName).join("_")}`
-      }"`,
+      quoteName(
+        idx.config.name ?? `idx_${config.name}_${idx.config.columns.map(columnName).join("_")}`,
+      ),
     );
-    const table = sql.raw(`"${config.name}"`);
-    const colList = sql.raw(`(${idx.config.columns.map((c) => `"${columnName(c)}"`).join(", ")})`);
+    const table = sql.raw(quoteName(config.name));
+    const colList = sql.raw(
+      `(${idx.config.columns.map((c) => quoteName(columnName(c))).join(", ")})`,
+    );
     const methodClause =
       idx.config.method && idx.config.method !== "btree"
         ? sql.raw(` USING ${idx.config.method}`)
@@ -92,6 +94,10 @@ export async function ensureTable(db: DrizzleDb, table: PgTable): Promise<void> 
       sql`CREATE ${uniquePrefix}INDEX IF NOT EXISTS ${name} ON ${table}${methodClause} ${colList}${whereClause}`,
     );
   }
+}
+
+function quoteName(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
 }
 
 /** What drizzle's `toQuery` needs to print an SQL default. */

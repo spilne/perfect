@@ -666,6 +666,9 @@ export const xml: Pipe<string, XmlEvent> = (input) =>
   });
 
 const XML_TAG = /^<(\/?)([a-zA-Z][\w.-]*)((?:\s+[\w.-]+\s*=\s*"[^"]*")*)\s*(\/?)>$/;
+// A tag cut off inside a quoted value, where a ">" does not end the tag.
+const XML_OPEN_VALUE = /^<\/?[a-zA-Z][\w.-]*(?:\s+[\w.-]+\s*=\s*"[^"]*")*\s+[\w.-]+\s*=\s*"[^"]*$/;
+const XML_TAG_AT = new RegExp(XML_TAG.source.slice(1, -1), "y");
 const XML_ATTRIBUTE = /([\w.-]+)\s*=\s*"([^"]*)"/g;
 
 // Things that start with "<" but are not tags, and where each one ends.
@@ -708,6 +711,14 @@ function parseXml(text: string, out: XmlEvent[], atEnd: boolean): string {
       continue;
     }
 
+    XML_TAG_AT.lastIndex = pos;
+    const complete = XML_TAG_AT.exec(text);
+    if (complete !== null) {
+      out.push(xmlTagEvent(complete));
+      pos = XML_TAG_AT.lastIndex;
+      continue;
+    }
+
     const gt = text.indexOf(">", pos);
     if (gt === -1) {
       if (!atEnd) break;
@@ -715,16 +726,10 @@ function parseXml(text: string, out: XmlEvent[], atEnd: boolean): string {
       pushText(text.slice(pos + 1), out);
       return "";
     }
-    const tag = text.slice(pos, gt + 1);
-    const match = XML_TAG.exec(tag);
-    if (match === null) {
-      // A "<" that does not start a tag, as in "a < b": skip just the "<"
-      // and read on, so a real tag after it is still found.
-      pos += 1;
-      continue;
-    }
-    out.push(xmlTagEvent(match));
-    pos = gt + 1;
+    if (!atEnd && XML_OPEN_VALUE.test(text.slice(pos))) break;
+    // A "<" that does not start a tag, as in "a < b": skip just the "<"
+    // and read on, so a real tag after it is still found.
+    pos += 1;
   }
   return text.slice(pos);
 }

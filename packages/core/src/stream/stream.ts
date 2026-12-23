@@ -290,7 +290,8 @@ export class Stream<A, S = never> {
     iterable: AsyncIterable<A>,
     onError: (error: unknown) => E,
   ): Stream<A, Throws<E>> {
-    return Stream.suspend(() => Stream.fromAsyncIteratorOnce(iterable, onError));
+    // perRun, not suspend: a retried first pull must find the same iterator.
+    return perRun(() => Stream.fromAsyncIteratorOnce(iterable, onError));
   }
 
   private static fromAsyncIteratorOnce<A, E>(
@@ -299,23 +300,30 @@ export class Stream<A, S = never> {
   ): Stream<A, Throws<E>> {
     let iterator: AsyncIterator<A> | null = null;
     let completed = false;
+    // The next() call whose result no pull has taken yet. An interrupted pull
+    // leaves it here, so a retry gets that value instead of skipping it.
+    let pending: Promise<IteratorResult<A>> | null = null;
 
     // Ask the iterator for the next value. Errors thrown right away (when
     // getting the iterator, or by next() itself) and rejected promises both
     // go through onError. Calling next() directly here, instead of inside an
     // extra Promise.then, saves one promise hop per value.
     const pullOne = async<IteratorResult<A>, E>((resume) => {
-      let pending: Promise<IteratorResult<A>>;
       try {
         iterator ??= iterable[Symbol.asyncIterator]();
-        pending = Promise.resolve(iterator.next());
+        pending ??= Promise.resolve(iterator.next());
       } catch (error) {
         resume(fail(onError(error)));
         return;
       }
+      const taken = <S>(effect: Eff<IteratorResult<A>, S>) =>
+        suspend(() => {
+          pending = null;
+          return effect;
+        });
       pending.then(
-        (result) => resume(succeed(result)),
-        (error) => resume(fail(onError(error))),
+        (result) => resume(taken(succeed(result))),
+        (error) => resume(taken(fail(onError(error)))),
       );
     });
 
@@ -438,13 +446,14 @@ export class Stream<A, S = never> {
   }
 
   static range(start: number, end: number, step = 1): Stream<number, never> {
+    if (step === 0) throw new RangeError("Stream.range: step must not be 0");
     // Emit in chunks of up to 4096 — avoids one Suspend per element and
     // stays memory-bounded on very large ranges.
     const CHUNK_SIZE = 4096;
     function chunkFrom(from: number): Stream<number, never> {
       return new Stream(
         sync(() => {
-          if (from >= end) return DONE;
+          if (step > 0 ? from >= end : from <= end) return DONE;
           const remaining = Math.max(0, Math.ceil((end - from) / step));
           const size = Math.min(remaining, CHUNK_SIZE);
           const arr = new Array<number>(size);
@@ -530,7 +539,7 @@ export class Stream<A, S = never> {
         });
 
       const acquire = (): Eff<Step<A>, S> =>
-        suspend(() => {
+        releaseActive().flatMap(() => {
           const source = factory();
           activeFinalizer = source._finalizer;
           return source.step
@@ -712,17 +721,20 @@ export class Stream<A, S = never> {
   static bracket<A, S>(acquire: Eff<A, S>, release: (a: A) => Eff<unknown, never>): Stream<A, S> {
     return perRun(() => {
       let activeFinalizer: Eff<unknown, never> | null = null;
+      const releaseActive: Eff<void, never> = suspend(() => {
+        const finalizer = activeFinalizer;
+        activeFinalizer = null;
+        // The release's value is never used, so it is fine to treat it as void.
+        return (finalizer ?? succeed(undefined)) as Eff<void, never>;
+      });
+      const open = acquire.map((resource: A) => {
+        activeFinalizer = release(resource);
+        return emit(Chunk.single(resource), Stream.empty<A>());
+      });
       return new Stream(
-        acquire.map((resource: A) => {
-          activeFinalizer = release(resource);
-          return emit(Chunk.single(resource), Stream.empty());
-        }),
-        suspend(() => {
-          const finalizer = activeFinalizer;
-          activeFinalizer = null;
-          // The release's value is never used, so it is fine to treat it as void.
-          return (finalizer ?? succeed(undefined)) as Eff<void, never>;
-        }),
+        // A retried pull acquires again, so release the earlier resource first.
+        suspend(() => (activeFinalizer === null ? open : releaseActive.flatMap(() => open))),
+        releaseActive,
       );
     });
   }
@@ -810,6 +822,11 @@ export class Stream<A, S = never> {
         idx: number,
       ): Stream<B, OuterS | S2> => {
         if (idx < pending.length) {
+          // Still open only when a retried pull is starting this element again.
+          if (activeInnerFinalizer !== null) {
+            const again = releaseInner().flatMap(() => nextElement(outer, pending, idx).step);
+            return new Stream(again as Eff<Step<B>, OuterS | S2>);
+          }
           const inner = independent(f(pending.get(idx)));
           activeInnerFinalizer = inner._finalizer;
           return drainInner(inner, outer, pending, idx);
@@ -2701,11 +2718,13 @@ export class Stream<A, S = never> {
             .map((step: Step<A>): Step<A | B> =>
               step._tag === "Done" ? DONE : emit(step.chunk, wrap(step.next as Stream<A, unknown>)),
             )
-            .catch((error) => {
-              const recovery = independent(handler(error as ErrorsOf<S>));
-              recoveryFinalizer = recovery._finalizer;
-              return recovery.step;
-            }),
+            .catch((error) =>
+              releaseRecovery().flatMap(() => {
+                const recovery = independent(handler(error as ErrorsOf<S>));
+                recoveryFinalizer = recovery._finalizer;
+                return recovery.step;
+              }),
+            ),
         );
 
       return new Stream(
@@ -2760,11 +2779,13 @@ export class Stream<A, S = never> {
             .map((step: Step<A>): Step<A | B> =>
               step._tag === "Done" ? DONE : emit(step.chunk, wrap(step.next as Stream<A, unknown>)),
             )
-            .catchAllCause((cause: Cause) => {
-              const recovery = independent(handler(cause as Cause<ErrorsOf<S>>));
-              recoveryFinalizer = recovery._finalizer;
-              return recovery.step;
-            }),
+            .catchAllCause((cause: Cause) =>
+              releaseRecovery().flatMap(() => {
+                const recovery = independent(handler(cause as Cause<ErrorsOf<S>>));
+                recoveryFinalizer = recovery._finalizer;
+                return recovery.step;
+              }),
+            ),
         );
 
       return new Stream(

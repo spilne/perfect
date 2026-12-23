@@ -99,7 +99,7 @@ export function tryPromise<A, E>(
       const controller = new AbortController();
       promise(controller.signal).then(
         (a) => resume(succeed(a)),
-        (e) => resume(fail(onReject(e))),
+        (e) => resume(rejected(onReject, e)),
       );
       return () => controller.abort();
     }, "promise") as Eff<A, Throws<E>>;
@@ -107,7 +107,7 @@ export function tryPromise<A, E>(
   const eff = async<A, E>((resume) => {
     (promise as () => Promise<A>)().then(
       (a) => resume(succeed(a)),
-      (e) => resume(fail(onReject(e))),
+      (e) => resume(rejected(onReject, e)),
     );
   }, "promise") as Eff<A, Throws<E>>;
   // Remember the promise for the thenable fast path. Going through run()
@@ -120,6 +120,15 @@ export function tryPromise<A, E>(
   // other effect node, which slows down the interpreter's hot loop.
   PROMISE_SOURCES.set(eff, { promise: promise as () => Promise<A>, onReject });
   return eff;
+}
+
+// A throwing onReject must still resume the fiber, or it would wait forever.
+function rejected<E>(onReject: (e: unknown) => E, reason: unknown): Eff<never, Throws<E>> {
+  try {
+    return fail(onReject(reason));
+  } catch (defect) {
+    return die(defect);
+  }
 }
 
 // ── Fiber constructors ─────────────────────────────────────────────

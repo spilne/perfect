@@ -126,7 +126,7 @@ function tryAcquireState(
       return [{ _tag: "rejected", retryAfterMs: windowEnd - now }, s];
     }
     case "token-bucket": {
-      const elapsed = now - s.lastRefill;
+      const elapsed = Math.max(0, now - s.lastRefill);
       const refillRate = limit / windowMs;
       const refilled = Math.min(limit, s.tokens + elapsed * refillRate);
       if (refilled >= 1) {
@@ -159,7 +159,7 @@ function computeRemaining(s: State, now: number, limit: number, windowMs: number
       return Math.max(0, limit - s.count);
     }
     case "token-bucket": {
-      const elapsed = now - s.lastRefill;
+      const elapsed = Math.max(0, now - s.lastRefill);
       const refillRate = limit / windowMs;
       return Math.min(limit, Math.floor(s.tokens + elapsed * refillRate));
     }
@@ -173,10 +173,12 @@ function computeResetAt(s: State, now: number, limit: number, windowMs: number):
       if (s.timestamps.length === s.head) return now;
       return s.timestamps[s.head]! + windowMs;
     }
-    case "fixed-window":
-      return s.windowStart + windowMs;
+    case "fixed-window": {
+      const windowEnd = s.windowStart + windowMs;
+      return s.count === 0 || now >= windowEnd ? now : windowEnd;
+    }
     case "token-bucket": {
-      const elapsed = now - s.lastRefill;
+      const elapsed = Math.max(0, now - s.lastRefill);
       const refillRate = limit / windowMs;
       const current = Math.min(limit, s.tokens + elapsed * refillRate);
       if (current >= limit) return now;

@@ -154,16 +154,24 @@ export class RealFileSystem implements FileSystem {
 
         void import("node:fs").then((fs) => {
           if (disposed) return;
-          const watcher = fs.watch(
-            path,
-            { recursive: options.recursive ?? false },
-            (type, filename) => {
-              emit({
-                type: type === "rename" ? "rename" : "change",
-                path: typeof filename === "string" ? filename : String(filename ?? ""),
-              });
-            },
-          );
+          let watcher: ReturnType<typeof fs.watch>;
+          try {
+            watcher = fs.watch(
+              path,
+              { recursive: options.recursive ?? false },
+              (type, filename) => {
+                emit({
+                  type: type === "rename" ? "rename" : "change",
+                  path: typeof filename === "string" ? filename : String(filename ?? ""),
+                });
+              },
+            );
+          } catch {
+            // Watching a missing path throws here; end the stream like any
+            // other watcher error.
+            close();
+            return;
+          }
           // A watcher error ends the stream rather than failing it — the typed
           // channel is `never` because callers watch for changes, not for the
           // watcher's own health.

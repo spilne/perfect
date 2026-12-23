@@ -214,9 +214,17 @@ export class PgChangeStream<T>
       // us: a JS Date would drop the microseconds, and the poll would keep
       // re-reading its own last row.
       let cursor: PollCursor = { ts: offsetToDate(offset).toISOString(), seq: null };
+      // Rows are stamped by the database, so "latest" is read from its clock.
+      const subscribedAt = performance.now();
+      let needsDbTime = offset.type === "latest";
 
       return pollStream(
         async () => {
+          if (needsDbTime) {
+            const ts = await this.dbTimeAgo(performance.now() - subscribedAt);
+            cursor = { ts: ts ?? cursor.ts, seq: null };
+            needsDbTime = false;
+          }
           const rows = await this.pollAfter(cursor);
           const last = rows.at(-1);
           if (last !== undefined) cursor = { ts: last.ts, seq: last.seq };
@@ -226,6 +234,14 @@ export class PgChangeStream<T>
         "changeStream.poll",
       );
     });
+  }
+
+  private async dbTimeAgo(elapsedMs: number): Promise<string | undefined> {
+    const [row] = await execRaw(
+      this.db,
+      sql`SELECT (clock_timestamp() - make_interval(secs => ${elapsedMs / 1000}))::text AS since`,
+    );
+    return typeof row?.since === "string" ? row.since : undefined;
   }
 
   private async pollAfter(cursor: PollCursor): Promise<{ value: T; ts: string; seq: unknown }[]> {
@@ -295,7 +311,11 @@ export class PgChangeStream<T>
     await this.db.execute(sql`
       CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS $$
       BEGIN
-        PERFORM pg_notify(${channel}, ${payload});
+        -- pg_notify rejects 8000 bytes or more, which would fail the insert.
+        -- The poll still delivers such rows.
+        IF octet_length(${payload}) < 8000 THEN
+          PERFORM pg_notify(${channel}, ${payload});
+        END IF;
         RETURN NEW;
       END;
       $$ LANGUAGE plpgsql

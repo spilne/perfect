@@ -24,6 +24,12 @@ export interface PgSingleflightConfig {
   db: DrizzleDb;
   pollIntervalMs?: number;
   table?: string;
+  /**
+   * How long a winner may go without renewing its claim before another caller
+   * takes the key over. A running winner renews it, so this does not limit how
+   * long the effect may take. Default: 30 000.
+   */
+  ttlMs?: number;
 }
 
 type FlightStatus = "running" | "done" | "error";
@@ -34,6 +40,7 @@ interface FlightRow {
   status: FlightStatus;
   result: string | null;
   error: string | null;
+  expired: boolean;
 }
 
 function flightRow(row: Record<string, unknown> | undefined): FlightRow {
@@ -47,7 +54,14 @@ function flightRow(row: Record<string, unknown> | undefined): FlightRow {
   ) {
     throw new TypeError("Invalid singleflight row");
   }
-  return { key: row.key, gen: row.gen, status: row.status, result: row.result, error: row.error };
+  return {
+    key: row.key,
+    gen: row.gen,
+    status: row.status,
+    result: row.result,
+    error: row.error,
+    expired: row.status === "running" && row.expired === true,
+  };
 }
 
 class UserEffectError extends Error {
@@ -60,6 +74,7 @@ export class PgSingleflight implements Singleflight<Throws<PostgresError>> {
   private readonly db: DrizzleDb;
   private readonly pollIntervalMs: number;
   private readonly table: string;
+  private readonly ttlMs: number;
   private readonly _localFlights = new Map<string, Promise<unknown>>();
   private setupPromise: Promise<void> | null = null;
 
@@ -67,6 +82,7 @@ export class PgSingleflight implements Singleflight<Throws<PostgresError>> {
     this.db = config.db;
     this.pollIntervalMs = config.pollIntervalMs ?? 50;
     this.table = config.table ?? "perfect_singleflight";
+    this.ttlMs = config.ttlMs ?? 30_000;
     this.setupPromise = this._setup();
     this.setupPromise.catch(() => {});
   }
@@ -78,17 +94,29 @@ export class PgSingleflight implements Singleflight<Throws<PostgresError>> {
   }
 
   private async _setup(): Promise<void> {
-    await this.db.execute(
-      sql.raw(`
-        CREATE TABLE IF NOT EXISTS ${this.table} (
-          key TEXT PRIMARY KEY,
-          gen INTEGER NOT NULL DEFAULT 1,
-          status TEXT NOT NULL DEFAULT 'running',
-          result TEXT,
-          error TEXT
-        )
-      `),
-    );
+    await this.db.transaction(async (tx) => {
+      // Concurrent first boots would collide in the catalog otherwise.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${this.table}))`);
+      await tx.execute(
+        sql.raw(`
+          CREATE TABLE IF NOT EXISTS ${this.table} (
+            key TEXT PRIMARY KEY,
+            gen INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'running',
+            result TEXT,
+            error TEXT
+          )
+        `),
+      );
+      // The default also covers rows written before the column existed.
+      await tx.execute(
+        sql.raw(`
+          ALTER TABLE ${this.table}
+          ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NOT NULL
+          DEFAULT now() + interval '30 seconds'
+        `),
+      );
+    });
   }
 
   private async _ensureReady(): Promise<void> {
@@ -147,69 +175,87 @@ export class PgSingleflight implements Singleflight<Throws<PostgresError>> {
       let isWinner = false;
       let loserGen = 0;
 
+      let gen = 0;
+      const expiresAt = sql`clock_timestamp() + ${this.ttlMs}::int * interval '1 millisecond'`;
+
       await this.db.transaction(async (tx) => {
         const db = tx as DrizzleDb;
+
+        // Inserting first: of several callers racing on a new key, one gets
+        // the row and the others find it below.
+        const inserted = await execRaw(
+          db,
+          sql`INSERT INTO ${sql.raw(table)} (key, gen, status, expires_at) VALUES (${key}, 1, 'running', ${expiresAt}) ON CONFLICT (key) DO NOTHING RETURNING gen`,
+        );
+        if (inserted.length > 0) {
+          gen = 1;
+          isWinner = true;
+          return;
+        }
 
         // Lock the row
         const rows = await execRaw(
           db,
-          sql`SELECT key, gen, status, result, error FROM ${sql.raw(table)} WHERE key = ${key} FOR UPDATE`,
+          sql`SELECT key, gen, status, result, error, expires_at <= clock_timestamp() AS expired FROM ${sql.raw(table)} WHERE key = ${key} FOR UPDATE`,
         );
+        // Deleted in between: the poll below sees that and starts over.
+        if (rows.length === 0) return;
 
-        if (rows.length === 0) {
-          // No row — we are the winner, insert
+        const row = flightRow(rows[0]);
+        if (row.status === "running" && !row.expired) {
+          // Another process is running — be a loser
+          loserGen = row.gen;
+        } else {
+          // Previous run finished, or its winner died — start a new generation
+          gen = row.gen + 1;
           await execRaw(
             db,
-            sql`INSERT INTO ${sql.raw(table)} (key, gen, status, result, error) VALUES (${key}, 1, 'running', NULL, NULL)`,
+            sql`UPDATE ${sql.raw(table)} SET gen = ${gen}, status = 'running', result = NULL, error = NULL, expires_at = ${expiresAt} WHERE key = ${key}`,
           );
           isWinner = true;
-        } else {
-          const row = flightRow(rows[0]);
-          if (row.status === "running") {
-            // Another process is running — be a loser
-            isWinner = false;
-            loserGen = row.gen;
-          } else {
-            // Previous run finished (done or error) — start a new generation
-            await execRaw(
-              db,
-              sql`UPDATE ${sql.raw(table)} SET gen = gen + 1, status = 'running', result = NULL, error = NULL WHERE key = ${key}`,
-            );
-            isWinner = true;
-          }
         }
       });
 
       if (isWinner) {
+        const mine = sql`key = ${key} AND gen = ${gen}`;
+        const heartbeat = setInterval(
+          () => {
+            execRaw(
+              this.db,
+              sql`UPDATE ${sql.raw(table)} SET expires_at = ${expiresAt} WHERE ${mine} AND status = 'running'`,
+            ).catch(() => {});
+          },
+          Math.max(1, Math.floor(this.ttlMs / 3)),
+        );
+        // Clean up row after a short delay (don't await)
+        const cleanUpLater = () =>
+          setTimeout(() => {
+            execRaw(
+              this.db,
+              sql`DELETE FROM ${sql.raw(table)} WHERE ${mine} AND status != 'running'`,
+            ).catch(() => {});
+          }, 1000);
+
         // Run fn and store result
         try {
           const result = await fn();
           await execRaw(
             this.db,
-            sql`UPDATE ${sql.raw(table)} SET status = 'done', result = ${JSON.stringify(result)} WHERE key = ${key}`,
+            sql`UPDATE ${sql.raw(table)} SET status = 'done', result = ${JSON.stringify(result) ?? null} WHERE ${mine}`,
           );
-          // Clean up row after a short delay (don't await)
-          setTimeout(() => {
-            execRaw(
-              this.db,
-              sql`DELETE FROM ${sql.raw(table)} WHERE key = ${key} AND status != 'running'`,
-            ).catch(() => {});
-          }, 1000);
+          cleanUpLater();
           return result;
         } catch (err) {
-          const errMsg = err instanceof Error ? err.message : String(err);
+          const cause = err instanceof UserEffectError ? err.value : err;
+          const errMsg = cause instanceof Error ? cause.message : String(cause);
           await execRaw(
             this.db,
-            sql`UPDATE ${sql.raw(table)} SET status = 'error', error = ${errMsg} WHERE key = ${key}`,
+            sql`UPDATE ${sql.raw(table)} SET status = 'error', error = ${errMsg} WHERE ${mine}`,
           );
-          // Clean up row after a short delay (don't await)
-          setTimeout(() => {
-            execRaw(
-              this.db,
-              sql`DELETE FROM ${sql.raw(table)} WHERE key = ${key} AND status != 'running'`,
-            ).catch(() => {});
-          }, 1000);
+          cleanUpLater();
           throw err;
+        } finally {
+          clearInterval(heartbeat);
         }
       } else {
         // Poll until the flight completes or the generation changes
@@ -218,7 +264,7 @@ export class PgSingleflight implements Singleflight<Throws<PostgresError>> {
 
           const rows = await execRaw(
             this.db,
-            sql`SELECT key, gen, status, result, error FROM ${sql.raw(table)} WHERE key = ${key}`,
+            sql`SELECT key, gen, status, result, error, expires_at <= clock_timestamp() AS expired FROM ${sql.raw(table)} WHERE key = ${key}`,
           );
 
           if (rows.length === 0) {
@@ -228,13 +274,13 @@ export class PgSingleflight implements Singleflight<Throws<PostgresError>> {
 
           const row = flightRow(rows[0]);
 
-          if (row.gen !== loserGen) {
-            // Generation changed — restart outer loop
+          if (row.gen !== loserGen || row.expired) {
+            // New generation, or the winner died — restart outer loop
             break;
           }
 
           if (row.status === "done") {
-            return JSON.parse(row.result!) as T;
+            return (row.result === null ? undefined : JSON.parse(row.result)) as T;
           }
 
           if (row.status === "error") {

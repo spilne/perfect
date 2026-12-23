@@ -198,8 +198,12 @@ export const Gossip = {
             /** Take in news about a member; returns the event it causes, if any. */
             const learn = (news: Member<Meta>): MembershipEvent<Meta> | undefined => {
               if (news.id === self.id) {
-                // Someone thinks we're suspect or gone: say we're alive, louder.
-                if (news.state !== "alive" && news.incarnation >= self.incarnation) {
+                // Someone thinks we're suspect or gone, or remembers a later
+                // incarnation from before a restart: say we're alive, louder.
+                const outdated =
+                  news.incarnation > self.incarnation ||
+                  (news.state !== "alive" && news.incarnation === self.incarnation);
+                if (outdated) {
                   self = { ...self, incarnation: news.incarnation + 1 };
                 }
                 return undefined;

@@ -403,3 +403,22 @@ describe("tracingMiddleware + TracingFetchTransport together", () => {
     }
   });
 });
+
+describe("redaction and status edge cases", () => {
+  test("an @ in the query doesn't eat the host", () => {
+    expect(redactUrl("https://api.example.com?email=a@b.com", true)).toBe(
+      "https://api.example.com?email=a@b.com",
+    );
+  });
+
+  test("an error response that doesn't match errorSchema still records its status", async () => {
+    const { tracer, spans } = makeInMemTracer();
+    const client = new DefaultHttpClient({
+      transport: { execute: () => succeed(new Response("oops", { status: 503 })) },
+      middleware: [tracingMiddleware({ tracer })],
+      errorSchema: { safeParse: () => ({ success: false, error: "no" }) },
+    });
+    await expect(runUnchecked(client.getJson("https://example.com/"))).rejects.toBeDefined();
+    expect(spans[0]!.attributes["http.response.status_code"]).toBe(503);
+  });
+});

@@ -28,7 +28,8 @@ import {
   type ResponseParser,
   binaryDecoder,
 } from "./response.js";
-import { httpFetchOk, httpRequest, httpRequestText } from "./fetch.js";
+import { bodyTimeout, httpFetchOk, httpRequest, httpRequestText, isTimeout } from "./fetch.js";
+import { DEFAULT_TIMEOUT_MS } from "./transport.js";
 
 /** Options common to every request (no body). */
 export interface RequestOptions<E = string> {
@@ -359,6 +360,16 @@ function timeoutMillis(input: DurationInput | undefined) {
   return input === undefined ? undefined : resolveMs(input);
 }
 
+/** Header names ignore case, so an override replaces a default however either is spelled. */
+function overrideHeaders(
+  defaults: Record<string, string> = {},
+  overrides: Record<string, string> = {},
+): Record<string, string> {
+  const overridden = new Set(Object.keys(overrides).map((name) => name.toLowerCase()));
+  const kept = Object.entries(defaults).filter(([name]) => !overridden.has(name.toLowerCase()));
+  return { ...Object.fromEntries(kept), ...overrides };
+}
+
 export class DefaultHttpClient extends AbstractHttpClient {
   constructor(protected readonly config: HttpClientConfig = {}) {
     super();
@@ -367,7 +378,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
   withOverrides(overrides: Partial<HttpClientConfig>): DefaultHttpClient {
     return new DefaultHttpClient({
       baseUrl: overrides.baseUrl ?? this.config.baseUrl,
-      headers: { ...this.config.headers, ...overrides.headers },
+      headers: overrideHeaders(this.config.headers, overrides.headers),
       timeoutMs: overrides.timeoutMs ?? this.config.timeoutMs,
       middleware: overrides.middleware
         ? [...(this.config.middleware ?? []), ...overrides.middleware]
@@ -445,13 +456,14 @@ export class DefaultHttpClient extends AbstractHttpClient {
     const decoder = options?.decoder ?? binaryDecoder;
     const url = this.resolveUrl(path);
     const context: HttpRequestContext = { method: "GET", url, tag: options?.tag };
+    const timeoutMs = timeoutMillis(options?.timeoutMs ?? this.config.timeoutMs);
     const inner = (runContext: HttpRequestContext) =>
       httpFetchOk<E>({
         context: runContext,
         url,
         method: "GET",
         headers: this.mergeHeaders(options?.headers),
-        timeoutMs: timeoutMillis(options?.timeoutMs ?? this.config.timeoutMs),
+        timeoutMs,
         acceptStatus: options?.acceptStatus,
         errorSchema: (options?.errorSchema ?? this.config.errorSchema) as
           | ResponseParser<E>
@@ -469,7 +481,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
           })(),
           response,
         })).flatMap(({ response, ...meta }) =>
-          decodeResponse(response, decoder).map((body) => ({ ...meta, body })),
+          decodeResponse(response, decoder, timeoutMs).map((body) => ({ ...meta, body })),
         ),
       );
     return this.instrument(context, inner);
@@ -490,7 +502,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
   private mergeHeaders(extra?: Record<string, string>): Record<string, string> | undefined {
     const defaults = this.config.headers;
     if (!defaults && !extra) return undefined;
-    return { ...defaults, ...extra };
+    return overrideHeaders(defaults, extra);
   }
 
   /** Wrap an effect with middleware hooks + duration tracking.
@@ -530,7 +542,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
           const failure = Cause.firstFail(exit.cause);
           if (failure !== null) {
             for (const mw of middleware) mw.onError?.(context, failure.value as E);
-          } else if (Cause.hasInterrupt(exit.cause)) {
+          } else {
             for (const mw of middleware) mw.onInterrupt?.(context);
           }
         });
@@ -548,14 +560,18 @@ import { HttpParseError } from "./errors.js";
 export function decodeResponse<T>(
   response: Response,
   decoder: ResponseDecoder<T>,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Eff<T, Throws<HttpClientError>> {
+  const url = response.url || "<unknown>";
   return tryPromise(
     () => decoder(response),
     (cause): HttpClientError =>
-      new HttpParseError({
-        url: response.url || "<unknown>",
-        cause,
-        message: `Decoder failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-      }),
+      isTimeout(cause)
+        ? bodyTimeout(url, timeoutMs)
+        : new HttpParseError({
+            url,
+            cause,
+            message: `Decoder failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          }),
   ) as Eff<T, Throws<HttpClientError>>;
 }

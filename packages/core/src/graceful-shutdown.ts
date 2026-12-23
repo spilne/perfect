@@ -30,13 +30,32 @@ export interface GracefulShutdown {
 export function createGracefulShutdown(): GracefulShutdown {
   const controller = new AbortController();
   const closers: Array<() => Promise<void>> = [];
+  const closing: Array<Promise<void>> = [];
   let shuttingDown = false;
   let ran: Promise<void> | undefined;
+
+  // Wrap each closer so a *synchronous* throw becomes a rejected promise
+  // rather than escaping and skipping the remaining closers. A failed teardown
+  // does not stop the others.
+  const start = (close: () => Promise<void>): void => {
+    closing.push(
+      Promise.resolve()
+        .then(close)
+        .catch(() => {}),
+    );
+  };
+
+  // A closer can register another one, so the list may grow while we wait.
+  const drain = async (): Promise<void> => {
+    for (let i = 0; i < closing.length; i++) await closing[i];
+  };
 
   return {
     signal: controller.signal,
     onShutdown(close) {
-      closers.push(close);
+      // Too late to wait for `run`: close what was just opened right away.
+      if (shuttingDown) start(close);
+      else closers.push(close);
     },
     get isShuttingDown() {
       return shuttingDown;
@@ -45,12 +64,8 @@ export function createGracefulShutdown(): GracefulShutdown {
       // Idempotent — repeated SIGTERM/SIGINT collapse onto the first run.
       if (ran) return ran;
       shuttingDown = true;
-      // Wrap each closer so a *synchronous* throw becomes a rejected promise
-      // (caught by allSettled) rather than escaping before `ran` is set —
-      // which would break idempotency and skip the remaining closers.
-      ran = Promise.allSettled(closers.map((close) => Promise.resolve().then(close))).then(
-        () => undefined,
-      );
+      closers.forEach(start);
+      ran = drain();
       // Abort listeners can re-enter run synchronously.
       controller.abort();
       return ran;

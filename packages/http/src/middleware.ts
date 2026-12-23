@@ -25,7 +25,8 @@ export interface HttpMiddleware {
   onError?: (context: HttpRequestContext & { durationMs: number }, error: HttpClientError) => void;
   /**
    * Fires when the request is interrupted before it settles — cancelled by a
-   * `timeout`, a `race`, or an interrupted fiber. `onResponse` and `onError`
+   * `timeout`, a `race`, or an interrupted fiber — or dies with a defect
+   * (something in the pipeline threw). `onResponse` and `onError`
    * do not fire for it, so a hook that opens state in `onRequest` (a span, a
    * timer) should close it here too.
    */
