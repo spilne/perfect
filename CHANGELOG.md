@@ -1,3 +1,27 @@
+## 0.12.0 (2026-12-23)
+
+### 🩹 Fixes
+
+- bugs found in a codebase-wide review ([17e1b11](https://github.com/spilne/perfect/commit/17e1b11))
+
+### Upgrade steps
+
+- Run `installTrigger()` again for Postgres change-stream triggers that are already installed.
+- `PgSingleflight` adds an `expires_at` column to its table, so its database role needs `ALTER` rights. The new `ttlMs` option defaults to 30 seconds.
+- Early `return` inside `if` or a loop in `eff` blocks is now a compile error.
+- `catchAllCause` and `orElse` keep `Needs<>` in the type. Code that is missing a service no longer type-checks.
+
+### Behavior changes
+
+- `catchTag`, `catchTags`, `catchSome`, `tapError` and `mapError` keep finalizer defects instead of dropping them.
+- `runSync` interrupts an effect that suspends before throwing.
+- Blank config values are no longer read as `0`.
+- `Stream.range` counts down with a negative step. A step of 0 throws.
+- An actor entity stopped by a defect is replaced on the next message.
+- HTTP requests that die with a defect fire `onInterrupt`.
+- Topology state is always cloned, so non-cloneable state now fails at batch size 1 too.
+- `RedisRef` gains `setAndPublish` and `modifyAndPublish`.
+
 ## 0.11.0 (2026-12-19)
 
 ### 🚀 Features
