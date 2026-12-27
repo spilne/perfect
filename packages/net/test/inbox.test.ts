@@ -3,11 +3,7 @@ import { run } from "@spilne/perfect-core";
 import { Inbox } from "../src/inbox";
 
 test("pending reads receive messages in order and all finish on close", async () => {
-  const inbox = new Inbox<number, never>(
-    10,
-    () => {},
-    () => {},
-  );
+  const inbox = new Inbox<number, never>({ highWaterMark: 10 });
   const reads = [1, 2, 3].map(() => run(inbox.take, { signal: AbortSignal.timeout(500) }));
   await new Promise((resolve) => setTimeout(resolve, 0));
   inbox.push(1);
