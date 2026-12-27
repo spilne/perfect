@@ -12,8 +12,8 @@
 // Multiplexer and the Recorder like any other.
 //
 // The WebSocket API can't pause the other side, so received messages are
-// bounded by highWaterMark. Overflow fails the connection. Sending waits while
-// more than `maxBufferedBytes` are queued in the socket.
+// bounded by `highWaterMark`; past it `onOverflow` decides. Sending waits
+// while more than `maxBufferedBytes` are queued in the socket.
 
 import {
   acquireRelease,
@@ -42,6 +42,14 @@ export interface WebSocketOptions<M> extends ConnectionOptions<M> {
   readonly timeoutMs?: number;
   /** `send` waits while more than this many bytes wait to go out. Default: 1 MiB. */
   readonly maxBufferedBytes?: number;
+  /**
+   * What happens to a message that arrives while `highWaterMark` messages
+   * already wait unread (a WebSocket can't be paused): `fail` (default)
+   * fails `messages` with a ConnectionError, after the waiting ones, and
+   * closes the socket; `drop-oldest` and `drop-newest` throw one message
+   * away and carry on.
+   */
+  readonly onOverflow?: "fail" | "drop-oldest" | "drop-newest";
 }
 
 /** Close codes that mean the connection ended normally. */
@@ -68,6 +76,9 @@ function open<M>(
   options: WebSocketOptions<M>,
 ): Eff<Connection<M>, Throws<ConnectError>> {
   const where = String(url);
+  if (options.highWaterMark !== undefined && !(options.highWaterMark >= 1)) {
+    throw new RangeError(`highWaterMark must be at least 1, got ${options.highWaterMark}`);
+  }
   return async<Connection<M>, ConnectError>((resume) => {
     let socket: WebSocket;
     try {
@@ -117,11 +128,17 @@ function connectionOver<M>(
   const maxMessageBytes = options.maxMessageBytes ?? DEFAULT_MAX_FRAME_BYTES;
   const maxBufferedBytes = options.maxBufferedBytes ?? 1024 * 1024;
   const highWaterMark = options.highWaterMark ?? 1024;
-  const inbox = new Inbox<M, NetError>(
-    Infinity,
-    () => {},
-    () => {},
-  );
+  // The socket can't be paused, so the inbox has a hard limit instead.
+  const inbox = new Inbox<M, NetError>({
+    limit: {
+      max: highWaterMark,
+      policy: options.onOverflow ?? "fail",
+      error: () => {
+        socket.close(4009, "slow reader");
+        return broken(`more than ${highWaterMark} received messages are waiting to be read`);
+      },
+    },
+  });
   const broken = (message: string, cause?: unknown) =>
     new ConnectionError({ address: remote, message, cause });
 
@@ -134,11 +151,6 @@ function connectionOver<M>(
           ? new Uint8Array(data)
           : undefined;
     if (bytes === undefined) return;
-    if (inbox.size >= highWaterMark) {
-      inbox.fail(broken("unread message limit exceeded"));
-      socket.close(4009, "slow reader");
-      return;
-    }
     if (bytes.length > maxMessageBytes) {
       inbox.fail(
         new MessageError({
@@ -149,8 +161,9 @@ function connectionOver<M>(
       socket.close(4009, "message too big");
       return;
     }
+    let message: M;
     try {
-      inbox.push(codec.decode(bytes));
+      message = codec.decode(bytes);
     } catch (error) {
       inbox.fail(
         new MessageError({
@@ -160,7 +173,9 @@ function connectionOver<M>(
         }),
       );
       socket.close(4007, "bad message");
+      return;
     }
+    inbox.push(message);
   });
   socket.addEventListener("close", (event: CloseEvent) => {
     if (NORMAL_CLOSE.has(event.code)) inbox.end();
