@@ -19,17 +19,17 @@
     "test:node:all": "node ./scripts/node-bun-test-run.mjs --all",
     "typecheck": "bun run typecheck:core && bun run typecheck:packages && bun run typecheck:integration && bun run typecheck:scripts && bun run typecheck:templates && bun run typecheck:examples",
     "typecheck:integration": "cd packages/integration && bun run typecheck",
-    "typecheck:examples": "tsc -p tsconfig.examples.json --noEmit",
+    "typecheck:examples": "bun check --no-script -p tsconfig.examples.json",
     "typecheck:core": "cd packages/core && bun run typecheck && bun run typecheck:types",
     "typecheck:packages": "nx run-many -t typecheck --exclude=@spilne/perfect-core,@spilne/perfect-integration --skip-nx-cache --outputStyle=stream",
-    "typecheck:templates": "tsc -p templates/stackblitz/tsconfig.repo.json --noEmit",
+    "typecheck:templates": "bun check --no-script -p templates/stackblitz/tsconfig.repo.json",
     "build:packages": "nx run-many -t build --exclude=perfect-stackblitz-playground --skip-nx-cache --outputStyle=stream",
     "smoke:packages": "bun scripts/smoke-package-exports.ts && tsc --ignoreConfig --strict --skipLibCheck --module nodenext --noEmit scripts/smoke-kafka-types.mts && bun scripts/check-api.ts && bun scripts/smoke-starters.ts",
     "smoke:orders": "bun scripts/smoke-orders.ts",
     "smoke:stackblitz": "vite build templates/stackblitz && bun test templates/stackblitz/test/",
     "lint": "oxlint -c .oxlintrc.json packages/ templates/ scripts/",
-    "fmt": "oxfmt packages/ templates/ scripts/ '!**/dist/**'",
-    "fmt:check": "oxfmt --check packages/ templates/ scripts/ '!**/dist/**'",
+    "fmt": "bun fmt --no-script packages/ templates/ scripts/",
+    "fmt:check": "bun fmt --no-script --check packages/ templates/ scripts/",
     "format": "bun run fmt",
     "bench": "cd packages/core && bun run bench/index.ts",
     "bench:vs-effect": "cd packages/core && bun run bench/vs-effect-ts.ts",
@@ -55,7 +55,7 @@
     "test:integration": "(cd packages/integration && bun test) && (cd packages/redis && bun test) && (cd packages/postgres && bun test)",
     "perf:collect": "bun scripts/perf/collect.ts",
     "perf:compare": "bun scripts/perf/compare-refs.ts",
-    "typecheck:scripts": "tsc -p tsconfig.scripts.json --noEmit",
+    "typecheck:scripts": "bun check --no-script -p tsconfig.scripts.json",
     "release": "bun scripts/release.ts",
     "release:verify": "bun scripts/release.ts --verify-tag",
     "test:release": "bun test scripts/test/release.test.ts"
@@ -72,7 +72,6 @@
     "mitata": "^1.0.34",
     "node-fetch": "^3.3.2",
     "nx": "^24.0.4",
-    "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
     "rxjs": "^7.8.2",
     "tsx": "^4.23.16",
@@ -82,5 +81,5 @@
     "vitepress": "^1.6.4",
     "ws": "^8.23.4"
   },
-  "packageManager": "bun@1.4.0"
+  "packageManager": "bun@1.5.0"
 }

@@ -295,7 +295,8 @@ group("fail mid-chain + recover", () => {
   });
   // The try/catch above handles the failure, which the types can't see.
   bench("eff(function*): try/catch around yield* fail", async () =>
-    run(genRecover as Eff<number, never>));
+    run(genRecover as Eff<number, never>),
+  );
 });
 
 // ── 6. Eff wrapping promises vs plain promises ────────────────────────
@@ -328,7 +329,8 @@ group(`Eff wrapping promises vs plain promises × ${N}`, () => {
     return e;
   })();
   bench("Eff: composed flatMap + tryPromise(Promise.resolve)", async () =>
-    runUnchecked(composedTryPromise));
+    runUnchecked(composedTryPromise),
+  );
 
   // Plain Promise.then chain — what we're competing against
   bench("Promise: .then(Promise.resolve(...)) chain", async () => {

@@ -14,8 +14,7 @@ return 1
 `;
 
 type Envelope =
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly error: unknown };
+  { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown };
 
 type ReadResult<A, E> =
   | { readonly done: false }

@@ -528,9 +528,7 @@ class TopologyRunnerInstance {
     managed: boolean,
   ): Stream<TopologyRecord, unknown> {
     type Item =
-      | { readonly record: TopologyRecord }
-      | { readonly error: unknown }
-      | { readonly end: true };
+      { readonly record: TopologyRecord } | { readonly error: unknown } | { readonly end: true };
 
     const start = Queue.bounded<Item>(64).flatMap((queue) => {
       const backlogs = new Map<Partition, Envelope<unknown, unknown>[]>();
@@ -912,8 +910,7 @@ class TopologyRunnerInstance {
         this.guardMany(record, () => {
           const context = record.completion.context;
           let buffer = context.operatorCaches.get(operatorId) as
-            | JoinBuffer<unknown, unknown>
-            | undefined;
+            JoinBuffer<unknown, unknown> | undefined;
           if (!buffer) {
             buffer = new JoinBuffer(node.config.windowMs);
             for (const [entryKey, saved] of context.values) {

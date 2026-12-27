@@ -12,8 +12,7 @@ import { assertEq } from "./_assert";
 // gets each connection on its own fiber, and the connection closes when the
 // handler is done.
 type Message =
-  | { readonly type: "ping"; readonly n: number }
-  | { readonly type: "pong"; readonly n: number };
+  { readonly type: "ping"; readonly n: number } | { readonly type: "pong"; readonly n: number };
 const codec = BinaryCodec.json<Message>();
 
 const pongs = (connection: Connection<Message>) =>

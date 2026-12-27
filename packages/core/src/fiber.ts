@@ -13,8 +13,7 @@ export const enum FiberState {
 }
 
 export type FiberResult<A> =
-  | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly cause: Cause };
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly cause: Cause };
 
 export type FiberStatus = "ready" | "running" | "suspended" | "done";
 

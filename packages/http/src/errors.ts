@@ -97,11 +97,7 @@ export class HttpParseError extends TaggedError("HttpParseError")<{
 
 /** Union of all HTTP client errors — discriminate on `_tag`. */
 export type HttpClientError =
-  | HttpNetworkError
-  | HttpTimeoutError
-  | HttpStatusError
-  | HttpUnknownError
-  | HttpParseError;
+  HttpNetworkError | HttpTimeoutError | HttpStatusError | HttpUnknownError | HttpParseError;
 
 /**
  * Default "transient" predicate — retry 5xx, 429, timeouts, network errors,

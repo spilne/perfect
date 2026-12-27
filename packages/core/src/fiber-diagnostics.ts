@@ -16,11 +16,7 @@ export interface FiberInfo extends FiberSnapshot {
 
 export interface FiberIssue {
   readonly reason:
-    | "long-wait"
-    | "queue-backpressure"
-    | "pool-wait"
-    | "slow-finalizer"
-    | "scope-growth";
+    "long-wait" | "queue-backpressure" | "pool-wait" | "slow-finalizer" | "scope-growth";
   readonly fiber: FiberInfo;
 }
 

@@ -184,8 +184,7 @@ export const netSuite: Suite = {
     // baseline comparison runs these suite files against an older tree too.
     const netModule: Record<string, unknown> = await import("../../../packages/net/src");
     const webSocketClient = netModule.WebSocketClient as
-      | typeof import("../../../packages/net/src").WebSocketClient
-      | undefined;
+      typeof import("../../../packages/net/src").WebSocketClient | undefined;
     if (webSocketClient === undefined) return;
     wsServer = new WebSocketServer({ port: 0 });
     wsServer.on("connection", (socket) => socket.on("message", (data) => socket.send(data)));

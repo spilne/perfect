@@ -70,7 +70,7 @@ try {
       include: [...files, "../documentation/.vitepress/theme/paid-orders.ts"],
     }),
   );
-  const child = Bun.spawn(["node_modules/.bin/tsc", "-p", dir, "--pretty", "false"], {
+  const child = Bun.spawn(["bun", "check", "--no-script", "-p", dir, "--no-pretty"], {
     stdout: "inherit",
     stderr: "inherit",
   });

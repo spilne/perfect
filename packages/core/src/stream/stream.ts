@@ -1133,8 +1133,7 @@ export class Stream<A, S = never> {
       | { readonly _tag: "empty" }
       | { readonly _tag: "failure"; readonly cause: Cause };
     type RaceEvent =
-      | { readonly _tag: "source"; readonly step: Step<A> }
-      | { readonly _tag: "stop" };
+      { readonly _tag: "source"; readonly step: Step<A> } | { readonly _tag: "stop" };
 
     const self = this;
 
@@ -2059,9 +2058,7 @@ export class Stream<A, S = never> {
     if (n === 1) return this.evalMap(f);
     const permits = semaphorePermits(n);
     type Slot =
-      | { _tag: "item"; exit: Exit<unknown, B> }
-      | { _tag: "end" }
-      | { _tag: "fail"; cause: Cause };
+      { _tag: "item"; exit: Exit<unknown, B> } | { _tag: "end" } | { _tag: "fail"; cause: Cause };
 
     const start = (run: DriverRun<B>): Eff<Pull<B>, unknown> =>
       QueueNS.bounded<Slot>(n).flatMap((slots: Queue<Slot>) =>
@@ -2145,9 +2142,7 @@ export class Stream<A, S = never> {
       unbounded: true,
     });
     type Slot =
-      | { _tag: "chunk"; chunk: Chunk<A> }
-      | { _tag: "end" }
-      | { _tag: "fail"; cause: Cause };
+      { _tag: "chunk"; chunk: Chunk<A> } | { _tag: "end" } | { _tag: "fail"; cause: Cause };
 
     const start = (run: DriverRun<Chunk<A>>): Eff<Pull<Chunk<A>>, unknown> =>
       // The queue holds whole chunks. A few are enough to keep the producer
@@ -2442,9 +2437,7 @@ export class Stream<A, S = never> {
       unbounded: true,
     });
     type Slot =
-      | { _tag: "chunk"; chunk: Chunk<A> }
-      | { _tag: "end" }
-      | { _tag: "fail"; cause: Cause };
+      { _tag: "chunk"; chunk: Chunk<A> } | { _tag: "end" } | { _tag: "fail"; cause: Cause };
 
     const start = (run: DriverRun<A>): Eff<Pull<A>, unknown> =>
       QueueNS.unbounded<Slot>().flatMap((slots: Queue<Slot>) => {

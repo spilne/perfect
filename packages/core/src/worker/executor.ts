@@ -23,8 +23,7 @@ const nodeWorkerPort: WorkerNodePort | null = (() => {
     const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } })
       .process;
     const workerThreads = proc?.getBuiltinModule?.("node:worker_threads") as
-      | { parentPort?: WorkerNodePort | null }
-      | undefined;
+      { parentPort?: WorkerNodePort | null } | undefined;
     return workerThreads?.parentPort ?? null;
   } catch {
     return null;
