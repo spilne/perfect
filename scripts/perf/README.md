@@ -153,13 +153,19 @@ precisely on the benchmarks that need it — in practice 12% on steady ones and
 same way in most rounds; a real regression does. With three or more rounds a
 majority must agree before the build fails.
 
-**Some benchmarks cannot gate at all.** `gating: false` — on a whole suite, or
-on an individual case — marks something whose run-to-run variance swamps what it
-measures. Those rows are reported with 🟡, recorded in the trend, and never fail
-the build.
+**Noisy measurements still have absolute limits.** Setting `gating: false`
+on a suite or case keeps the relative comparison informational. The report
+marks regressions with 🟡 and records them in the trend. An absolute threshold
+breach still fails the build.
 
-Three are currently marked, each on evidence rather than suspicion:
+Examples include the following cases.
 
+- **`fork+join chain x1000`** doubled on a shared runner for an unrelated
+  change. A synchronous scheduler also produced two distinct timing bands
+  on identical code, even with a longer warmup. The original async workload
+  retains its 40,000 ns/item ceiling.
+- **`all(yieldNow) x100 fibers`** includes scheduler timing, while the
+  synchronous sibling still gates.
 - the whole **HTTP suite** — a comparison between two commits touching no HTTP
   code reported axios +30% and raw fetch +23%;
 - **`runSync(succeed)`** — at ~10–30 ns it is dominated by timer resolution.
@@ -288,3 +294,124 @@ inside tolerance.
 | `gate.ts`         | absolute-threshold check                                                                        |
 | `history.ts`      | append a run, render the trend                                                                  |
 | `tests/`          | the verdict logic, against fixed numbers                                                        |
+
+## Queue worker throughput and heap
+
+```sh
+ROUNDS=16 MESSAGES=250000 bun scripts/perf/worker-load.ts
+bun --cpu-prof-md --cpu-prof-dir=/tmp scripts/perf/worker-load.ts
+```
+
+The load script reuses the same application across rounds, with one warmup per
+configuration. Every run verifies the handler and acknowledgement counts.
+It compares single deliveries and batches of eight, both with and without
+monitoring. The median rate excludes explicit garbage collection. Heap samples
+are taken after each collection in KiB. Compare the trend within a single
+configuration since later configurations share a warmed process.
+
+The handler and acknowledgement are in-memory counters. Use these measurements
+to locate scheduling or allocation regressions. Production throughput also
+depends on handler latency, driver round trips, batch sizes and heartbeat load.
+
+### Worker regression checks
+
+Run `bun run perf:workers` for the three checks used in CI.
+
+- The load harness records median throughput, p95 elapsed time per round,
+  throughput relative to the unmonitored worker, and heap deltas. The largest
+  before/after heap delta is a proxy for allocation pressure. Collections
+  during a round can hide allocation volume.
+- `ROUNDS=1000 bun scripts/perf/worker-endurance.ts` reuses an abort signal
+  and semaphore across runs. It checks that listeners detach, every active
+  call releases its permit, and post-collection heap growth stays below 8 MiB.
+- `bun scripts/perf/worker-pressure.ts` simulates a downstream service whose
+  capacity changes from eight calls to three and back to eight. The virtual
+  clock makes the response reproducible. Measure actual workloads before
+  choosing a latency target.
+
+The default floors catch severe regressions. Use identical message counts,
+hardware and runtime versions for comparisons across changes.
+
+## Kafka endurance and recovery
+
+The nightly Kafka endurance workflow runs three independent jobs and keeps their
+logs for 14 days. For a short local run with Docker and Compose v2 available:
+
+```bash
+PERFECT_INTEGRATION=1 KAFKA_CHAOS=1 KAFKA_SOAK_ROUNDS=6 bun test packages/integration/test/kafka-chaos.test.ts
+bun run test:cluster
+KAFKA_LOAD_PARTITIONS=4 KAFKA_LOAD_BATCHES=3000 bun run test:cluster
+```
+
+The nightly handoff job runs 900 rounds per Platformatic protocol. The KafkaJS job
+restarts a broker 160 times after the initial restart and checks network isolation.
+The first few rounds warm the process. Every 25 rounds and at the end, the test
+checks a 24 MiB post-GC heap growth budget per scenario. Record history uses
+preallocated storage. The separate `bun run perf:workers` checks concurrent
+stream terminals, fiber cancellation and queue cleanup with 8 MiB budgets.
+These budgets detect large retained-heap regressions. They exclude native memory
+and cannot rule out slower growth.
+
+The cluster job runs KafkaJS and Platformatic in separate groups on the same
+replicated topic. It stops the leader of partition zero, then the leader of the
+sole consumer-offsets partition, waiting for replication to recover between
+failures. Proxies then cut both consumers off while a direct producer and admin
+verify broker progress. Each stage checks record order and committed offsets
+independently for every partition. At-least-once delivery allows replays.
+
+By default, a stopped broker refuses new connections. To reproduce a proxy
+that keeps accepting connections and resetting them while its broker is down,
+prepend `KAFKA_RESET_PROXY=1` to the cluster command. This is a separate fault
+from the brief network cut affecting all consumers at the end of every run.
+
+Choose a positive partition count that divides the 100 records in each batch.
+The default is one. The nightly run stripes 300,000 records across four partitions
+and sets worker concurrency to four. Every hundredth record per partition pauses
+for 10 ms, increased to 40 ms on partition zero in multi-partition runs.
+
+Compare per-partition p99 latency to see how a slow handler affects its peers.
+Latency runs from the start of the batch send to handler completion. Both groups
+share a publisher that waits whenever either trails by at least 2,000 records
+(up to 99 more in the last batch). Throughput includes this wait, reported as
+`throttledMs`. The checkpoint time also includes polling for broker commits.
+Initial and peak heap and RSS are sampled in bytes in the shared Node process
+after warmup and after each send. Compare runs on the same machine and workload.
+
+The 3,000-batch, four-partition job checks a minimum of 2,000 records per
+second per adapter, a maximum p99 of two seconds on each partition, and
+less than 384 MiB heap growth and 512 MiB RSS growth for the shared process.
+These broad limits catch sustained regressions on shared runners. The
+publisher window and offset checks apply to every workload.
+
+## TypeScript consumer cost
+
+Run `bun run build:packages` and then `bun run perf:types`. The compiler checks
+the Kafka consumer fixture against emitted declarations. The report includes
+type instantiations, declaration bytes and TypeScript completion latency for
+topics, workers, policies and apps. Each probe checks that the expected method
+is discoverable. Timings include the compiler API round trip and exclude editor
+rendering. Use repeated runs on the same host for comparisons.
+
+The fixture allows up to 225,000 type instantiations and 320 KiB of reachable
+package declarations. These bounds allow headroom above the measured 170,016
+instantiations and 245,222 bytes. Review changes to the fixture and compiler
+version alongside any increase.
+
+## Profile allocations and TypeScript inference
+
+Run `bun run build:packages` first. Both probes consume the emitted packages.
+
+- `bun run perf:allocations` uses Node with explicit GC. It measures a native
+  generator bind, an input to a mapped and filtered stream, and a delivery
+  through the shared worker and TestQueue. The worker includes the in-memory
+  adapter and acknowledgements. A Kafka case decodes prebuilt messages and verifies
+  the final offset through a fake consumer. Both exclude network and broker costs.
+- Each JSON line reports median time per item across nine batches, estimated
+  allocated bytes per item from V8 sampling, and the five largest allocation
+  sites in total sampled bytes. The separate post-GC heap delta is for the
+  entire batch and may be negative. Compare several runs on an idle machine.
+  A single delta cannot establish a leak.
+- `bun run perf:types` checks emitted declarations, editor completions and
+  compiler instantiations. The large program binds 256 effects across 16
+  services and checks for dropped requirements. Only deterministic budgets
+  and correctness assertions gate CI. Timings help compare local runs.

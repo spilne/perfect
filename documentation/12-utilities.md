@@ -1,59 +1,13 @@
 # Utilities
 
-## Duration
+A service that refreshes exchange rates needs a cache lifetime, a provider
+URL, and a way to finish in-flight work on shutdown. Read the URL with
+`Config`, express the lifetime with `Duration`, and use `cachedBy` when
+each currency pair needs its own cached result.
 
-Type-safe time arithmetic. Eliminates magic millisecond numbers in your
-code. APIs explicitly typed with `DurationInput` accept
-`number | string | Duration`. For APIs that accept milliseconds as a number,
-pass `.toMillis()` or `resolveMs(...)`.
-
-<!-- @embed packages/core/examples/15-duration-cache.ts#duration-basics -->
-
-```ts
-import { Duration, resolveMs } from "@spilne/perfect-core";
-
-// Type-safe time arithmetic — no more raw `5000` magic numbers.
-const fiveMins = Duration.minutes(5);
-console.log(fiveMins.toMillis()); // → 300_000
-
-// Arithmetic + comparison
-const total = Duration.hours(1).plus(Duration.minutes(30));
-console.log(total.toMillis()); // → 5_400_000
-console.log(total.gt(Duration.hours(1))); // → true
-
-// Parsing
-console.log(Duration.parse("2h").toMillis()); // → 7_200_000
-console.log(Duration.parse("500ms").toMillis()); // → 500
-
-// Coercion: APIs that accept `DurationInput` (number | string | Duration)
-console.log(resolveMs(100)); // → 100
-console.log(resolveMs("5s")); // → 5000
-console.log(resolveMs(Duration.hours(1))); // → 3_600_000
-```
-
-<!-- @end -->
-
-| API / concept | Behavior |
-|---|---|
-| `Duration.millis(n)` / `seconds` / `minutes` / `hours` / `days` / `weeks` | factories |
-| `Duration.parse("5m")` | parse `ms`, `s`, `m`, `h`, `d`, `w` |
-| `Duration.from(input)` | coerce `number | string | Duration` |
-| `.toMillis()` / `.toSeconds()` / `.toMinutes()` / `.toHours()` / `.toDays()` | convert |
-| `.plus(other)` / `.minus(other)` / `.times(n)` | arithmetic |
-| `.gt(o)` / `.gte(o)` / `.lt(o)` / `.lte(o)` / `.eq(o)` | comparison |
-| `.toString()` | picks largest natural unit (`"5m"`, `"3h"`) |
-| `resolveMs(input)` | shortcut to `Duration.from(input).toMillis()` |
-
-**Tip**: in your own APIs, accept `DurationInput` and use `resolveMs`:
-
-```ts
-function delayBy<A, S>(eff: Eff<A, S>, time: DurationInput): Eff<A, S> {
-  return sleep(resolveMs(time)).flatMap(() => eff);
-}
-delayBy(myEff, 500);                // ms number
-delayBy(myEff, "5s");               // string
-delayBy(myEff, Duration.minutes(2)); // Duration
-```
+Trying to avoid repeated calls? [Share concurrent lookups](./11-resilience-and-coordination.md#singleflight)
+if the next request needs fresh data. [Cache successful results](#cached-and-cachedby)
+if the next request can reuse them for a minute.
 
 ## cached and cachedBy
 
@@ -129,6 +83,64 @@ console.log(fetched); // → ["a", "b"]
 
 The keyed cache has `get(key)`, `invalidate(key)`, `invalidateAll`,
 `has(key)` and `size`.
+
+## Duration
+
+Type-safe time arithmetic. Eliminates magic millisecond numbers in your
+code. APIs explicitly typed with `DurationInput` accept
+`number | string | Duration`. For APIs that accept milliseconds as a number,
+pass `.toMillis()` or `resolveMs(...)`.
+
+<!-- @embed packages/core/examples/15-duration-cache.ts#duration-basics -->
+
+```ts
+import { Duration, resolveMs } from "@spilne/perfect-core";
+
+// Type-safe time arithmetic — no more raw `5000` magic numbers.
+const fiveMins = Duration.minutes(5);
+console.log(fiveMins.toMillis()); // → 300_000
+
+// Arithmetic + comparison
+const total = Duration.hours(1).plus(Duration.minutes(30));
+console.log(total.toMillis()); // → 5_400_000
+console.log(total.gt(Duration.hours(1))); // → true
+
+// Parsing
+console.log(Duration.parse("2h").toMillis()); // → 7_200_000
+console.log(Duration.parse("500ms").toMillis()); // → 500
+
+// Coercion: APIs that accept `DurationInput` (number | string | Duration)
+console.log(resolveMs(100)); // → 100
+console.log(resolveMs("5s")); // → 5000
+console.log(resolveMs(Duration.hours(1))); // → 3_600_000
+```
+
+<!-- @end -->
+
+| API / concept | Behavior |
+|---|---|
+| `Duration.millis(n)` / `seconds` / `minutes` / `hours` / `days` / `weeks` | factories |
+| `Duration.parse("5m")` | parse `ms`, `s`, `m`, `h`, `d`, `w` |
+| `Duration.from(input)` | coerce `number | string | Duration` |
+| `.toMillis()` / `.toSeconds()` / `.toMinutes()` / `.toHours()` / `.toDays()` | convert |
+| `.plus(other)` / `.minus(other)` / `.times(n)` | arithmetic |
+| `.gt(o)` / `.gte(o)` / `.lt(o)` / `.lte(o)` / `.eq(o)` | comparison |
+| `.toString()` | picks largest natural unit (`"5m"`, `"3h"`) |
+| `resolveMs(input)` | shortcut to `Duration.from(input).toMillis()` |
+
+**Tip**: in your own APIs, accept `DurationInput` and use `resolveMs`:
+
+```ts
+import { type Eff, type DurationInput, Duration, sleep, resolveMs, succeed } from "@spilne/perfect-core";
+
+function delayBy<A, S>(eff: Eff<A, S>, time: DurationInput): Eff<A, S> {
+  return sleep(resolveMs(time)).flatMap(() => eff);
+}
+const myEff = succeed("ready");
+delayBy(myEff, 500);                // ms number
+delayBy(myEff, "5s");               // string
+delayBy(myEff, Duration.minutes(2)); // Duration
+```
 
 ## CacheStore
 
@@ -256,7 +268,7 @@ in one go.
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#config -->
 
 ```ts
-import { provide, run, all, Config, ConfigProvider, TestConfigProvider } from "@spilne/perfect-core";
+import { provide, all, Config, ConfigProvider, TestConfigProvider } from "@spilne/perfect-core";
 
 // Read settings as typed values. Config.all reports every missing or invalid
 // setting at once. In tests, provide a TestConfigProvider instead of the
@@ -287,10 +299,7 @@ console.log(String(loaded.apiKey)); // → "<secret>"
 const broken = await provide(settings, ConfigProvider, new TestConfigProvider({ APP_ENV: "qa" }))
   .either()
   .run();
-assertEq(
-  broken._tag === "Left" ? broken.left.message : "",
-  'DATABASE_URL is not set; APP_ENV: "qa" is not one of dev, prod; API_KEY is not set',
-);
+console.log(broken._tag === "Left" ? broken.left.message : ""); // → 'DATABASE_URL is not set; APP_ENV: "qa" is not one of dev, prod; API_KEY is not set'
 ```
 
 <!-- @end -->
@@ -322,7 +331,7 @@ tests.
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#file-system -->
 
 ```ts
-import { eff, provide, run, sync, FileSystem, TestFileSystem } from "@spilne/perfect-core";
+import { eff, provide, sync, FileSystem, TestFileSystem } from "@spilne/perfect-core";
 
 // Code reads files through the FileSystem service. In tests, provide a
 // TestFileSystem that keeps everything in memory.
@@ -334,10 +343,7 @@ const loadConfig = eff(function* () {
 
 const files = new TestFileSystem({ "/etc/app.conf": "debug=true\n" });
 console.log(await provide(loadConfig, FileSystem, files).run()); // → "debug=true"
-assertEq(
-  await provide(loadConfig, FileSystem, new TestFileSystem()).run(),
-  "missing /etc/app.conf",
-);
+console.log(await provide(loadConfig, FileSystem, new TestFileSystem()).run()); // → "missing /etc/app.conf"
 ```
 
 <!-- @end -->
@@ -407,7 +413,7 @@ process is asked to exit:
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#graceful-shutdown -->
 
 ```ts
-import { run, createGracefulShutdown } from "@spilne/perfect-core";
+import { createGracefulShutdown } from "@spilne/perfect-core";
 
 // One object to stop everything: streams stop on `signal`, other resources
 // register a teardown with `onShutdown`. run() aborts the signal and waits

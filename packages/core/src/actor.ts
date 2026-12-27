@@ -28,14 +28,17 @@ import {
   forkDaemon,
   succeed,
   suspend,
+  uninterruptible,
   sync,
+  onExit,
+  uninterruptibleMask,
 } from "./constructors.js";
 import { Cause } from "./cause.js";
 import { Deferred } from "./deferred.js";
+import { InProcessSemaphore } from "./semaphore.js";
 import { Queue } from "./queue.js";
 import { TaggedError } from "./tagged-error.js";
 import { currentClock } from "./clock.js";
-import type { Fiber } from "./fiber.js";
 
 /** The actor is stopped: its scope ended, it was stopped, or a defect stopped it. */
 export class ActorStopped extends TaggedError("ActorStopped")<{
@@ -80,6 +83,18 @@ function make<State, Message, S>(
   behavior: Behavior<State, Message, S>,
   options: ActorOptions = {},
 ): Eff<ActorRef<Message, ErrorsOf<S>>, Exclude<S, Throws<unknown>>> {
+  return spawn(behavior, options).map((actor) => actor.ref);
+}
+
+/** `make`, plus what `Entities` needs to know about the actor. */
+function spawn<State, Message, S>(
+  behavior: Behavior<State, Message, S>,
+  options: ActorOptions,
+  hooks: { readonly handled?: () => void; readonly stopped?: Eff<unknown, never> } = {},
+): Eff<
+  { readonly ref: ActorRef<Message, ErrorsOf<S>>; readonly isBusy: Eff<boolean, never> },
+  Exclude<S, Throws<unknown>>
+> {
   type E = ErrorsOf<S>;
   return (
     options.mailboxSize === undefined
@@ -88,29 +103,36 @@ function make<State, Message, S>(
   ).flatMap((mailbox) => {
     let state = behavior.initial;
     let stopped: ActorStopped | undefined;
+    let handling = false;
+
+    // Fail whoever is still waiting for an answer to a queued message.
+    const failQueued = (reason: ActorStopped): Eff<void, never> =>
+      mailbox
+        .takeAll()
+        .flatMap((letters) =>
+          letters.reduce<Eff<void, never>>(
+            (rest, letter) =>
+              rest.flatMap(() =>
+                letter.failed ? letter.failed(reason).map(() => undefined) : succeed(undefined),
+              ),
+            succeed(undefined),
+          ),
+        );
 
     const stop = (reason: ActorStopped): Eff<void, never> =>
       suspend(() => {
         if (stopped) return succeed(undefined);
         stopped = reason;
-        // Whoever is still waiting for an answer gets the reason.
-        return mailbox
-          .takeAll()
-          .flatMap((letters) =>
-            letters.reduce<Eff<void, never>>(
-              (rest, letter) =>
-                rest.flatMap(() =>
-                  letter.failed ? letter.failed(reason).map(() => undefined) : succeed(undefined),
-                ),
-              succeed(undefined),
-            ),
-          )
-          .flatMap(() => mailbox.shutdown());
+        return uninterruptible(
+          (hooks.stopped ?? succeed(undefined))
+            .flatMap(() => failQueued(reason))
+            .flatMap(() => mailbox.close()),
+        );
       });
 
     const handle = (letter: Letter<Message, E>): Eff<void, Exclude<S, Throws<unknown>>> =>
-      behavior
-        .receive(state, letter.message)
+      // suspend: a `receive` that throws is a defect like any other.
+      suspend(() => behavior.receive(state, letter.message))
         .exit()
         .flatMap((exit) => {
           if (exit._tag === "Success") {
@@ -134,18 +156,35 @@ function make<State, Message, S>(
           );
         });
 
-    const loop: Eff<void, Exclude<S, Throws<unknown>>> = suspend(() =>
-      stopped
-        ? succeed(undefined)
-        : mailbox
-            .take()
-            .catch(() => succeed(undefined))
-            .flatMap((letter) =>
-              letter === undefined ? succeed(undefined) : handle(letter).flatMap(() => loop),
-            ),
+    const stoppedError = () => stopped ?? new ActorStopped({ message: "the actor is stopped" });
+
+    // Handle a taken message; if the actor is interrupted, fail its asker.
+    const deliver = (
+      letter: Letter<Message, E>,
+      restore: <A, S2>(eff: Eff<A, S2>) => Eff<A, S2>,
+    ) => {
+      handling = true;
+      return onExit(restore(handle(letter)), (exit) =>
+        suspend(() => {
+          handling = false;
+          hooks.handled?.();
+          return exit._tag === "Failure" && letter.failed
+            ? letter.failed(stoppedError())
+            : succeed(undefined);
+        }),
+      ).map(() => true);
+    };
+
+    // Masked so that a message can't be dropped between taking and handling it.
+    const next = uninterruptibleMask((restore) =>
+      restore(mailbox.take().catch(() => succeed(undefined))).flatMap((letter) =>
+        letter === undefined ? succeed(false) : deliver(letter, restore),
+      ),
     );
 
-    const stoppedError = () => stopped ?? new ActorStopped({ message: "the actor is stopped" });
+    const loop: Eff<void, Exclude<S, Throws<unknown>>> = suspend(() =>
+      stopped ? succeed(undefined) : next.flatMap((more) => (more ? loop : succeed(undefined))),
+    );
 
     const post = (letter: Letter<Message, E>): Eff<void, Throws<ActorStopped>> =>
       suspend(() =>
@@ -169,9 +208,15 @@ function make<State, Message, S>(
       stop: stop(new ActorStopped({ message: "the actor was stopped" })),
     };
 
+    const isBusy = mailbox.size.map((size) => handling || size > 0);
+
     return acquireRelease(forkDaemon(loop), (fiber) =>
-      ref.stop.flatMap(() => sync(() => fiber.interrupt())).flatMap(() => awaitFiber(fiber)),
-    ).map(() => ref);
+      ref.stop
+        .flatMap(() => sync(() => fiber.interrupt()))
+        .flatMap(() => awaitFiber(fiber))
+        // A message taken but not yet handled goes back to the mailbox.
+        .flatMap(() => failQueued(stoppedError())),
+    ).map(() => ({ ref, isBusy }));
   });
 }
 
@@ -198,9 +243,13 @@ export interface Entities<Key extends string, Message, E = never> {
   readonly count: Eff<number, never>;
 }
 
+export interface ManagedEntities<Key extends string, Message, E> extends Entities<Key, Message, E> {
+  retireWhere(predicate: (key: Key) => boolean): Eff<void, never>;
+}
+
 interface Running<Message, E> {
   readonly ref: ActorRef<Message, E>;
-  readonly fiber: Fiber<void, unknown>;
+  readonly isBusy: Eff<boolean, never>;
   lastUsed: number;
 }
 
@@ -211,56 +260,73 @@ interface Running<Message, E> {
  */
 function entities<Key extends string, State, Message, E = never>(
   options: EntitiesOptions<Key, State, Message, E>,
-): Eff<Entities<Key, Message, E>, never> {
-  const running = new Map<Key, Running<Message, E>>();
-
+): Eff<ManagedEntities<Key, Message, E>, never> {
   return currentClock.flatMap((clock) => {
+    const running = new Map<Key, Running<Message, E>>();
+    const starts = new InProcessSemaphore(1);
+    let closed = false;
     // Each entity lives on a fiber of its own, holding its actor's scope
     // open until it is stopped.
     const start = (key: Key): Eff<Running<Message, E>, never> =>
-      Deferred.make<ActorRef<Message, E>>().flatMap((started) =>
-        Deferred.make<void>().flatMap((done) =>
-          forkDaemon(
-            make(options.behavior(key), options).flatMap((ref) =>
-              started.succeed(ref).flatMap(() => done.await),
-            ),
-          ).flatMap((fiber) =>
-            started.await.map((ref) => {
-              const entity: Running<Message, E> = {
-                ref: {
-                  ...ref,
-                  stop: ref.stop.flatMap(() => done.succeed(undefined)).map(() => undefined),
-                },
-                fiber,
-                lastUsed: clock.now(),
-              };
-              running.set(key, entity);
-              return entity;
+      Deferred.make<Running<Message, E>>().flatMap((started) =>
+        Deferred.make<void>().flatMap((done) => {
+          let entity: Running<Message, E> | undefined;
+          const hooks = {
+            handled: () => {
+              if (entity) entity.lastUsed = clock.now();
+            },
+            // However it stopped, the next message starts a fresh one.
+            stopped: suspend(() => {
+              if (running.get(key) === entity) running.delete(key);
+              return done.succeed(undefined);
             }),
-          ),
-        ),
+          };
+          return forkDaemon(
+            spawn(options.behavior(key), options, hooks).flatMap((actor) => {
+              entity = { ...actor, lastUsed: clock.now() };
+              running.set(key, entity);
+              return started.succeed(entity).flatMap(() => done.await);
+            }),
+          ).flatMap(() => started.await);
+        }),
       );
 
-    const entity = (key: Key): Eff<ActorRef<Message, E>, never> =>
+    const entity = (key: Key): Eff<ActorRef<Message, E>, Throws<ActorStopped>> =>
       suspend(() => {
+        if (closed) return fail(new ActorStopped({ message: "the entities are stopped" }));
         const found = running.get(key);
         if (found) {
           found.lastUsed = clock.now();
           return succeed(found.ref);
         }
-        return start(key).map((started) => started.ref);
+        // Concurrent first messages can both reach the asynchronous actor startup.
+        return starts.withPermit(
+          suspend((): Eff<ActorRef<Message, E>, Throws<ActorStopped>> => {
+            if (closed) return fail(new ActorStopped({ message: "the entities are stopped" }));
+            const existing = running.get(key);
+            return existing
+              ? succeed(existing.ref)
+              : uninterruptible(start(key)).map((started) => started.ref);
+          }),
+        );
       });
 
     const sweep: Eff<void, never> = suspend(() => {
       const idleMs = options.idleMs;
       if (idleMs === undefined) return succeed(undefined);
-      const now = clock.now();
-      const idle = [...running].filter(([, e]) => now - e.lastUsed >= idleMs);
-      for (const [key] of idle) running.delete(key);
-      return idle.reduce<Eff<void, never>>(
-        (rest, [, e]) => rest.flatMap(() => e.ref.stop),
-        succeed(undefined),
-      );
+      const isIdle = (e: Running<Message, E>) => clock.now() - e.lastUsed >= idleMs;
+      return [...running]
+        .filter(([, e]) => isIdle(e))
+        .reduce<Eff<void, never>>(
+          (rest, [key, e]) =>
+            rest
+              .flatMap(() => e.isBusy)
+              .flatMap((busy) => {
+                if (busy || !isIdle(e) || running.get(key) !== e) return succeed(undefined);
+                return uninterruptible(e.ref.stop);
+              }),
+          succeed(undefined),
+        );
     });
 
     const sweeper: Eff<void, never> =
@@ -271,7 +337,19 @@ function entities<Key extends string, State, Message, E = never>(
             .flatMap(() => sweep)
             .flatMap(() => sweeper);
 
-    const result: Entities<Key, Message, E> = {
+    const result: ManagedEntities<Key, Message, E> = {
+      retireWhere: (predicate) =>
+        starts.withPermit(
+          suspend(() => {
+            let stop: Eff<void, never> = succeed(undefined);
+            for (const [key, entity] of running) {
+              if (!predicate(key)) continue;
+              running.delete(key);
+              stop = stop.flatMap(() => entity.ref.stop);
+            }
+            return uninterruptible(stop);
+          }),
+        ),
       tell: (key, message) => entity(key).flatMap((ref) => ref.tell(message)),
       ask: (key, message) => entity(key).flatMap((ref) => ref.ask(message)),
       count: sync(() => running.size),
@@ -281,11 +359,15 @@ function entities<Key extends string, State, Message, E = never>(
       sync(() => fiber.interrupt())
         .flatMap(() => awaitFiber(fiber))
         .flatMap(() => {
-          const all = [...running.values()];
-          running.clear();
-          return all.reduce<Eff<void, never>>(
-            (rest, e) => rest.flatMap(() => e.ref.stop),
-            succeed(undefined),
+          closed = true;
+          // Under the lock, so an entity still starting is stopped too.
+          return starts.withPermit(
+            suspend(() =>
+              [...running.values()].reduce<Eff<void, never>>(
+                (rest, e) => rest.flatMap(() => e.ref.stop),
+                succeed(undefined),
+              ),
+            ),
           );
         }),
     ).map(() => result);

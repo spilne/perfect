@@ -4,7 +4,11 @@ import { decode, encode, redisKeyFamily } from "./internal.js";
 import type { RedisClient } from "./redis-client.js";
 
 const COPY_HASH_SCRIPT = `
-if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+if redis.call('EXISTS', KEYS[1]) == 0 then
+  -- An empty hash has no key, so saving empty state means removing the old copy.
+  if ARGV[1] == 'save' then redis.call('DEL', KEYS[2]) end
+  return 0
+end
 return redis.call('COPY', KEYS[1], KEYS[2], 'REPLACE')
 `;
 
@@ -50,11 +54,23 @@ export class RedisStateBackend<V = unknown> implements StateBackend<string, V> {
   }
 
   async checkpoint(params: { name: CheckpointName }): Promise<void> {
-    await this.redis.eval(COPY_HASH_SCRIPT, 2, this.liveKey, this.checkpointKey(params.name));
+    await this.redis.eval(
+      COPY_HASH_SCRIPT,
+      2,
+      this.liveKey,
+      this.checkpointKey(params.name),
+      "save",
+    );
   }
 
   async restore(params: { name: CheckpointName }): Promise<void> {
-    await this.redis.eval(COPY_HASH_SCRIPT, 2, this.checkpointKey(params.name), this.liveKey);
+    await this.redis.eval(
+      COPY_HASH_SCRIPT,
+      2,
+      this.checkpointKey(params.name),
+      this.liveKey,
+      "load",
+    );
   }
 
   async clear(): Promise<void> {

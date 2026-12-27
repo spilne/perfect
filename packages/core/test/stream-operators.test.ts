@@ -1,5 +1,5 @@
-// Stream operator tail: mapAccumulate/statefulMap, dedupe/distinctBy,
-// sliding, zipWithPrevious, Stream.repeatWith, orElse, timeout, interruptOn,
+// Stream operator tail: mapAccumulate/statefulMap, dedupe,
+// sliding, zipWithPrevious, Stream.repeatN, orElse, timeout, interruptOn,
 // interruptAfter. Time-based ops are Clock-routed — a TestClock drives them
 // deterministically (tick + advance loops, no real waiting).
 
@@ -71,7 +71,7 @@ describe("mapAccumulate / statefulMap", () => {
   });
 });
 
-describe("dedupe / distinctBy", () => {
+describe("dedupe", () => {
   test("global dedup — non-consecutive duplicates are dropped", async () => {
     const result = await run(Stream.of(1, 2, 1, 3, 2, 1).dedupe().toArray());
     expect(result).toEqual([1, 2, 3]);
@@ -87,15 +87,6 @@ describe("dedupe / distinctBy", () => {
       { id: 1, v: "a" },
       { id: 2, v: "b" },
     ]);
-  });
-
-  test("distinctBy is dedupe with a required key function", async () => {
-    const result = await run(
-      Stream.of("aa", "ab", "ba", "bb")
-        .distinctBy((s: string) => s[0])
-        .toArray(),
-    );
-    expect(result).toEqual(["aa", "ba"]);
   });
 
   test("differs from changes: changes only drops consecutive duplicates", async () => {
@@ -194,11 +185,11 @@ describe("zipWithPrevious", () => {
   });
 });
 
-describe("Stream.repeatWith", () => {
+describe("Stream.repeatN", () => {
   test("re-runs the factory-built stream n times", async () => {
     let builds = 0;
     const result = await run(
-      Stream.repeatWith(() => {
+      Stream.repeatN(() => {
         builds++;
         return Stream.of(1, 2);
       }, 3).toArray(),
@@ -208,13 +199,13 @@ describe("Stream.repeatWith", () => {
   });
 
   test("n = 1 runs the stream once", async () => {
-    expect(await run(Stream.repeatWith(() => Stream.of(7), 1).toArray())).toEqual([7]);
+    expect(await run(Stream.repeatN(() => Stream.of(7), 1).toArray())).toEqual([7]);
   });
 
   test("n <= 0 is empty and never builds the stream", async () => {
     let builds = 0;
     const result = await run(
-      Stream.repeatWith(() => {
+      Stream.repeatN(() => {
         builds++;
         return Stream.of(1);
       }, 0).toArray(),
@@ -225,13 +216,13 @@ describe("Stream.repeatWith", () => {
 
   test("each repetition gets a fresh single-shot source", async () => {
     const result = await run(
-      Stream.repeatWith(() => Stream.unfold(0, (n) => (n < 2 ? [n, n + 1] : null)), 2).toArray(),
+      Stream.repeatN(() => Stream.unfold(0, (n) => (n < 2 ? [n, n + 1] : null)), 2).toArray(),
     );
     expect(result).toEqual([0, 1, 0, 1]);
   });
 
   test("failure in a repetition propagates", async () => {
-    const exit = await runExit(Stream.repeatWith(() => Stream.fail("boom"), 2).toArray());
+    const exit = await runExit(Stream.repeatN(() => Stream.fail("boom"), 2).toArray());
     expect(exit._tag).toBe("Failure");
     if (exit._tag === "Failure") expect(Cause.pretty(exit.cause)).toBe("Fail(boom)");
   });

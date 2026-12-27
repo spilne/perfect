@@ -113,3 +113,12 @@ describe("Config readers", () => {
     expect(JSON.stringify({ key })).toBe('{"key":"<secret>"}');
   });
 });
+
+test("Config.all retains symbol fields and treats __proto__ as a setting name", async () => {
+  const key = Symbol("port");
+  const read = Config.all({ [key]: Config.number("PORT"), ["__proto__"]: Config.string("NAME") });
+  const result = await withSettings(read, { PORT: "3000", NAME: "api" }).orDie().run();
+  expect(result[key]).toBe(3000);
+  expect(result["__proto__"]).toBe("api");
+  expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+});

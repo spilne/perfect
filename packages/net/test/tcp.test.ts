@@ -7,7 +7,7 @@ import {
   acquireRelease,
   eff,
   fail,
-  fromPromise,
+  tryPromise,
   scoped,
   sync,
   type Eff,
@@ -183,7 +183,7 @@ function freePort(): Promise<number> {
 // A plain server that writes `bytes` to whoever connects; closed with the scope.
 function rawServer(bytes: Uint8Array): Eff<Address, never> {
   return acquireRelease(
-    fromPromise(
+    tryPromise(
       () =>
         new Promise<net.Server>((resolve) => {
           const server = net.createServer((socket) => socket.end(bytes));

@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
+  Barrier,
   succeed,
   fail,
   die,
@@ -292,14 +293,10 @@ describe("parallel syntax", () => {
     expect(result).toBe(30);
   });
 
-  test("parZip runs concurrently (not sequential)", async () => {
-    const a = delay(succeed("a"), 30);
-    const b = delay(succeed("b"), 30);
-    const start = Date.now();
-    await run(a.parZip(b));
-    const elapsed = Date.now() - start;
-    // if sequential would be ~60ms, parallel should be ~30ms
-    expect(elapsed).toBeLessThan(50);
+  test("parZip waits for both branches at the barrier", async () => {
+    const gate = await run(Barrier.make({ parties: 2 }));
+    const pair = gate.await.map(() => "a").parZip(gate.await.map(() => "b"));
+    expect(await run(pair, { signal: AbortSignal.timeout(2000) })).toEqual(["a", "b"]);
   });
 });
 

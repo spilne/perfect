@@ -133,7 +133,6 @@ export const Multiplexer = {
             return fail(broken(`channel ${channel.id} is closed`));
           }
           const sendNow = () => {
-            channel.credit -= 1;
             let payload: Uint8Array;
             try {
               payload = codec.encode(message);
@@ -142,6 +141,7 @@ export const Multiplexer = {
                 new MessageError({ address: remote, message: String(error), cause: error }),
               );
             }
+            channel.credit -= 1;
             return connection.send(frame(DATA, channel.id, payload));
           };
           if (channel.credit > 0) return sendNow();
@@ -171,6 +171,7 @@ export const Multiplexer = {
         if (channel.closedHere) return succeed(undefined);
         channel.closedHere = true;
         if (channel.closedThere) channels.delete(channel.id);
+        wakeSenders(channel);
         return connection.send(frame(CLOSE, channel.id)).catch(() => succeed(undefined));
       });
 
@@ -211,7 +212,7 @@ export const Multiplexer = {
           return;
         }
         channel.inbox.push(message);
-      } else if (kind === CREDIT) {
+      } else if (kind === CREDIT && payload.length === 4) {
         channel.credit += new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0);
         wakeSenders(channel);
       } else if (kind === CLOSE) {

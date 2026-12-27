@@ -1,52 +1,166 @@
+<script setup>
+import CancellationDemo from "./.vitepress/theme/CancellationDemo.vue"
+import ProfileDemo from "./.vitepress/theme/ProfileDemo.vue"
+</script>
+
 # Concurrency
 
-Structured concurrency via fibers — lightweight green threads scheduled
-cooperatively. Forked fibers are tied to the parent's scope; if the parent
-is interrupted, children are interrupted too.
+A profile page loads the user and their posts in parallel. If the user
+is private, the page can’t show either. What happens to the posts request?
 
-## Fork and join
+## When is Promise.all enough?
 
-<!-- @embed packages/core/examples/07-concurrency.ts#fork-join -->
+Use `Promise.all` if the other requests can finish on their own. If they
+should stop, compare three ways to handle the same failure below.
+
+Choose **Profile fails**. The mock `load` rejects the profile request
+with a 403 and holds back the posts response. Each result shows the
+posts request **at the moment the page fails**. Choose **Profile loads**
+to let both requests finish normally.
+
+<CancellationDemo>
+
+<template #promises>
+
+<<< @/../packages/core/examples/_cancel-requests.ts#plain
+
+</template>
+
+<template #effects>
+
+<<< @/../packages/core/examples/_cancel-requests.ts#perfect
+
+</template>
+
+<template #controlled>
+
+<<< @/../packages/core/examples/_cancel-requests.ts#manual
+
+</template>
+
+</CancellationDemo>
+
+The mock stops when its signal is aborted.
+`tryPromise` supplies the signal. Perfect’s `all` interrupts the remaining
+effects on failure and waits for their cleanup. Here `.orDie().run()`
+converts a failed operation into a rejected promise for the comparison.
+
+With real HTTP, pass the signal to `fetch` and check `response.ok` yourself.
+A 403 alone does not reject a fetch promise. [Perfect’s HTTP client](./13-http.md)
+handles both steps. A [local server test](https://github.com/spilne/perfect/blob/main/packages/http/test/profile-page.test.ts)
+checks that the pending connection closes. Cancellation cannot undo a write
+that already reached the server.
+
+## Try a service outage
+
+Now reverse the failure. The user loads, but posts are offline. Should
+Ada still see her name? Both native `Promise.allSettled` and Perfect’s
+`allSettled` support this choice.
+
+Choose a scenario to run both examples. Each calls `requests(api, id)` to
+load the same user and posts in parallel. The highlighted lines decide
+what appears on the page. The mock API runs in your browser.
+
+<ProfileDemo>
+
+<template #required>
+
+<<< @/../packages/http/examples/_profile-page.ts#required
+
+</template>
+
+<template #optional>
+
+<<< @/../packages/http/examples/_profile-page.ts#optional
+
+</template>
+
+</ProfileDemo>
+
+With `all`, one failure sends the entire operation to `.catch()`.
+With `allSettled`, you get a result for each request. Check its `_tag`
+before reading `.value`. Try **Posts offline** and follow the second
+`if` to see why Ada’s name stays visible.
+
+## Choose how to run tasks
+
+| Goal | Choose |
+| --- | --- |
+| Collect a fixed set of independent results | `all` with a record or tuple |
+| Show partial results when an independent lookup fails | `allSettled({ profile, alerts })` |
+| Refresh a cache without collecting results | `forEachParDiscard(ids, refresh, { concurrency: 8 })` |
+| Bound the number of active lookups | `forEachPar(items, lookup, { concurrency: 8 })` |
+| Accept the first successful replica response | `raceSuccess` |
+| Start work now and decide later when to wait or cancel | `fork`, then `join` or `interrupt` |
+
+Child fibers are tied to their parent by default. Interrupting the parent
+also interrupts its children. Keep operations sharing a single
+[transaction handle](./02-effects.md#transactions) sequential.
+
+### Keep results in input order
+
+Shipping takes longer to calculate than the subtotal. The amounts below
+are in cents. Even though the subtotal finishes first, shipping stays in
+the first slot.
+
+<!-- @embed packages/core/examples/07-concurrency.ts#all-parallel -->
 
 ```ts
-import { succeed, sleep, join } from "@spilne/perfect-core";
+import { sleep, all } from "@spilne/perfect-core";
 
-// .fork() spawns a fiber. join() awaits its result.
-const forkExample = sleep(10)
-  .flatMap(() => succeed(42))
-  .fork()
-  .flatMap((fiber) => join(fiber));
-
-console.log(await forkExample.orDie().run()); // → 42
+const shipping = sleep(20).map(() => 800);
+const subtotal = sleep(5).map(() => 2400);
+const [delivery, items] = await all([shipping, subtotal]).run();
+console.log(delivery); // → 800
+console.log(items); // → 2400
 ```
 
 <!-- @end -->
 
-`fork(eff)` returns an effect producing `Fiber<A, E>`, where `E` is the typed errors the child can fail with. It retains the child's
-service requirements, but child failures are observed through the fiber.
-The scheduler starts the child. The fiber remembers the typed errors its
-effect can fail with (`Fiber<A, E>`), and `join(fiber)` awaits it and raises
-a failure exactly as it was: a typed error stays typed (`Throws<E>` in the
-type), a defect stays a defect and an interrupt stays an interrupt. Use
-`awaitFiber(fiber)` to inspect its `Exit<E, A>` without failing.
+For a large collection, use `forEachPar(ids, id => lookup(id).exit(), { concurrency: 8 })`
+to collect individual outcomes with a limit on active lookups.
+
+## Fork and join
+
+Start fetching a shipping label while you pack the order. Wait for the
+label only when the parcel is ready. The delays simulate the two jobs.
+
+<!-- @embed packages/core/examples/07-concurrency.ts#fork-join -->
+
+```ts
+import { sleep, join } from "@spilne/perfect-core";
+
+const label = sleep(20).map(() => "Label ready");
+const pack = sleep(10).map(() => "Parcel packed");
+
+const shipment = label.fork().flatMap((printing) => pack.zip(join(printing)));
+console.log(await shipment.orDie().run()); // → ["Parcel packed", "Label ready"]
+```
+
+<!-- @end -->
+
+`fork` starts a child fiber and gives you a handle. The parent supplies
+the services the child needs. Here `pack.zip(join(printing))` packs
+the parcel first, then waits for the label and returns both results. Call `join(fiber)` to get its result or
+propagate its failure. Use `awaitFiber(fiber)` to inspect its `Exit` instead.
 
 ## Race
 
-`a.race(b)` — fluent two-way race. The first effect to **settle** wins,
-whether it succeeds or fails: its value or its failure is the race's outcome.
-The losers are interrupted, and the race returns only once they have finished,
-finalizers included:
+A slow stock check can hold up the product page. Give it a deadline
+and show a fallback if the deadline wins. Swap the delays to see what
+happens when inventory responds in time.
+
+`race` takes the first success or failure, interrupts the other work and
+waits for cleanup.
 
 <!-- @embed packages/core/examples/07-concurrency.ts#race-method -->
 
 ```ts
-import { succeed, sleep, race } from "@spilne/perfect-core";
+import { sleep, race } from "@spilne/perfect-core";
 
-// .race(other) — fluent two-way race. The first to settle wins.
-const fast = sleep(10).flatMap(() => succeed("fast"));
-const slow = sleep(50).flatMap(() => succeed("slow"));
-
-console.log(await fast.race(slow).orDie().run()); // → "fast"
+const inventory = sleep(50).map(() => "In stock");
+const deadline = sleep(10).map(() => "Check availability at checkout");
+console.log(await inventory.race(deadline).run()); // → "Check availability at checkout"
 ```
 
 <!-- @end -->
@@ -56,17 +170,11 @@ For 3+ effects, use the variadic form:
 <!-- @embed packages/core/examples/07-concurrency.ts#race-variadic -->
 
 ```ts
-import { succeed, sleep, race } from "@spilne/perfect-core";
+import { sleep, race } from "@spilne/perfect-core";
 
-// race([...]) — variadic form for 3+ effects.
-const winner = await race([
-  sleep(30).flatMap(() => succeed("a")),
-  sleep(10).flatMap(() => succeed("b")),
-  sleep(20).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-console.log(winner); // → "b"
+const mirror = (region: string, latency: number) => sleep(latency).map(() => region);
+const winner = await race([mirror("east", 30), mirror("west", 10), mirror("central", 20)]).run();
+console.log(winner); // → "west"
 ```
 
 <!-- @end -->
@@ -75,84 +183,44 @@ A failure that settles first wins too:
 `race([sleep(1).flatMap(() => fail("E")), sleep(5).map(() => "ok")])` fails
 with `"E"`. A failure raised while a loser is torn down, such as a finalizer
 that fails, fails the race even when the winner succeeded (see
-[Structured teardown](#structured-teardown)). `raceFirst` is a deprecated
-alias of `race`.
+[Structured teardown](#structured-teardown)).
 
 `raceSuccess(effects[])` is the variant where a failure doesn't end the race:
 the first effect to **succeed** wins, and it fails only when every effect has
 failed. `hedged` is built on it.
 
-## Parallel collection — `all`
-
-`all(effects)` runs all effects in parallel. Accepts both **array** and
-**object** form; if any fails, the rest are interrupted.
-
-### Array form — `all([a, b, c])` → tuple
-
-<!-- @embed packages/core/examples/07-concurrency.ts#all-parallel -->
-
-```ts
-import { succeed, sleep, all } from "@spilne/perfect-core";
-
-// all() runs effects in parallel and collects their results.
-const results = await all([
-  sleep(10).flatMap(() => succeed("a")),
-  sleep(20).flatMap(() => succeed("b")),
-  sleep(30).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-
-console.log(results); // → ["a", "b", "c"]
-```
-
-<!-- @end -->
-
-### Object form — `all({ a, b, c })` → record (named destructure)
-
-<!-- @embed packages/core/examples/07-concurrency.ts#all-object -->
-
-```ts
-import { succeed, sleep, all } from "@spilne/perfect-core";
-
-// all() also accepts an object — destructure named results.
-const { user, posts, friends } = await all({
-  user: sleep(10).flatMap(() => succeed({ id: 7, name: "alice" })),
-  posts: sleep(20).flatMap(() => succeed([{ id: 1 }, { id: 2 }])),
-  friends: sleep(15).flatMap(() => succeed(["bob", "carol"])),
-})
-  .orDie()
-  .run();
-
-console.log(user); // → { id: 7, name: "alice" }
-console.log(posts); // → [{ id: 1 }, { id: 2 }]
-console.log(friends); // → ["bob", "carol"]
-```
-
-<!-- @end -->
-
 ## Bounded parallel traversal — `forEachPar`
 
-`forEachPar(items, f, { concurrency })` maps each item to an effect and runs
-them with at most `concurrency` in flight, collecting results in input order.
-`f` receives `(item, index)` and is called as slots free up, so traversing
-100k items with `concurrency: 8` holds only 8 fibers at a time.
+An image service allows two uploads at a time. Start the next file as
+soon as a slot opens. This mock tracks how many uploads overlap, so you
+can change `concurrency` and see the effect on the peak.
 
 <!-- @embed packages/core/examples/07-concurrency.ts#for-each-par -->
 
 ```ts
-import { succeed, sleep, forEachPar } from "@spilne/perfect-core";
+import { sleep, forEachPar } from "@spilne/perfect-core";
 
-// forEachPar() maps items to effects with at most `concurrency` in flight.
-const fetchUser = (id: number) => sleep(10).flatMap(() => succeed({ id, name: `user-${id}` }));
+let active = 0;
+let peak = 0;
+function upload(file: string) {
+  active++;
+  peak = Math.max(peak, active);
+  return sleep(10).map(() => {
+    active--;
+    return file;
+  });
+}
 
-const users = await forEachPar([1, 2, 3, 4, 5], (id) => fetchUser(id), { concurrency: 2 }).run();
-
-const names = users.map((u) => u.name);
-console.log(names); // → ["user-1", "user-2", "user-3", "user-4", "user-5"]
+const photos = ["cover.jpg", "front.jpg", "back.jpg"];
+const uploaded = await forEachPar(photos, upload, { concurrency: 2 }).run();
+console.log(peak); // → 2
+console.log(uploaded); // → ["cover.jpg", "front.jpg", "back.jpg"]
 ```
 
 <!-- @end -->
+
+The callback receives the item and its index. Perfect calls it when a
+slot opens, so a long list can run through a small pool of workers.
 
 - `concurrency: 1` runs the items one after another. Omit it, or pass
   `"unbounded"`, to start every item at once like `all`.
@@ -161,9 +229,9 @@ console.log(names); // → ["user-1", "user-2", "user-3", "user-4", "user-5"]
   frees up, so an infinite iterable is fine under a `timeout`. A
   generator object is one-shot: a second run sees it empty. Pass an array or an
   object with a `[Symbol.iterator]` method to run the effect more than once.
-- The first failure — a typed error, a defect, `f` throwing, or the iterator
+- The first failure — a typed error, a defect, the callback throwing, or the iterator
   throwing — interrupts the in-flight effects, closes the iterator, and calls
-  `f` for nothing else. Like `all`, the traversal then waits for the
+  no further callbacks. Like `all`, the traversal then waits for the
   interrupted effects and fails as described in
   [Structured teardown](#structured-teardown), with the first failure and any
   non-interrupt failure raised during their teardown.
@@ -177,6 +245,31 @@ console.log(names); // → ["user-1", "user-2", "user-3", "user-4", "user-5"]
 To cap a list of effects you already have, map with the identity function:
 `forEachPar(effects, (e) => e, { concurrency: 4 })`.
 
+### Run a batch for its side effects
+
+Use `forEachParDiscard` when the work is complete as soon as every item
+has been processed. It returns `void` and skips allocating an array of
+results. Calling `.asVoid()` after `forEachPar` would still build that array.
+
+<!-- @embed packages/core/examples/07-concurrency.ts#discard-results -->
+
+```ts
+import { sleep, forEachParDiscard } from "@spilne/perfect-core";
+
+const cache = new Map<number, string>();
+const refresh = (id: number) => sleep(1).map(() => cache.set(id, `user-${id}`));
+
+await forEachParDiscard([1, 2, 3, 4], refresh, { concurrency: 2 }).run();
+console.log(cache.size); // → 4
+```
+
+<!-- @end -->
+
+Both traversal functions default to unbounded concurrency. For a long
+or infinite source, pass a finite limit and a lazy iterable. A failure
+still stops new work and waits for in-flight cleanup. Writes that already
+succeeded remain visible.
+
 ## CPU-heavy work — `WorkerPool`
 
 Fibers share one JavaScript thread. That is fine for I/O, but a long
@@ -186,7 +279,7 @@ threads instead, so they use other CPU cores.
 <!-- @embed packages/core/examples/17-runtime-utilities.ts#worker-pool -->
 
 ```ts
-import { eff, run, WorkerPool } from "@spilne/perfect-core";
+import { eff, WorkerPool } from "@spilne/perfect-core";
 
 // The function is sent to the worker as source text, so it can only use its
 // argument: no variables or imports from outside the function.
@@ -234,16 +327,13 @@ Things to know:
 
 ## Structured teardown
 
-`all`, `race`, `forEachPar` and the combinators built on them (`allSettled`,
-`raceEither`, `validate`, `timeoutOption`, `timeoutFail`/`timeout`, `hedged`,
-`parZip`) do not return while one of their children is still running. When a
-child fails, when a race has its first result, or when the combinator itself is
-interrupted, the remaining children are interrupted (and `forEachPar` stops
-pulling items) and the combinator waits until every one of them has finished,
-finalizers included. All of them share one implementation, so the ordering
-and the causes below are the same for each. Finalizers around the
-combinator therefore run after its children's finalizers, never alongside
-them:
+A failing `all`, `forEachPar`, or `forEachParDiscard` interrupts its remaining
+children. A winning `race` interrupts the losers. `allSettled` collects child
+failures and lets the other children finish. Interrupting the parent cancels
+outstanding work in all these cases.
+
+Each combinator waits for its children to finish cleanup before returning.
+In the following example the parent releases its resources last.
 
 ```ts
 import { all, ensuring, sync } from "@spilne/perfect-core";
@@ -286,17 +376,19 @@ fiber is interrupted. Use `forkDaemon(eff)` for long-running background work
 that should outlive its spawning context.
 
 ```ts
-import { forkDaemon, sleep, sync } from "@spilne/perfect-core";
+import { forkDaemon, sleep } from "@spilne/perfect-core";
 
-// Background job — keeps running after the parent returns.
-// sync(() => ...) logs when the effect runs; succeed(console.log(...))
-// would log right away, while the effect is being built.
-const fiber = await forkDaemon(
-  sleep(60_000).flatMap(() => sync(() => console.log("tick"))),
-).run();
+const refresh = sleep("1m").map(() => "Cache refreshed");
+const job = await forkDaemon(refresh).run();
 
-// later: fiber.interrupt() to stop it
+job.interrupt();
+const exit = await job.await();
+console.log(exit._tag); // "Failure"
 ```
+
+Here the caller stops the scheduled refresh during shutdown.
+`job.await()` waits for the interruption to finish. The failed exit
+records cancellation, and the example finishes without waiting a minute.
 
 ## Interruption
 
@@ -396,7 +488,54 @@ const takeSlot = async<number>((resume) => {
 
 ## Fiber status and supervision
 
-`Fiber` exposes lightweight diagnostics for tests and debugging:
+### Find a blocked worker
+
+When a batch stalls, start a monitor **before** starting the work. The
+snapshot below shows a parent waiting on `all` and two children waiting
+on the same signal.
+
+<!-- @embed packages/core/examples/19-debugging-and-stm.ts#inspect-waits -->
+
+```ts
+import { all, FiberDiagnostics, Deferred, awaitFiber } from "@spilne/perfect-core";
+
+const signal = await Deferred.make<void>().run();
+const monitor = FiberDiagnostics.start();
+const worker = all([signal.await, signal.await]).runFiber();
+try {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const blocked = monitor.snapshot().filter((row) => row.wait === "Deferred.await");
+  console.log(blocked.length); // → 2
+  console.log(monitor.dump().includes("on Deferred.await")); // → true
+} finally {
+  await signal.succeed(undefined).run();
+  await awaitFiber(worker).run();
+  monitor.stop();
+}
+```
+
+<!-- @end -->
+
+`dump()` prints a tree. `snapshot()` returns rows with stable IDs for this
+monitor, `parentId`, `status`, `childCount`, `ageMs`, `wait`, `waitMs`,
+`interrupted` and `interruptible`. Times use the process monotonic clock.
+A `masked` fiber is currently running with interruption disabled.
+`scopeFinalizers` counts pending releases in the innermost active scope.
+A count that grows on a long-lived worker can point to resources held
+longer than intended. Check whether each iteration needs its own scope.
+
+The monitor sees fibers started through the runtime's supervision hooks
+across the process. Completed fibers disappear. Detached workers appear as
+roots. A long wait can be intentional, so compare snapshots over time.
+Built-in waits name operations such as `Queue.take`, `sleep`, `join` and
+`STM.retry`. Label your own waits with `async(register, "inventory reply")`.
+Use a short label without customer data.
+
+Call `.stop()` in a `finally` block or use `using monitor = FiberDiagnostics.start()`
+in environments with explicit resource management. Stopping the monitor
+releases its references without interrupting the work.
+
+### Observe individual lifecycle events
 
 ```ts
 import { addFiberSupervisor, sleep } from "@spilne/perfect-core";
@@ -528,11 +667,12 @@ need services; provide them inside `receive`.
 | `awaitFiber(fiber)` | await Exit (never throws) |
 | `race(effects[])` / `a.race(b)` | first to settle wins, success or failure; losers are interrupted and awaited |
 | `raceSuccess(effects[])` | first to **succeed** wins; fails only when all fail |
-| `allSettled(effects[])` | run all, collect every `Exit`; never fails (was `raceAll`) |
+| `allSettled(tasks)` | collect a typed `Exit` per tuple position or record key |
 | `raceEither([a, b])` / `a.raceEither(b)` | returns `Either<A, B>` |
 | `all(effects[])` | parallel + collect tuple |
 | `all({ a, b })` | parallel + collect record |
 | `forEachPar(items, f, { concurrency })` | map items to effects, at most N in flight, results in order |
+| `forEachParDiscard(items, f, { concurrency })` | run the same traversal without storing results |
 | `a.zip(b)` / `a.zipWith(b, f)` | run `a` then `b`, and pair (or combine) the results |
 | `a.parZip(b)` / `a.parZipWith(b, f)` | the same, but `a` and `b` run at the same time |
 | `validate(effects[])` | like `all`, but runs every effect to the end and fails with all the errors, not just the first |

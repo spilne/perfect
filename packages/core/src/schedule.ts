@@ -1,3 +1,4 @@
+import { resolveMs, type DurationInput } from "./duration.js";
 import { type Eff, Suspend, Op } from "./eff.js";
 import { Cause } from "./cause.js";
 import { succeed, sleep, suspend } from "./constructors.js";
@@ -71,19 +72,23 @@ export const Schedule = {
     },
   } satisfies Schedule<unknown, undefined>,
 
-  spaced(ms: number): Schedule<unknown, number> {
+  spaced(input: DurationInput): Schedule<unknown, number> {
+    const ms = resolveMs(input);
     return counting(() => ms);
   },
 
-  exponential(base: number, factor = 2): Schedule<unknown, number> {
+  exponential(input: DurationInput, factor = 2): Schedule<unknown, number> {
+    const base = resolveMs(input);
     return counting((state) => base * Math.pow(factor, state));
   },
 
-  fixed(ms: number): Schedule<unknown, number> {
+  fixed(input: DurationInput): Schedule<unknown, number> {
+    const ms = resolveMs(input);
     return Schedule.spaced(ms);
   },
 
-  linear(base: number): Schedule<unknown, number> {
+  linear(input: DurationInput): Schedule<unknown, number> {
+    const base = resolveMs(input);
     return counting((state) => base * (state + 1));
   },
 
@@ -96,9 +101,11 @@ export const Schedule = {
     const cron = typeof expression === "string" ? Cron.parse(expression, options) : expression;
     return {
       initial: undefined,
-      step: (_input, state, now = Date.now()) => {
-        const at = cron.next(now);
-        return { _tag: "Continue", delay: at - now, output: at, state };
+      // The state is the last scheduled time: a timer that fires a little
+      // early must not get the same time again.
+      step: (_input, last: number | undefined, now = Date.now()) => {
+        const at = cron.next(Math.max(now, last ?? now));
+        return { _tag: "Continue", delay: at - now, output: at, state: at };
       },
     };
   },
@@ -203,7 +210,8 @@ export const Schedule = {
     };
   },
 
-  maxDelay<In, Out>(schedule: Schedule<In, Out>, max: number): Schedule<In, Out> {
+  maxDelay<In, Out>(schedule: Schedule<In, Out>, input: DurationInput): Schedule<In, Out> {
+    const max = resolveMs(input);
     return {
       initial: schedule.initial,
       step: (input, state, now) => {
@@ -216,7 +224,8 @@ export const Schedule = {
 
   // Fibonacci backoff — delays are base * fib(attempt).
   // Smoother than exponential in practice (1, 1, 2, 3, 5, 8, 13, ...).
-  fibonacci(base: number): Schedule<unknown, number> {
+  fibonacci(input: DurationInput): Schedule<unknown, number> {
+    const base = resolveMs(input);
     return {
       initial: [0, 1] as [number, number],
       step: (_input, state: [number, number]) => {
@@ -295,7 +304,10 @@ export function retryWith<A, S, In, Out = unknown>(
   const { toInput, onRetry } = opts;
   const shouldRetry = opts.while;
   function loop(state: unknown, attempts: number): Eff<A, S> {
-    return new Suspend(Op.CatchAll, eff, (cause: Cause): Eff<A, S> => {
+    return new Suspend(Op.Retry, eff, (cause: Cause): Eff<A, S> => {
+      if (Cause.isInterruptedOnly(cause)) {
+        return new Suspend(Op.Fail, cause, null) as Eff<never, S>;
+      }
       const error = Cause.firstFail(cause)?.value ?? Cause.firstDie(cause)?.value ?? cause;
       if (shouldRetry !== undefined && !shouldRetry(error)) {
         return new Suspend(Op.Fail, cause, null) as Eff<never, S>;

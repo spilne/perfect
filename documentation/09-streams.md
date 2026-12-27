@@ -1,11 +1,68 @@
 # Streams
 
-Lazy, fused, effect-typed sequences. Adjacent pure operators (`map` /
-`filter` / `tap`) compile to a single chunk walk for performance.
+Collect the first two paid orders, even if unpaid orders arrive in between.
+Change the limit to three and the next paid order joins the result.
+
+## Try the homepage stream
+
+[Edit the stream in the playground](./playground.md) or use the
+[homepage controls](/#stream-title) to change the limit. The playground
+collects the stream for you.
+
+Install `@spilne/perfect-core`, copy this block to `orders.ts` and run
+`bun orders.ts`. Change `paidOrders(2)` to `paidOrders(3)` to include order 104.
+
+<<< @/.vitepress/theme/paid-orders.ts#full
+
+**Order matters.** The filter drops order 102 before `.take(2)` counts
+the results. Move `.take(limit)` before the filter and only order 101 survives.
+
+For six orders already in memory, an array filter and slice are often
+enough. A stream earns its place when the source keeps producing data.
+
+## Stop reading when the page is full
+
+This feed can produce another order indefinitely. The first page needs
+two paid orders. Our mock marks odd IDs as paid. See how many orders
+the filter actually inspects.
+
+<!-- @embed packages/core/examples/10-streams.ts#paid-feed -->
+
+```ts
+import { Stream } from "@spilne/perfect-core";
+
+const inspected: number[] = [];
+const page = await Stream.iterate(101, (id) => id + 1)
+  .tap((id) => {
+    inspected.push(id);
+  })
+  .filter((id) => id % 2 === 1)
+  .take(2)
+  .toArray()
+  .run();
+console.log(page); // → [101, 103]
+console.log(inspected); // → [101, 102, 103]
+```
+
+<!-- @end -->
+
+Change the limit to three and the feed reads through order 105. A
+`for await` loop with a counter and `break` also works. The stream keeps
+the stop condition in the pipeline as you add other steps.
+
+Use `.toArray()` when the result fits in memory. For a large export,
+use `.parEvalMap(8, lookup)` to enrich up to eight orders at once and
+`.drain()` when the work happens in the pipeline. Choose
+`.parEvalMapUnordered` when faster results can go first.
 
 ## Build a stream
 
-|                                           |                                                           |
+Start with `Stream.fromArray` for a list, `Stream.fromAsyncIterable` for an
+async iterator or `Stream.fromQueue` for a queue.
+
+::: details All stream constructors
+
+| Constructor | Source |
 | ----------------------------------------- | --------------------------------------------------------- |
 | `Stream.of(...vals)`                      | from explicit values                                      |
 | `Stream.fromArray(arr)`                   | from a fixed array                                        |
@@ -35,6 +92,8 @@ Lazy, fused, effect-typed sequences. Adjacent pure operators (`map` /
 | `Stream.repeatValue(a)`                   | the same value, forever                                   |
 | `Stream.suspend(() => stream)`            | build the stream fresh each time it runs                  |
 
+:::
+
 `Stream.unfold` makes values a batch at a time, so `f` can be called a few
 more times than the number of values you take. Keep `f` free of side effects
 and use `unfoldEffect` when it has some.
@@ -47,9 +106,29 @@ stream is run, instead of being shared by every run of the same stream value.
 preserves every other queue backend effect. A `RedisQueue<A>`, for example,
 becomes `Stream<A, Throws<RedisError>>` rather than losing its error type.
 
+## Fusing transforms with collection
+
+```ts
+import { Stream } from "@spilne/perfect-core/stream";
+
+const totals = Stream.range(0, 10_000)
+  .filter(n => n % 2 === 0)
+  .map(n => n * 2);
+const count = totals.count().runSync();
+const values = totals.toArray().runSync();
+```
+
+Adjacent `map`, `filter`, `filterMap` and `tap` share a single pass.
+When followed directly by `toArray`, `count`, `last` or `drain`, pending
+transforms feed the terminal operation without building transformed
+chunks. Each run still reads the source independently. A custom `fold`
+receives each chunk after its transforms finish, preserving callback order.
+Effectful steps such as `evalMap` and explicit chunk operations keep their
+own boundaries.
+
 ## Transform
 
-|                  |                                                     |
+| Operator | Result |
 | ---------------- | --------------------------------------------------- |
 | `.map(f)`        | element-wise transform (fused)                      |
 | `.filter(p)`     | keep elements matching predicate (fused)            |
@@ -95,7 +174,7 @@ stream whose effect type contains both errors.
 | `.mapAccumulate(initial, f)` | thread local state and emit one value per input |
 | `.statefulMap(initial, f)` | local-state shorthand for `mapAccumulate` |
 | `.statefulMap({ stateBackend, keyBy, process })` | use a pluggable keyed `StateBackend` |
-| `.changes(compare?)` / `.dedupe(key?)` / `.distinctBy(key)` | suppress repeated or previously seen values |
+| `.changes(compare?)` / `.dedupe(key?)` | suppress repeated or previously seen values |
 | `.grouped(n)` / `.sliding(n, step?)` | fixed batches and sliding windows |
 | `.parEvalMap(n, f)` | bounded parallel evaluation in input order |
 | `.parEvalMapUnordered(n, f)` | bounded parallel evaluation in completion order |
@@ -184,6 +263,8 @@ pulled only when a slot is free. `parJoinUnbounded()` never holds the outer
 stream back, which suits long-lived inner streams that arrive over time:
 
 ```ts
+import { Stream } from "@spilne/perfect-core/stream";
+
 const runs = registrations
   .map((job) => Stream.tick(job.everyMs).map(() => job.id))
   .parJoinUnbounded();
@@ -260,6 +341,51 @@ acceptable.
 nor adds fork failures to the stream error type. Prefer `observe` for reliable
 work and reserve the forked form for best-effort telemetry.
 
+## Diagnose slow streams
+
+Put `.debug` between two stages to see which side is waiting. In this
+example the producer spends 10 ms preparing a chunk and the consumer
+spends 30 ms processing it before requesting another. The test clock
+makes both durations reproducible.
+
+<!-- @embed packages/core/examples/19-debugging-and-stm.ts#stream-timings -->
+
+```ts
+import { Stream, TestClock, Clock, provide } from "@spilne/perfect-core";
+
+const clock = new TestClock();
+const timings: number[] = [];
+const stream = Stream.of("a", "b")
+  .tap(() => clock.advance(5))
+  .debug({
+    label: "orders",
+    onEvent(event) {
+      if (event.phase === "chunk") timings.push(event.upstreamMs);
+      if (event.phase === "end") timings.push(event.downstreamMs);
+    },
+  })
+  .tap(() => clock.advance(15));
+
+console.log(await provide(stream.toArray(), Clock, clock).run()); // → ["a", "b"]
+console.log(timings); // → [10, 30]
+```
+
+<!-- @end -->
+
+| Signal | Interpretation |
+| --- | --- |
+| `pull` | Downstream requested another chunk. A long gap before the response points upstream. |
+| `chunk` | `upstreamMs` measures the pull. `chunkSize`, `totalItems` and `chunks` describe output at this point. |
+| `downstreamMs` | Time between the last response and the next request. A long gap can indicate downstream backpressure or scheduling delays. |
+| `itemsPerSecond` | Average throughput since the first pull, including downstream delays. It is `null` until time advances. |
+| `end`, `failure`, `interrupt` | The pull ended the source, failed, or was interrupted. |
+
+A downstream `.take(1)` can finish without asking for another chunk.
+In that case there is no final `end` pull. Use `.onFinalize` for cleanup.
+Metrics reset on each run and use the active `Clock`. The observer receives
+metadata only. Keep it quick because synchronous reporting adds time to
+the pipeline. Observer errors are isolated.
+
 ## Time and buffering
 
 | Operator | Semantics |
@@ -271,7 +397,7 @@ work and reserve the forked form for best-effort telemetry.
 | `.throttle(ms)` / `.metered(ms)` | pace delivery to at most one value per interval |
 | `.spaced(ms)` | delay every value, including the first |
 | `.timeout(ms)` | fail with typed `StreamTimeoutError` when a producing pull is too slow |
-| `.deadline(ms)` / `.timeoutTotal(ms)` | fail with typed `StreamDeadlineError` when total runtime expires |
+| `.deadline(ms)` | fail with typed `StreamDeadlineError` when total runtime expires |
 | `.interruptAfter(ms)` | end normally after the duration |
 | `.interruptOn(signal)` | end when an `AbortSignal` fires |
 | `.takeUntil(signalStream)` | end when another stream emits; propagate its failure |
@@ -329,7 +455,7 @@ source and the recovery stream.
 
 ## Run
 
-|                  |                                       |
+| Terminal operation | Result |
 | ---------------- | ------------------------------------- |
 | `.toArray()`     | collect into `A[]`                    |
 | `.drain()`       | run for side effects, return `void`   |
@@ -341,6 +467,13 @@ source and the recovery stream.
 | `.count()`       | count emitted elements                |
 | `.runSink(sink)` | run a reusable terminal postprocessor |
 | `.toAsyncIterable()` | consume with `for await` from Promise-based code |
+
+### Process a native batch
+
+`stream.forEachChunk(chunk => persistBatch(chunk.toArray()))` waits for the
+returned effect before pulling the next nonempty chunk. This preserves the
+source's batch boundaries and avoids buffering a second read during a write.
+Use `.rechunk(size)` first only when the sink needs a particular batch size.
 
 ### Consume with `for await`
 
@@ -387,13 +520,13 @@ console.log(finalized); // → 1
   error and service requirement is handled. Use `.orDie()` to let typed errors
   surface in the loop. A failure rejects `next()` with `Cause.squash(cause)`
   after finalizers have run.
-- **Reuse sequentially, not concurrently.** Every `[Symbol.asyncIterator]()`
-  call runs the stream again. Start another iterator only after the previous
-  one has finished: operators such as `Stream.bracket`, `Stream.suspend`, and
-  `catch` keep per-run state on the stream value, so overlapping iterators can
-  leak resources. A single-pass source, such as `fromAsyncIterable` over a
-  generator, yields only what is left the second time, often nothing, without
-  an error.
+- **Each iterator owns its cleanup.** Two consumers can run the same
+  `Stream.bracket` concurrently. Each acquires its own resource and
+  releases it on completion, failure or early return. The underlying
+  source still determines what each reader sees. A queue distributes
+  deliveries among readers. A generator instance is single-use.
+  Wrap generator creation in `Stream.suspend(() => Stream.fromAsyncIterable(makeGenerator(), String))`
+  when each consumer needs its own input.
 
 `Stream` does not implement `Symbol.asyncIterator` itself. TypeScript ignores a
 method's `this` constraint in `for await` and `AsyncIterable` assignments, so
@@ -403,7 +536,7 @@ streams with missing services or unhandled errors would get past the check.
 
 `Pipe` and `Sink` solve different problems:
 
-|                 |                                                           |
+| Type | Purpose |
 | --------------- | --------------------------------------------------------- |
 | `Pipe<I, O, S>` | stream-to-stream transformation: `Stream<I> -> Stream<O>` |
 | `Sink<A, B, S>` | terminal postprocessor: `Stream<A> -> Eff<B, S>`          |
@@ -424,7 +557,7 @@ console.log(words); // → ["a", "b", "c"]
 
 Built-in sinks:
 
-|                             |                                                |
+| Sink | Result |
 | --------------------------- | ---------------------------------------------- |
 | `Sinks.collectAll<A>()`     | collect all elements into `A[]`                |
 | `Sinks.collectN<A>(n)`      | collect up to `n` elements, then stop          |
@@ -443,6 +576,8 @@ Sinks are composable values. `contramap` changes what goes in, `map`
 changes the result, and `flatMap` runs an effect with the result:
 
 ```ts
+import { Sinks, Stream } from "@spilne/perfect-core/stream";
+
 const sink = Sinks.fold(0, (acc: number, n: number) => acc + n)
   .contramap((s: string) => s.length)
   .map((n) => `total:${n}`);
@@ -459,6 +594,9 @@ quoted newlines. Passing it directly to `through` emits arrays; call it with
 `header: true` to emit records:
 
 ```ts
+import { Pipes, Stream } from "@spilne/perfect-core/stream";
+
+const csvText = Stream.of("sku,price\nmug,8\n");
 const rows = csvText.through(
   Pipes.csv({ header: true, separator: "," }),
 );
@@ -631,9 +769,12 @@ Use `Stream.retryFrom` when retry must finalize and reconstruct the whole
 source:
 
 ```ts
+import { Retry } from "@spilne/perfect-core";
+import { Stream } from "@spilne/perfect-core/stream";
+
 const robust = Stream.retryFrom(
   () => kafkaTopic.subscribe(),
-  RetryPolicy.exponential({ initial: 100, factor: 2 }).withMaxRetries(5),
+  Retry.exponential(100).limit(5),
 );
 ```
 
@@ -681,6 +822,9 @@ items by default (for `asyncChunks`, 1024 chunks). You can change both the
 size and what happens when it is full:
 
 ```ts
+import { sync } from "@spilne/perfect-core";
+import { Stream } from "@spilne/perfect-core/stream";
+
 Stream.async<Message, never>(
   (emit, close) => sync(() => subscribe(async (msg) => {
     // emit() returns a Promise when the buffer is full. Awaiting it makes the

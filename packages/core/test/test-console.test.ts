@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { provide, run, Console, TestConsole } from "../src";
+import { provide, run, Console, realConsole, TestConsole } from "../src";
 import { runUnchecked } from "./run-unchecked";
 
 describe("TestConsole — capture", () => {
@@ -38,8 +38,6 @@ describe("TestConsole — capture", () => {
   });
 
   test("real Console is the default — no provide() needed", async () => {
-    // Just verify it doesn't throw. The actual stdout output is silent in
-    // bun test by default; we only care that the service resolves and runs.
-    await runUnchecked(Console.get.flatMap((con) => con.log("")));
+    expect(await runUnchecked(Console.get)).toBe(realConsole);
   });
 });

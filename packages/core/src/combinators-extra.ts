@@ -7,7 +7,7 @@ import { succeed, fail, sleep, die, retry, raceSuccess } from "./constructors.js
 import { clockNow } from "./clock.js";
 import { all as allParallel } from "./combinators.js";
 import { RetryAttempt } from "./retry-attempt.js";
-import { RetryPolicy } from "./retry-policy.js";
+import { Retry } from "./retry-policy.js";
 
 // ── trapError ──────────────────────────────────────────────────────
 //
@@ -137,7 +137,7 @@ export function retryAllCause<A, S>(
   const { shouldRetry, times, delayMs = 0, backoff = "fixed", maxDelayMs = 30_000 } = opts;
 
   function attempt(remaining: number, current: number): Eff<A, S> {
-    return new Suspend(Op.CatchAll, eff, (cause: Cause) => {
+    return new Suspend(Op.Retry, eff, (cause: Cause) => {
       if (remaining <= 0) return new Suspend(Op.Fail, cause, null);
       if (!shouldRetry(cause)) return new Suspend(Op.Fail, cause, null);
       const waitEff = current > 0 ? sleep(current) : succeed(undefined);
@@ -165,7 +165,7 @@ export interface RetryAllByOptions<T = unknown, E = unknown> {
   /** Cap on per-attempt delay in ms. Default: 30 000. */
   readonly maxDelayMs?: number;
   /** Full retry policy override. If provided, base/max timing options are ignored. */
-  readonly policy?: RetryPolicy;
+  readonly policy?: Retry;
   /**
    * Decide whether to retry (`RetryDecision.retry`) or stop (`RetryDecision.stop`)
    * for every observed outcome: success, typed failure, or thrown defect.
@@ -203,8 +203,7 @@ export function retryAllBy<A, S>(
   ) as Eff<RetryAttempt<A, ErrorsOf<S>>, Throws<RetryAttempt<A, ErrorsOf<S>>>>;
 
   const retryPolicy =
-    policy ??
-    RetryPolicy.exponential(baseDelayMs).withMaxRetries(maxRetries).withMaxDelay(maxDelayMs);
+    policy ?? Retry.exponential(baseDelayMs).limit(maxRetries).withMaxDelay(maxDelayMs);
 
   const ran = retry(normalizedForRetry, retryPolicy);
 

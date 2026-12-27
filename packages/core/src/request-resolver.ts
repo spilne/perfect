@@ -15,7 +15,15 @@
 // that batch fails the same way.
 
 import { type Eff, type ErrorsOf } from "./eff.js";
-import { failCause, forkDaemon, sleep, succeed, suspend, yieldNow } from "./constructors.js";
+import {
+  failCause,
+  forkDaemon,
+  sleep,
+  succeed,
+  suspend,
+  uninterruptibleMask,
+  yieldNow,
+} from "./constructors.js";
 import { InProcessDeferred } from "./deferred.js";
 import type { Exit } from "./exit.js";
 
@@ -56,7 +64,10 @@ export const RequestResolver = {
         if (open === batch) open = undefined;
         const keys = [...batch.waiters.keys()];
         return (
-          options.load(keys).exit() as Eff<Exit<ErrorsOf<S>, ReadonlyMap<K, A>>, never>
+          suspend(() => options.load(keys)).exit() as Eff<
+            Exit<ErrorsOf<S>, ReadonlyMap<K, A>>,
+            never
+          >
         ).flatMap((exit) => {
           let handOut: Eff<unknown, never> = succeed(undefined);
           for (const [key, waiters] of batch.waiters) {
@@ -70,34 +81,39 @@ export const RequestResolver = {
 
     return {
       get(key: K): Eff<A | undefined, S> {
-        return suspend(() => {
-          const waiter: Waiter<A> = new InProcessDeferred();
-          let batch = open;
-          const startsBatch = batch === undefined;
-          if (batch === undefined) open = batch = new Batch<K, A>();
-          const waiters = batch.waiters.get(key);
-          if (waiters) waiters.push(waiter);
-          else batch.waiters.set(key, [waiter]);
-          if (batch.waiters.size >= maxBatchSize) open = undefined;
+        // Masked so that a caller that opens a batch always starts its load.
+        return uninterruptibleMask((restore) =>
+          suspend(() => {
+            const waiter: Waiter<A> = new InProcessDeferred();
+            let batch = open;
+            const startsBatch = batch === undefined;
+            if (batch === undefined) open = batch = new Batch<K, A>();
+            const waiters = batch.waiters.get(key);
+            if (waiters) waiters.push(waiter);
+            else batch.waiters.set(key, [waiter]);
+            if (batch.waiters.size >= maxBatchSize) open = undefined;
 
-          // The first caller starts the load on a background fiber, so that
-          // being interrupted doesn't leave the other callers waiting. That
-          // fiber runs with this caller's services, which the load may need.
-          // It first lets the fibers started alongside get their keys in.
-          const start: Eff<unknown, never> = startsBatch
-            ? (forkDaemon(
-                yieldNow
-                  .flatMap(() => (windowMs > 0 ? sleep(windowMs) : succeed(undefined)))
-                  .flatMap(() => run(batch!)),
-              ) as Eff<unknown, never>)
-            : succeed(undefined);
+            // The first caller starts the load on a background fiber, so that
+            // being interrupted doesn't leave the other callers waiting. That
+            // fiber runs with this caller's services, which the load may need.
+            // It first lets the fibers started alongside get their keys in.
+            const start: Eff<unknown, never> = startsBatch
+              ? (forkDaemon(
+                  yieldNow
+                    .flatMap(() => (windowMs > 0 ? sleep(windowMs) : succeed(undefined)))
+                    .flatMap(() => run(batch!)),
+                ) as Eff<unknown, never>)
+              : succeed(undefined);
 
-          return start
-            .flatMap(() => waiter.await)
-            .flatMap((exit) =>
-              exit._tag === "Success" ? succeed(exit.value) : failCause(exit.cause),
-            ) as Eff<A | undefined, S>;
-        });
+            return start.flatMap(() =>
+              restore(
+                waiter.await.flatMap((exit) =>
+                  exit._tag === "Success" ? succeed(exit.value) : failCause(exit.cause),
+                ),
+              ),
+            );
+          }),
+        ) as Eff<A | undefined, S>;
       },
     };
   },

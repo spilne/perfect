@@ -1,11 +1,11 @@
 # @spilne/perfect-core
 
-The Perfect effect runtime — like effect-ts or ZIO, but with a flat union
-type and a fluent API. `Eff<A, S>` is an effect producing `A`, where `S` is a
-flat union of effect tags: `Throws<E>` for typed errors, `Needs<D>` for typed
-dependencies. Compose with `.flatMap()`, `.map()`, `.catch()` — no `pipe()`.
-Everything else in the Perfect stack (`@spilne/perfect-http`, `@spilne/perfect-kafka`,
-`@spilne/perfect-topology`, …) is built on this package.
+Perfect tracks the errors and services your TypeScript code still needs to
+handle. This package includes effects, streams, fibers and resource scopes.
+
+[Getting started](https://spilne.github.io/perfect/01-getting-started) ·
+[Interactive demo](https://spilne.github.io/perfect/#stream-title) ·
+[API guides](https://spilne.github.io/perfect/#guide)
 
 ## Install
 
@@ -13,7 +13,48 @@ Everything else in the Perfect stack (`@spilne/perfect-http`, `@spilne/perfect-k
 bun add @spilne/perfect-core
 ```
 
-## Quickstart
+## Collect the first two paid orders
+
+```ts
+import { Stream } from "@spilne/perfect-core/stream";
+
+const orders = [
+  { id: 101, paid: true },
+  { id: 102, paid: false },
+  { id: 103, paid: true },
+  { id: 104, paid: true },
+  { id: 105, paid: false },
+  { id: 106, paid: true },
+];
+
+const ids = await Stream.fromArray(orders)
+  .filter((order) => order.paid)
+  .map((order) => order.id)
+  .take(2)
+  .toArray()
+  .run();
+
+console.log(ids); // [101, 103]
+```
+
+Order 102 is unpaid, so it never counts toward the limit. Change `.take(2)`
+to `.take(3)` and order 104 joins the result.
+
+[Edit this example](https://spilne.github.io/perfect/playground) ·
+[Explore streams](https://spilne.github.io/perfect/09-streams)
+
+## Which API should I use?
+
+| Goal                       | Start here                                   | When to use another form                                                            |
+| -------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Execute an effect          | `effect.run()`                               | Use `.runExit()` to inspect failures or `run(effect, options)` in a generic runner. |
+| Retry a failed operation   | `Retry.exponential("100ms").limit(3)`        | Use `Schedule` for recurrence.                                                      |
+| Repeat a finite stream     | `Stream.repeatN(factory, n)`                 | `Stream.repeat(effect)` runs an effect indefinitely.                                |
+| Process queue deliveries   | `queue.worker().parallel(4).handle(save)`    | Use `.worker({ concurrency: 4 })` when passing configuration. The default is one.   |
+| Decide when to acknowledge | `queue.records().evalMap(...)`               | Generic connectors use `subscribeAck()` through `Acknowledgeable`.                  |
+| Import runtime types       | `import type { Cause, Exit, Either, Layer }` | Use a regular import to access constructors too.                                    |
+
+## Handle a missing user
 
 ```ts
 import { eff, succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
@@ -76,30 +117,30 @@ const c = eff(($) => {
 
 ## Running
 
-| Function        | When to use                                                             |
-| --------------- | ----------------------------------------------------------------------- |
-| `runSync(eff)`  | Sync only — throws if the effect suspends.                              |
-| `run(eff)`      | Returns `Promise<A>`, rejects with squashed cause on failure.           |
-| `runExit(eff)`  | Returns `Promise<Exit<unknown, A>>` — preserves the full failure cause. |
-| `runFiber(eff)` | Returns a `Fiber` you can join, interrupt, race.                        |
+| Function         | When to use                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| `app.runSync()`  | Sync only — throws if the effect suspends.                                                   |
+| `app.run()`      | Returns `Promise<A>`, rejects with squashed cause on failure.                                |
+| `app.runExit()`  | Infers typed failures from the program and preserves the full cause. Provide services first. |
+| `app.runFiber()` | Returns a `Fiber` you can join, interrupt, race.                                             |
 
-Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.runFiber()`.
+The standalone runners remain available. `app.run(options)` calls `run(app, options)` with the same type checks.
 
 ## What's in the box
 
 - **Constructors** — `succeed`, `fail`, `die`, `sync`, `suspend`, `async`,
-  `tryPromise`, `fromPromise`
+  `tryPromise`
 - **Errors** — `Throws<E>`, `.catch` / `.catchTag`, `Cause` (Fail | Die |
   Interrupt | composites), `Exit`, `TaggedError`
 - **Services + Layers** — `service`, `provide`, `Layer` for memoized,
   dependency-ordered wiring
 - **Concurrency** — `fork` / `forkDaemon`, `join`, `race` / `raceSuccess` /
-  `allSettled`,
-  `all`, bounded `forEachPar`, `timeout`, structured interruption with
-  `uninterruptible` / `uninterruptibleMask`, `Fiber` supervision
+  `all`, per-task outcomes with `allSettled`, bounded `forEachPar` and
+  `forEachParDiscard`, `timeout`, structured interruption with
+  `uninterruptible` / `uninterruptibleMask`, `Fiber` supervision and live wait trees with `FiberDiagnostics`
 - **Resources** — `acquireRelease`, `scoped`, `ensuring`, `onExit`,
   `createGracefulShutdown`
-- **Retry + schedule** — `retry`, `RetryPolicy`, `Schedule`, `repeat`,
+- **Retry + schedule** — `retry`, `Retry`, `Schedule`, `repeat`,
   `repeatUntilWithBackoff`, `hedged`
 - **Streams** — `Stream` / `Chunk` / `Sink` / `Pipes`: fused, lazy,
   effect-typed; lazy `fromAsyncIterable`, backpressured `toAsyncIterable`,
@@ -107,7 +148,11 @@ Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.run
   `parEvalMap`, `switchMap`, `exhaustMap`, bounded/unbounded `parJoin`,
   `combineLatest`, `withLatest`, single-pass `broadcastThrough`, reliable
   `observe`/`takeUntil`, typed stream recovery, source-reacquiring `retryFrom`,
-  Clock-driven time operators, and CSV/base64/binary pipes
+  per-stage pull timings with `.debug()`, Clock-driven time operators, and CSV/base64/binary pipes
+- **Transactions** — `Transactor`, `Tx<K>`, `Commits<K>`: one resource per
+  transaction, mixing refused at compile time; in-memory backend
+  (`Transactor.memory()`), Postgres in `@spilne/perfect-postgres`
+- **In-memory transactions** — compose `TRef` updates with `STM.gen`, wait for a condition with `STM.check`, and commit atomically
 - **Coordination** — `Ref`, `Deferred`, `Queue`, `Semaphore`, `Latch`,
   `Barrier`, `PubSub`, `SubscriptionRef`, `Pool`, `WorkerPool`
 - **Resilience** — `CircuitBreaker`, `RateLimiter`, `Throttle`,
@@ -115,20 +160,20 @@ Each is also a fluent method: `program.run()`, `.runSync()`, `.runExit()`, `.run
 - **Observability** — `Logger`, `Tracer` / `withSpan`, `Metrics` (`Counter`,
   `Gauge`, `Histogram`) — bridge to OpenTelemetry via `@spilne/perfect-otel`
 - **Testing** — `TestClock`, `TestRandom`, `TestConsole`, `TestLogger`,
-  `TestTracer`, property testing with `Gen` / `forAll`
+  `TestTracer`, property testing, seeded replay and counterexample shrinking with `Gen` / `forAll`
 - **Utilities** — `Duration`, typeclasses (`Eq`, `Ord`, `Show`, `Monoid`)
 
 ## Subpath exports
 
-| Import                          | Contents                                                                                                                                                                               |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@spilne/perfect-core`          | Everything above                                                                                                                                                                       |
-| `@spilne/perfect-core/stream`   | `Stream`, `Chunk`, `Sink`, `Pipes` (also re-exported from root)                                                                                                                        |
-| `@spilne/perfect-core/retry`    | `RetryPolicy`, `Schedule`, `retryWith`, and scheduled repetition                                                                                                                       |
-| `@spilne/perfect-core/connect`  | Queue-agnostic endpoint contracts (`Streamable`, `Sinkable`, `Envelope`, `Codec`, `OffsetTracker`, …) — implemented by `@spilne/perfect-kafka`, consumed by `@spilne/perfect-topology` |
-| `@spilne/perfect-core/syntax`   | The `eff` comprehension entry point                                                                                                                                                    |
-| `@spilne/perfect-core/worker`   | `WorkerPool`                                                                                                                                                                           |
-| `@spilne/perfect-core/thenable` | Import once to make `await eff` run the effect. Off by default: without it, use `run(eff)` or `eff.run()`                                                                              |
+| Import                          | Contents                                                                                                                                 |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `@spilne/perfect-core`          | Everything above                                                                                                                         |
+| `@spilne/perfect-core/stream`   | `Stream`, `Chunk`, `Sink`, `Pipes` (also re-exported from root)                                                                          |
+| `@spilne/perfect-core/retry`    | `Retry`, `Schedule`, `retryWith`, and scheduled repetition                                                                               |
+| `@spilne/perfect-core/connect`  | Queue contracts, workers and [SQS, NATS JetStream and RabbitMQ adapters](../../documentation/16-messaging.md#sqs-jetstream-and-rabbitmq) |
+| `@spilne/perfect-core/syntax`   | The `eff` comprehension entry point                                                                                                      |
+| `@spilne/perfect-core/worker`   | `WorkerPool`                                                                                                                             |
+| `@spilne/perfect-core/thenable` | Import once to make `await eff` run the effect. Off by default: without it, use `app.run()`                                              |
 
 ## Links
 

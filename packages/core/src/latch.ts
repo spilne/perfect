@@ -14,7 +14,7 @@
 // (Redis/Postgres) backends live in downstream packages.
 
 import { type Eff } from "./eff.js";
-import { succeed } from "./constructors.js";
+import { succeed, uninterruptible } from "./constructors.js";
 import { type Deferred, Deferred as DeferredNS } from "./deferred.js";
 import { Ref } from "./ref.js";
 
@@ -40,13 +40,16 @@ class InProcessLatch implements Latch {
   }
 
   countDownBy(n: number): Eff<void, never> {
-    return this.count
-      .updateAndGet((c) => Math.max(0, c - n))
-      .flatMap((remaining) =>
-        remaining === 0
-          ? this.deferred.succeed(undefined).map(() => undefined)
-          : succeed(undefined),
-      ) as Eff<void, never>;
+    // Uninterruptible: the count must not reach 0 without the latch firing.
+    return uninterruptible(
+      this.count
+        .updateAndGet((c) => Math.max(0, c - n))
+        .flatMap((remaining) =>
+          remaining === 0
+            ? this.deferred.succeed(undefined).map(() => undefined)
+            : succeed(undefined),
+        ),
+    ) as Eff<void, never>;
   }
 
   get await(): Eff<void, never> {

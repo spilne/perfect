@@ -1,4 +1,4 @@
-import { RetryPolicy } from "@spilne/perfect-core/retry";
+import { Retry } from "@spilne/perfect-core/retry";
 import { Stream } from "@spilne/perfect-core/stream";
 
 type PlaygroundFunction = (...values: unknown[]) => Promise<unknown>;
@@ -10,13 +10,13 @@ const AsyncFunction = Object.getPrototypeOf(async function () {})
 export async function evaluateSource(source: string): Promise<unknown> {
   const execute = new AsyncFunction(
     "Stream",
-    "RetryPolicy",
+    "Retry",
     "delay",
     "succeed",
     "fail",
     `"use strict";\n${source}\n//# sourceURL=perfect-playground.js`,
   );
-  const value = await execute(Stream, RetryPolicy, delay, succeed, fail);
+  const value = await execute(Stream, Retry, delay, succeed, fail);
 
   if (value instanceof Stream) return (value as Stream<unknown, never>).toArray().run();
   if (hasRun(value)) return value.run();

@@ -1,5 +1,12 @@
 import { type Eff, type Needs, Suspend, Op } from "./eff.js";
 
+export class MissingServiceDefect extends Error {
+  constructor(readonly service: string) {
+    super(`Service not provided: ${service}`);
+    this.name = "MissingServiceDefect";
+  }
+}
+
 const SERVICE_TAG: unique symbol = Symbol.for("spilne/service");
 
 export interface ServiceTag<T, Name extends string = string> {

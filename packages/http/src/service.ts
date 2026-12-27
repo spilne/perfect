@@ -6,7 +6,7 @@
 //     const client = yield* HttpClient.get;
 //     return yield* client.get("/users/1", UserSchema);
 //   });
-//   await run(program.with(HttpClientLive));
+//   await program.with(HttpClientLive).orDie().run();
 //
 // You can also use a DefaultHttpClient directly without Layer — the service
 // tag is just for when you want DI.

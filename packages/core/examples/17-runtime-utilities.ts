@@ -7,8 +7,6 @@ import {
   eff,
   join,
   provide,
-  run,
-  runFiber,
   sync,
   FileSystem,
   TestFileSystem,
@@ -125,14 +123,11 @@ assertEq(closed, ["db pool", "kafka producer"]);
 // order of steps in a test fully predictable.
 const scheduler = new SyncScheduler();
 const steps: string[] = [];
-const fiber = runFiber(
-  sync(() => steps.push("ran")),
-  scheduler,
-);
+const fiber = sync(() => steps.push("ran")).runFiber(scheduler);
 assertEq(steps, []); // nothing yet
 scheduler.flush();
 assertEq(steps, ["ran"]);
-assertEq(await run(join(fiber)), 1);
+assertEq(await join(fiber).run(), 1);
 // <<< example
 
 // >>> example: config

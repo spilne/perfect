@@ -12,6 +12,8 @@ import { redisEff } from "./internal.js";
 import type { RedisClient } from "./redis-client.js";
 import { RedisError } from "./redis-error.js";
 
+const MIN_PROBE_LEASE_MS = 30_000;
+
 const INSPECT_SCRIPT = `
 local state = redis.call('HGET', KEYS[1], 'state') or 'closed'
 local failures = tonumber(redis.call('HGET', KEYS[1], 'failures') or '0')
@@ -33,10 +35,13 @@ if state == 'open' then
   allowed = 0
 elseif state == 'half-open' and claim == 1 then
   local probe = tonumber(redis.call('HGET', KEYS[1], 'probe') or '0')
-  if probe == 1 then
+  local probeAt = tonumber(redis.call('HGET', KEYS[1], 'probeAt') or '0')
+  -- A probe expires, or a process that died while probing would block every
+  -- later one.
+  if probe == 1 and now - probeAt < math.max(timeout, ${MIN_PROBE_LEASE_MS}) then
     allowed = 0
   else
-    redis.call('HSET', KEYS[1], 'probe', 1)
+    redis.call('HSET', KEYS[1], 'probe', 1, 'probeAt', now)
   end
 end
 

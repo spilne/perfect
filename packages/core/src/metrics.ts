@@ -128,6 +128,11 @@ export interface MetricsSnapshot {
 }
 
 export class MetricsRegistry {
+  private resets = 0;
+  get generation(): number {
+    return this.resets;
+  }
+
   private counters = new Map<string, Counter>();
   private gauges = new Map<string, Gauge>();
   private histograms = new Map<string, Histogram>();
@@ -190,6 +195,7 @@ export class MetricsRegistry {
   }
 
   clear(): void {
+    this.resets++;
     this.counters.clear();
     this.gauges.clear();
     this.histograms.clear();

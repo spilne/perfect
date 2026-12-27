@@ -1,53 +1,46 @@
 # Error handling
 
-Two kinds of errors flow through Perfect:
+A missing shipping rate can produce a message for the customer. A broken
+invariant needs investigation. A disconnected client may no longer need
+the quote. Give each case a different path.
 
-- **Typed failures** (`Throws<E>`) — expected, recoverable. You opt in by
-  calling `fail(e)`.
-- **Defects** (`Cause.Die`) — unexpected. Caused by `throw` inside a `sync`
-  body, programming mistakes, OOM, etc. Not in the typed channel.
+| Situation | How it appears | What to do |
+| --- | --- | --- |
+| Expected business outcome | `fail(error)` adds `Throws<E>` | Recover from one case with `.catchTag`. Let other typed failures reach the caller. |
+| Unexpected exception | A throw inside `sync` becomes `Cause.Die` | Inspect the cause with `.runExit()` and fix the underlying defect. |
+| Work was cancelled | `Cause.Interrupt` | Let scoped cleanup run. Ordinary `.catch` leaves cancellation intact. |
 
-There's also `Cause.Interrupt` for cooperative cancellation.
-
-## Typed failures with `.catch`
-
-`.catch(handler)` removes `Throws<E>` from the type:
-
-<!-- @embed packages/core/examples/06-error-handling.ts#catch-typed -->
-
-```ts
-import { succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
-
-// .catch handles any typed failure, removing Throws<E> from the type.
-const program: Eff<string, never> = (fail("nope") as Eff<never, Throws<string>>).catch((e) =>
-  succeed(`recovered: ${e}`),
-);
-
-console.log(program.runSync()); // → "recovered: nope"
-```
-
-<!-- @end -->
+A missing profile and a private profile both prevent a lookup. The page
+needs a different message for each.
 
 ## Tagged errors with `.catchTag`
 
-When your error is a discriminated union, handle one variant at a time:
+A rejected promise can carry any value. Here the return type lists the
+two expected failures. Try deleting the `Forbidden` handler. The compiler
+flags the calls to `runSync()` until you handle the missing case.
+Inside the `NotFound` handler, TypeScript knows the error has an `id`.
 
 <!-- @embed packages/core/examples/06-error-handling.ts#catch-tag -->
 
 ```ts
 import { succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
 
-// .catchTag — handle one specific tagged error variant.
-type Err = { _tag: "NotFound"; id: number } | { _tag: "Forbidden" };
+type LookupError = { _tag: "NotFound"; id: number } | { _tag: "Forbidden" };
 
-const lookup = (id: number): Eff<string, Throws<Err>> =>
-  id === 1 ? succeed("alice") : (fail({ _tag: "NotFound", id }) as Eff<never, Throws<Err>>);
+function lookup(id: number): Eff<string, Throws<LookupError>> {
+  if (id === 1) return succeed("Alice");
+  if (id === 2) return fail({ _tag: "Forbidden" });
+  return fail({ _tag: "NotFound", id });
+}
 
-const safe = lookup(99)
-  .catchTag("NotFound", (e) => succeed(`(missing ${e.id})`))
-  .catchTag("Forbidden", () => succeed("(no access)"));
+const displayName = (id: number) =>
+  lookup(id)
+    .catchTag("NotFound", (error) => succeed(`Missing user ${error.id}`))
+    .catchTag("Forbidden", () => succeed("Private profile"));
 
-console.log(safe.runSync()); // → "(missing 99)"
+console.log(displayName(1).runSync()); // → "Alice"
+console.log(displayName(2).runSync()); // → "Private profile"
+console.log(displayName(99).runSync()); // → "Missing user 99"
 ```
 
 <!-- @end -->
@@ -80,6 +73,24 @@ const safe = lookup(99).catchTags({
 console.log(safe.runSync()); // → "(missing 99)"
 ```
 
+## Typed failures with `.catch`
+
+Use `.catch` when every typed failure has the same recovery.
+If a document has no title, show “Untitled”. Once you supply that fallback,
+the effect can return a string without asking its caller to handle the failure.
+
+<!-- @embed packages/core/examples/06-error-handling.ts#catch-typed -->
+
+```ts
+import { succeed, fail } from "@spilne/perfect-core";
+
+const title = fail("Missing title").catch(() => succeed("Untitled"));
+
+console.log(title.runSync()); // → "Untitled"
+```
+
+<!-- @end -->
+
 ## Full causes with `.catchAllCause`
 
 If you need to see defects too, use `.catchAllCause`. It also sees an
@@ -92,12 +103,10 @@ interrupted fiber skips it (see
 <!-- @embed packages/core/examples/06-error-handling.ts#catch-cause -->
 
 ```ts
-import { succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail } from "@spilne/perfect-core";
 
 // .catchAllCause — see the full Cause (Fail | Die | Interrupt | composites).
-const wild = (fail("boom") as Eff<never, Throws<string>>).catchAllCause((cause) =>
-  succeed(`cause: ${cause._tag}`),
-);
+const wild = fail("boom").catchAllCause((cause) => succeed(`cause: ${cause._tag}`));
 
 console.log(wild.runSync()); // → "cause: Fail"
 ```
@@ -121,11 +130,11 @@ console.log(wild.runSync()); // → "cause: Fail"
 <!-- @embed packages/core/examples/06-error-handling.ts#tap-error -->
 
 ```ts
-import { succeed, fail, sync, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail, sync } from "@spilne/perfect-core";
 
 // .tapError — observe a typed failure without handling it (re-fails).
 let observedError: string | null = null;
-const observed = (fail("bad") as Eff<never, Throws<string>>)
+const observed = fail("bad")
   .tapError((e) =>
     sync(() => {
       observedError = e;
@@ -144,10 +153,10 @@ console.log(observedError); // → "bad"
 <!-- @embed packages/core/examples/06-error-handling.ts#orelse -->
 
 ```ts
-import { succeed, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail } from "@spilne/perfect-core";
 
 // .orElse — if this effect fails, run another.
-const fallback = (fail("first") as Eff<never, Throws<string>>).orElse(() => succeed("second"));
+const fallback = fail("first").orElse(() => succeed("second"));
 console.log(await fallback.run()); // → "second"
 ```
 
@@ -171,7 +180,8 @@ What the final `Cause` keeps:
 | interrupted while running | `Interrupt` |
 | a typed failure or defect is raised before the interrupt lands, and no handler above it is bypassed | the failure, then the interrupt, e.g. `(Fail(e) ; Interrupt)` |
 | interrupted, then a finalizer fails with `e` | the interrupt, then the finalizer failure: `(Interrupt ; Fail(e))` |
-| a handler that would have received a typed failure is bypassed | the typed failure is dropped; defects stay |
+| interruption skips a retry | no new attempt runs and any cleanup failure stays in the cause |
+| a handler that would have consumed or mapped a typed failure is bypassed | the typed failure is dropped; defects stay |
 
 Some details that matter when you read a cause:
 
@@ -194,6 +204,24 @@ Some details that matter when you read a cause:
 Put cleanup that must also run on interruption in `ensuring`, `acquireRelease`
 or `onExit`, not in `.catchAllCause`.
 
+## Choose a runner
+
+Provide services before running the program. Use `.run()` or `.runSync()`
+after handling typed failures. Use `.runExit()` when you need the cause
+tree, including defects and interruption. To return typed failures as
+data at an application boundary, let `runSafe` infer the error.
+
+```ts
+import { fail, runSafe, succeed } from "@spilne/perfect-core";
+
+const parse = (id: string) => id ? succeed(id) : fail("missing-id" as const);
+const result = await runSafe(parse(""));
+// result.error has type "missing-id" | null
+```
+
+By default defects and interrupts reject the promise. Passing
+`{ catchDefects: true }` widens the error to `unknown`.
+
 ## Defects vs failures — when to use `fail` vs `throw`
 
 | Use `fail(e)` when… | Use `throw` (defect) when… |
@@ -203,7 +231,7 @@ or `onExit`, not in `.catchAllCause`.
 | You want `retry` to retry it | You don't want `retry` to retry it |
 
 `retry` only retries `Throws<E>` failures by default. Defects don't retry —
-use `.retryAllBy(...)` or a `RetryPolicy.whenCause(...)` policy to opt in.
+use `.retryAllBy(...)` or a `Retry.recurs(3).whenCause(...)` policy to opt in.
 
 ## API summary
 

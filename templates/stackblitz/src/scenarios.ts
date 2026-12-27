@@ -7,6 +7,24 @@ export interface PlaygroundScenario {
 
 export const scenarios: readonly PlaygroundScenario[] = [
   {
+    id: "paid-orders",
+    title: "First paid orders",
+    description: "Change .take(2) to .take(3) and run again. Which order joins the result?",
+    source: `const orders = [
+  { id: 101, paid: true },
+  { id: 102, paid: false },
+  { id: 103, paid: true },
+  { id: 104, paid: true },
+  { id: 105, paid: false },
+  { id: 106, paid: true },
+];
+
+return Stream.fromArray(orders)
+  .filter((order) => order.paid)
+  .map((order) => order.id)
+  .take(2);`,
+  },
+  {
     id: "concurrency",
     title: "Concurrent map",
     description: "Evaluate twelve jobs on four fibers while retaining input order.",
@@ -29,6 +47,23 @@ export const scenarios: readonly PlaygroundScenario[] = [
       : succeed({ divisor, quotient: 12 / divisor }),
   )
   .either();`,
+  },
+  {
+    id: "recover-record",
+    title: "Recover one record",
+    description:
+      "Change the minimum quantity. Rejected orders become values so later orders still run.",
+    source: `const minimum = 1;
+
+return Stream.of(4, 0, 2).evalMap((quantity) => {
+  const order = quantity >= minimum
+    ? succeed({ status: "accepted", quantity })
+    : fail({ _tag: "TooSmall", quantity });
+
+  return order.catchTag("TooSmall", (error) =>
+    succeed({ status: "rejected", quantity: error.quantity }),
+  );
+});`,
   },
   {
     id: "retry",
