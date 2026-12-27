@@ -9,7 +9,7 @@
 // as PostgresError in the effect union.
 // ---------------------------------------------------------------------------
 
-import { fromPromise } from "@spilne/perfect-core";
+import { tryPromise } from "@spilne/perfect-core";
 import type { Eff, Ref, Throws } from "@spilne/perfect-core";
 import { sql } from "drizzle-orm";
 import { type DrizzleDb, execRaw, stringColumn } from "./drizzle-db.js";
@@ -119,49 +119,49 @@ export class PgRef<T> implements Ref<T, Throws<PostgresError>> {
   // ---------------------------------------------------------------------------
 
   get get(): Eff<T, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this.getAsync(),
       (e) => toPostgresError("ref.get", e),
     );
   }
 
   set(value: T): Eff<void, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this.setAsync(value),
       (e) => toPostgresError("ref.set", e),
     );
   }
 
   update(f: (a: T) => T): Eff<void, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this.modifyAsync<void>((a) => [undefined, f(a)]),
       (e) => toPostgresError("ref.update", e),
     );
   }
 
   modify<B>(f: (a: T) => [B, T]): Eff<B, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this.modifyAsync(f),
       (e) => toPostgresError("ref.modify", e),
     );
   }
 
   getAndSet(value: T): Eff<T, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this.modifyAsync<T>((a) => [a, value]),
       (e) => toPostgresError("ref.getAndSet", e),
     );
   }
 
   getAndUpdate(f: (a: T) => T): Eff<T, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this.modifyAsync<T>((a) => [a, f(a)]),
       (e) => toPostgresError("ref.getAndUpdate", e),
     );
   }
 
   updateAndGet(f: (a: T) => T): Eff<T, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () =>
         this.modifyAsync<T>((a) => {
           const next = f(a);

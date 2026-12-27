@@ -59,3 +59,18 @@ export function codecArray<T>(item: Codec<T>): Codec<T[]> {
     decode: (raw) => (raw as unknown[]).map((v) => item.decode(v)),
   };
 }
+
+/** Validate decoded input while retaining the configured wire format. */
+export function validatedCodec<T>(
+  schema: import("../stream/index.js").SchemaParser<T>,
+  codec?: Codec<T>,
+): Codec<T> {
+  return {
+    encode: (value) => (codec ? codec.encode(value) : value),
+    decode(raw) {
+      const result = schema.safeParse(codec ? codec.decode(raw) : raw);
+      if (!result.success) throw result.error;
+      return result.data;
+    },
+  };
+}

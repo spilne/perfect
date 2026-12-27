@@ -16,7 +16,10 @@ the private integration test package is excluded from versioning. Neither publis
 - Set GitHub Pages' source to **GitHub Actions** for documentation deployment.
 
 The workflow passes the existing `NPM_TOKEN` secret as `NPM_CONFIG_TOKEN`,
-the authentication variable read by Bun.
+the authentication variable read by Bun. After rotating the secret, run
+`gh workflow run release.yml --ref main` and inspect the credentials job.
+Manual runs only check `bun pm whoami`. A successful check confirms identity.
+Verify package write access separately before tagging.
 
 `NPM_RELEASE_ENABLED` is no longer used. The workflow does not create version PRs
 and does not publish on branch pushes. Pushing a release tag is the publishing trigger.
@@ -30,7 +33,7 @@ up-to-date checkout of `main`:
 git pull --ff-only
 make release-dry VERSION=0.1.0
 make release VERSION=0.1.0
-git push --atomic origin main v0.1.0
+git push --atomic --no-follow-tags origin main v0.1.0
 ```
 
 The public manifests already contain `0.1.0`. The command detects the first
@@ -66,14 +69,20 @@ commit through a PR without squashing or rebasing it, then push its tag.
 
 ## What happens after pushing
 
-The Release workflow:
+Use the printed `--no-follow-tags` option even when pushing a single explicit
+tag. Otherwise a local `push.followTags` setting can start additional releases.
 
-1. Verifies that the tag matches every public package version and points to the
+The release workflow runs these steps.
+
+1. Checks the npm identity with `bun pm whoami` before dependency installation.
+   A missing or rejected token stops the run here. Update the Actions secret
+   and re-run failed jobs. This check cannot guarantee package write access.
+2. Verifies that the tag matches every public package version and points to the
    checked-out commit, and checks internal dependency ranges.
-2. Runs CI, builds all release artifacts, dry-run packs every public package,
+3. Runs CI, builds all release artifacts, dry-run packs every public package,
    tests the SWC plugin, and builds the documentation.
-3. Publishes public packages in dependency order using the npm `latest` tag.
-4. Creates one GitHub Release with generated notes, then deploys documentation.
+4. Publishes public packages in dependency order using the npm `latest` tag.
+5. Creates one GitHub Release with generated notes, then deploys documentation.
 
 The publisher skips package versions already present on npm, so a partially
 failed workflow can be retried using **Re-run failed jobs** on the same tag.

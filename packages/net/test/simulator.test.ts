@@ -11,6 +11,7 @@ import {
   runFiber,
   scoped,
   sleep,
+  sync,
   type Eff,
   type Throws,
 } from "@spilne/perfect-core";
@@ -591,4 +592,28 @@ describe("SimulatedNetwork message-level faults", () => {
     const network = await SimulatedNetwork.make().run();
     expect(() => network.link("a", "b", { duplicateRate: 1.5 })).toThrow(RangeError);
   });
+});
+
+test("stopping a listener from before a crash leaves the new one alone", async () => {
+  const outcome = await scoped(
+    eff(function* () {
+      const network = yield* SimulatedNetwork.make();
+      const codec = BinaryCodec.utf8;
+      const address = { host: "server", port: 1 };
+      const listen = network
+        .node("server")
+        .listen(address, { codec, handle: (c: Connection<string>) => c.messages.drain() });
+      const old = yield* fork(scoped(listen.flatMap(() => sleep(1e9))));
+      yield* sleep(5);
+      network.crash("server");
+      network.restart("server");
+      yield* listen;
+      yield* sync(() => void old.interrupt());
+      yield* sleep(5);
+      return yield* network.node("client").connect(address, { codec }).either();
+    }),
+  )
+    .orDie()
+    .run();
+  expect(outcome._tag).toBe("Right");
 });

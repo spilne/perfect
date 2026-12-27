@@ -1,6 +1,17 @@
-import { Cause } from "./cause.js";
-import { type Eff, type EffectCheck, type ErrorsOf, Suspend, Cont, Op } from "./eff.js";
-import { type Context, emptyContext, mergeContexts } from "./service.js";
+import { drive, type EffGen } from "./generator-driver.js";
+import { recordWait, recordCleanup } from "./fiber-diagnostics.js";
+import { Cause, mapCauseLeaves } from "./cause.js";
+import {
+  type Eff,
+  type EffectCheck,
+  type ExitCheck,
+  type ErrorsOf,
+  type ExitErrors,
+  Suspend,
+  Cont,
+  Op,
+} from "./eff.js";
+import { MissingServiceDefect, type Context, emptyContext, mergeContexts } from "./service.js";
 import {
   Fiber,
   FiberState,
@@ -10,6 +21,7 @@ import {
   notifyFiberStart,
 } from "./fiber.js";
 import { Scope } from "./scope.js";
+import { suspend } from "./constructors.js";
 import { type Scheduler, SyncScheduler, DEFAULT_BUDGET, getDefaultScheduler } from "./scheduler.js";
 import { Clock, realClock } from "./clock.js";
 import { Random, realRandom } from "./random.js";
@@ -19,7 +31,7 @@ import { Logger, defaultLogger, LOG_ANNOTATIONS_KEY } from "./logger.js";
 import { FIBER_LOCALS_KEY } from "./fiber-local.js";
 import { Tracer, noopTracer, CURRENT_SPAN_KEY, NO_SPAN } from "./tracing.js";
 import { Metrics, defaultMetricsRegistry } from "./metrics.js";
-import type { Exit } from "./exit.js";
+import { Exit } from "./exit.js";
 
 // Seed the default context once — real Clock/Random/Console are always
 // available so sleep() / Random.next / Console.log etc. work without an
@@ -75,6 +87,7 @@ function failAfterFinalizer(finalizer: Suspend, cause: Cause): Suspend {
 // queued, would otherwise replace the node and drop the finalizer.
 function enterUninterruptible(fiber: Fiber<unknown>, k: Cont | null): Cont {
   const frame = new Cont(Op.SetInterruptible, fiber.interruptible, k);
+  recordCleanup(frame);
   fiber.interruptible = false;
   return frame;
 }
@@ -88,27 +101,8 @@ function withInterrupt(cause: Cause): Cause {
 // mapped them, so keeping them would surface errors the effect's type says
 // were handled. Defects and the interrupt stay.
 function bypassHandler(cause: Cause): Cause {
-  const kept = stripFailures(cause);
+  const kept = mapCauseLeaves(cause, (leaf) => (leaf._tag === "Fail" ? null : leaf));
   return kept === null ? Cause.interrupt() : withInterrupt(kept);
-}
-
-function stripFailures(cause: Cause): Cause | null {
-  switch (cause._tag) {
-    case "Fail":
-      return null;
-    case "Die":
-    case "Interrupt":
-      return cause;
-    case "Both":
-    case "Then": {
-      const left = stripFailures(cause.left);
-      const right = stripFailures(cause.right);
-      if (left === null) return right;
-      if (right === null) return left;
-      if (left === cause.left && right === cause.right) return cause;
-      return { _tag: cause._tag, left, right };
-    }
-  }
 }
 
 // An Op.Ensuring finalizer is an effect, or a function of the body's Exit
@@ -192,6 +186,10 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         const frame = k;
         k = frame.next;
         switch (frame.op) {
+          case Op.Generator: {
+            cur = drive(frame.fn as EffGen, cur, null);
+            continue loop;
+          }
           case Op.FlatMap: {
             // a throwing continuation (user callback in .map/.flatMap) is a
             // defect, not an interpreter crash
@@ -203,6 +201,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
             continue loop;
           }
           case Op.Catch:
+          case Op.Retry:
           case Op.CatchAll: {
             continue;
           }
@@ -240,7 +239,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
             const value = cur;
             fiber.scope = oldScope;
             k = enterUninterruptible(fiber, k);
-            cur = succeedAfterFinalizer(scope.close() as unknown as Suspend, value);
+            cur = succeedAfterFinalizer(scope.close(), value);
             continue loop;
           }
         }
@@ -253,7 +252,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
       if (scope !== null && !scope.isClosed) {
         fiber.scope = null;
         k = enterUninterruptible(fiber, null);
-        cur = succeedAfterFinalizer(scope.close() as unknown as Suspend, cur);
+        cur = succeedAfterFinalizer(scope.close(), cur);
         continue loop;
       }
       fiber.complete({ ok: true, value: cur });
@@ -298,9 +297,16 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
               continue loop;
             }
           }
-          if (frame.op === Op.CatchAll) {
+          if (frame.op === Op.Generator) {
+            if (fiber.interrupting && fiber.interruptible) continue;
+            cur = drive(frame.fn as EffGen, undefined, cause);
+            continue loop;
+          }
+          if (frame.op === Op.CatchAll || frame.op === Op.Retry) {
             if (fiber.interrupting && fiber.interruptible) {
-              cause = bypassHandler(cause);
+              // A retry preserves the error channel. Skipping another attempt
+              // must still report failures from the interrupted attempt's cleanup.
+              if (frame.op !== Op.Retry) cause = bypassHandler(cause);
               continue;
             }
             try {
@@ -341,7 +347,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
             const { scope, oldScope } = frame.fn as { scope: Scope; oldScope: Scope | null };
             fiber.scope = oldScope;
             k = enterUninterruptible(fiber, k);
-            cur = failAfterFinalizer(scope.close() as unknown as Suspend, cause);
+            cur = failAfterFinalizer(scope.close(), cause);
             continue loop;
           }
         }
@@ -350,7 +356,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         if (scope !== null && !scope.isClosed) {
           fiber.scope = null;
           k = enterUninterruptible(fiber, null);
-          cur = failAfterFinalizer(scope.close() as unknown as Suspend, cause);
+          cur = failAfterFinalizer(scope.close(), cause);
           continue loop;
         }
         fiber.complete({ ok: false, cause });
@@ -369,8 +375,10 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         continue loop;
       }
 
+      case Op.Generator:
+      case Op.Retry:
       case Op.CatchAll: {
-        k = new Cont(Op.CatchAll, cur.b, k);
+        k = new Cont(cur.op, cur.b, k);
         cur = cur.a;
         continue loop;
       }
@@ -383,6 +391,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         fiber.stack = k;
         fiber.context = context;
         fiber.state = FiberState.Suspended;
+        recordWait(fiber, typeof cur.b === "string" ? cur.b : "async");
         const token = ++fiber.asyncToken;
 
         let resumed = false;
@@ -447,7 +456,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         if (val === undefined) {
           cur = new Suspend(
             Op.Fail,
-            Cause.die(new Error(`Service not provided: ${key.description}`)),
+            Cause.die(new MissingServiceDefect(key.description ?? "unknown")),
             null,
           );
         } else {
@@ -456,7 +465,9 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         continue loop;
       }
 
+      case Op.AllSettled:
       case Op.All: {
+        const settled = cur.op === Op.AllSettled;
         const effects = cur.a as Suspend[];
         const len = effects.length;
         if (len === 0) {
@@ -464,38 +475,35 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
           continue loop;
         }
 
-        // Fast path: only safe when every child is a literal Op.Succeed.
-        //
-        // Earlier we ran evalSync on each child and bailed on the first async
-        // one — but evalSync executes side effects (Op.Sync callbacks, mutation
-        // inside Op.FlatMap continuations) that we can't roll back when the
-        // bail forces a slow-path restart. That doubled mutations and broke
-        // primitives like Queue, Singleflight, etc.
-        //
-        // Now we only fast-path the trivially safe case (literal pre-computed
-        // values — no callbacks, no mutation). Anything more complex goes to
-        // the slow path where each child runs in its own fiber.
-        let allSucceed = true;
+        // Inspect literal nodes only. Running callbacks speculatively would
+        // repeat side effects if a later child forced the fiber path.
+        let literal = true;
         for (let i = 0; i < len; i++) {
-          const child = effects[i] as Suspend;
-          if (child.op !== Op.Succeed) {
-            allSucceed = false;
+          const child = effects[i]!;
+          if (child.op !== Op.Succeed && !(settled && child.op === Op.Fail)) {
+            literal = false;
             break;
           }
         }
-        if (allSucceed) {
+        if (literal) {
           const fastResults = new Array(len);
           for (let i = 0; i < len; i++) {
-            fastResults[i] = (effects[i] as Suspend).a;
+            const child = effects[i]!;
+            if (!settled) fastResults[i] = child.a;
+            else if (child.op === Op.Succeed) fastResults[i] = Exit.succeed(child.a);
+            else fastResults[i] = Exit.failure(child.a as Cause);
           }
           cur = fastResults;
           continue loop;
         }
 
+        recordWait(fiber, settled ? "allSettled" : "all");
         // Slow path: full fiber-per-element parallel.
         const results = new Array(len);
         const group: ChildGroup = new ChildGroup(fiber, k, context, (result, index) => {
-          if (result.ok) results[index] = result.value;
+          if (settled && !group.interrupted) {
+            results[index] = result.ok ? Exit.succeed(result.value) : Exit.failure(result.cause);
+          } else if (result.ok) results[index] = result.value;
           else group.addFailure(result.cause);
           if (!group.idle()) return;
           if (group.failure === null) group.resume(results);
@@ -506,6 +514,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
       }
 
       case Op.ForEachPar: {
+        recordWait(fiber, "forEachPar");
         const outcome = startForEachPar(fiber, cur, k, context);
         if (outcome === PARKED) return;
         cur = outcome;
@@ -528,6 +537,7 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         // The first child to settle wins, and the rest are interrupted.
         let won = false;
         let value: unknown;
+        recordWait(fiber, "race");
         const group: ChildGroup = new ChildGroup(fiber, k, context, (result) => {
           if (!result.ok) group.addFailure(result.cause);
           else if (!group.stopped) {
@@ -564,11 +574,21 @@ function runFiberLoop(fiber: Fiber<unknown>): void {
         // fiber-level scope — closed when the fiber completes (success,
         // failure, or interrupt paths all close fiber.scope). A finalizer
         // must never be silently dropped.
+        // The release runs later, outside any provide() around this node, so
+        // it takes the services of this point with it.
+        const acquiredIn = context;
         k = new Cont(
           Op.FlatMap,
           (resource: unknown) => {
             if (!fiber.scope) fiber.scope = new Scope();
-            fiber.scope.addFinalizer(() => release(resource));
+            fiber.scope.addFinalizer(
+              () =>
+                new Suspend(
+                  Op.Provide,
+                  suspend(() => release(resource)),
+                  acquiredIn,
+                ) as Eff<void, unknown>,
+            );
             return new Suspend(Op.Succeed, resource, null);
           },
           k,
@@ -653,10 +673,14 @@ function startForEachPar(
   context: Context,
 ): unknown {
   const source = node.a as Iterable<unknown>;
-  const { f, limit } = node.b as { f: (item: unknown, index: number) => Suspend; limit: number };
+  const { f, limit, discard } = node.b as {
+    f: (item: unknown, index: number) => Suspend;
+    limit: number;
+    discard: boolean;
+  };
   const array = Array.isArray(source) ? (source as readonly unknown[]) : null;
   const length = array === null ? 0 : array.length;
-  if (array !== null && length === 0) return [];
+  if (array !== null && length === 0) return discard ? undefined : [];
   let iterator: Iterator<unknown> | null = null;
   if (array === null) {
     try {
@@ -666,7 +690,7 @@ function startForEachPar(
     }
   }
 
-  const results: unknown[] = array === null ? [] : new Array(length);
+  const results: unknown[] | undefined = discard ? undefined : new Array(length);
   let next = 0;
   let sourceDone = false;
   let busy = false;
@@ -682,7 +706,7 @@ function startForEachPar(
     context,
     (result, index) => {
       if (!result.ok) group.addFailure(result.cause);
-      else if (!group.stopped) results[index] = result.value;
+      else if (results && !group.stopped) results[index] = result.value;
       advance();
     },
     true,
@@ -750,7 +774,7 @@ function startForEachPar(
       // Each item costs a step, so a long run of calls to f yields too.
       budget--;
       if (eff instanceof Suspend && eff.op === Op.Succeed) {
-        results[index] = eff.a;
+        if (results) results[index] = eff.a;
       } else if (eff instanceof Suspend && eff.op === Op.Fail) {
         group.addFailure(eff.a as Cause);
       } else {
@@ -1084,6 +1108,9 @@ function startFiberPromise<A, T>(
       signal?.removeEventListener("abort", onAbort);
       settle(r, resolve, reject);
     });
+    // Before the signal can interrupt: an already aborted one ends the fiber
+    // right away, and supervisors must see it start before it ends.
+    notifyFiberStart(fiber);
     if (signal) {
       if (signal.aborted) fiber.interrupt();
       else signal.addEventListener("abort", onAbort, { once: true });
@@ -1093,7 +1120,6 @@ function startFiberPromise<A, T>(
     // listener fires synchronously and the Promise resolves on the next
     // microtask anyway (per Promise spec). If the fiber suspends on an
     // async op, runFiberLoop registers the resume callback and returns.
-    notifyFiberStart(fiber);
     runFiberLoop(fiber);
   });
 }
@@ -1112,7 +1138,7 @@ export function run<A, S>(
   });
 }
 
-export function runSync<A>(eff: Eff<A, never>): A {
+export function runSync<A, S = never>(eff: Eff<A, S> & EffectCheck<S>): A {
   // Literal-leaf fast path — see top-of-file comment for rationale.
   const node: Suspend = eff;
   if (node.op === Op.Succeed) return node.a as A;
@@ -1132,7 +1158,13 @@ export function runSync<A>(eff: Eff<A, never>): A {
   fiber.scheduleRun();
   scheduler.flush();
 
-  if (!done) throw new Error("runSync: effect did not complete synchronously");
+  if (!done) {
+    // Nothing flushes this scheduler again, so the fiber could never go on.
+    // Interrupting it cancels its wait and runs its finalizers.
+    fiber.interrupt();
+    scheduler.flush();
+    throw new Error("runSync: effect did not complete synchronously");
+  }
   if (error !== undefined) throw Cause.squash(error);
   return result as A;
 }
@@ -1154,7 +1186,21 @@ export function runFiber<A, S>(
  * Use this when you want to pattern-match on success vs every flavour of
  * failure (typed error, defect, interrupt) and inspect the full Cause tree.
  */
-export function runExit<A>(
+export function runExit<A, S>(
+  // A low-level runner can also inspect an explicitly erased program (e.g.
+  // a heterogeneous topology). Its resulting error type stays unknown.
+  eff: Eff<A, S> & (unknown extends S ? unknown : ExitCheck<S>),
+  options?: Scheduler | RunOptions,
+): Promise<Exit<ExitErrors<S>, A>> {
+  return runExitUnchecked(eff, options);
+}
+
+/** @internal For runners which provide or validate their own dependencies. */
+export function runExitUnchecked<A, S>(
+  eff: Eff<A, S>,
+  options?: Scheduler | RunOptions,
+): Promise<Exit<ExitErrors<S>, A>>;
+export function runExitUnchecked<A>(
   eff: Eff<A, unknown>,
   options?: Scheduler | RunOptions,
 ): Promise<Exit<unknown, A>> {
@@ -1184,16 +1230,16 @@ export function runExit<A>(
  *   const { data, error } = await runSafe(mayFail, { catchDefects: true })
  *   // error is now typed | unknown (defects as well)
  */
-export function runSafe<A, E = unknown>(
-  eff: Eff<A, unknown>,
+export function runSafe<A, S>(
+  eff: Eff<A, S> & ExitCheck<S>,
   opts: { catchDefects: true },
   scheduler?: Scheduler,
-): Promise<{ data: A; error: null } | { data: null; error: E | unknown }>;
-export function runSafe<A, E = unknown>(
-  eff: Eff<A, unknown>,
+): Promise<{ data: A; error: null } | { data: null; error: unknown }>;
+export function runSafe<A, S>(
+  eff: Eff<A, S> & ExitCheck<S>,
   opts?: { catchDefects?: false },
   scheduler?: Scheduler,
-): Promise<{ data: A; error: null } | { data: null; error: E }>;
+): Promise<{ data: A; error: null } | { data: null; error: ExitErrors<S> }>;
 export function runSafe<A>(
   eff: Eff<A, unknown>,
   opts: { catchDefects?: boolean } = {},

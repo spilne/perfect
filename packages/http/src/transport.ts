@@ -21,7 +21,7 @@ import type { HttpRequestContext } from "./middleware.js";
 import { type Eff, type Throws, sync, tryPromise, scoped } from "@spilne/perfect-core";
 import { HttpNetworkError, HttpTimeoutError, type HttpClientError } from "./errors.js";
 
-const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_TIMEOUT_MS = 30_000;
 
 /**
  * TLS-intercepting proxy config. Each transport translates to its native
@@ -105,7 +105,8 @@ export class FetchTransport implements HttpTransport {
     const finalHeaders: Record<string, string> = { ...headers };
     let finalBody: string | ArrayBuffer | ReadableStream | Blob | FormData | undefined = body;
     if (json !== undefined) {
-      finalHeaders["Content-Type"] ??= "application/json";
+      const typed = Object.keys(finalHeaders).some((name) => name.toLowerCase() === "content-type");
+      if (!typed) finalHeaders["Content-Type"] = "application/json";
       finalBody = JSON.stringify(json);
     }
 

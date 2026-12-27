@@ -7,6 +7,7 @@ const packages = [
     dir: "packages/core",
     imports: [
       "dist/stream/index.js",
+      "dist/connect/index.js",
       "dist/retry/index.js",
       "dist/index.js",
       "dist/worker/index.js",
@@ -57,6 +58,11 @@ const packages = [
     }
   }
 }
+
+const coreManifest = JSON.parse(await readFile("packages/core/package.json", "utf8")) as {
+  exports: Record<string, unknown>;
+};
+const coreSubpaths = Object.keys(coreManifest.exports);
 
 for (const pkg of packages) {
   const packageJsonPath = join(pkg.dir, "package.json");
@@ -119,6 +125,21 @@ async function assertExplicitExtensions(packageDir: string, packageName: string)
   for (const file of await listFiles(distDir)) {
     if (!file.endsWith(".js") && !file.endsWith(".d.ts")) continue;
     const source = await readFile(file, "utf8");
+    // Inferred return types can leak private core paths even when all JS imports resolve.
+    if (file.endsWith(".d.ts")) {
+      for (const match of source.matchAll(
+        /(?:from\s+|import\(\s*)["']@spilne\/perfect-core(\/[^"']+)["']/g,
+      )) {
+        const subpath = "." + match[1];
+        if (
+          !coreSubpaths.some((key) =>
+            key.endsWith("*") ? subpath.startsWith(key.slice(0, -1)) : key === subpath,
+          )
+        ) {
+          throw new Error(`${file} references an unexported core type path: ${subpath}`);
+        }
+      }
+    }
     for (const match of source.matchAll(specifier)) {
       const path = match[2]!;
       if (/\.(js|mjs|cjs|json|wasm|node)$/.test(path)) continue;
@@ -212,19 +233,8 @@ async function installPackedCore(): Promise<PackedConsumer> {
   await mkdir(join(fixtureDir, "src"), { recursive: true });
   await mkdir(dirname(installDir), { recursive: true });
 
-  const pack = spawnSync(
-    "bun",
-    ["pm", "pack", "--quiet", "--filename", resolve(fixtureDir, "core.tgz")],
-    {
-      cwd: "packages/core",
-      encoding: "utf8",
-    },
-  );
-  if (pack.status !== 0) throw new Error(`bun pm pack failed:\n${pack.stderr}`);
-
-  const untar = spawnSync("tar", ["-xzf", "core.tgz"], { cwd: fixtureDir, encoding: "utf8" });
-  if (untar.status !== 0) throw new Error(`tar failed:\n${untar.stderr}`);
-  await rename(join(fixtureDir, "package"), installDir);
+  await installPackage(fixtureDir, "core");
+  await installPackage(fixtureDir, "transform");
 
   await writeFile(
     join(fixtureDir, "package.json"),
@@ -232,6 +242,47 @@ async function installPackedCore(): Promise<PackedConsumer> {
   );
 
   return { dir: fixtureDir, installDir };
+}
+
+async function installPackage(fixtureDir: string, name: string): Promise<void> {
+  const pack = spawnSync(
+    "bun",
+    ["pm", "pack", "--quiet", "--filename", resolve(fixtureDir, name + ".tgz")],
+    {
+      cwd: "packages/" + name,
+      encoding: "utf8",
+    },
+  );
+  if (pack.status !== 0) throw new Error(`bun pm pack failed:\n${pack.stderr}`);
+
+  const untar = spawnSync("tar", ["-xzf", name + ".tgz"], { cwd: fixtureDir, encoding: "utf8" });
+  if (untar.status !== 0) throw new Error(`tar failed:\n${untar.stderr}`);
+  await rename(
+    join(fixtureDir, "package"),
+    join(fixtureDir, "node_modules/@spilne/perfect-" + name),
+  );
+}
+
+async function compileComprehension(dir: string) {
+  await writeFile(
+    join(dir, "src/order.peff"),
+    `
+import { succeed, fail } from "@spilne/perfect-core";
+export const order = for {
+  quantity <- succeed(2)
+  price <- succeed(21)
+} yield { total: quantity * price };
+export const failed = for { id <- fail("missing") } yield id;
+`,
+  );
+  for (const args of [[], ["--check"]]) {
+    const result = spawnSync(
+      "node",
+      ["node_modules/@spilne/perfect-transform/bin/perfectc.mjs", ...args, "src/order.peff"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    if (result.status !== 0) throw new Error(result.stderr);
+  }
 }
 
 // The strongest static guard: typecheck the consumer the way a real downstream
@@ -268,7 +319,7 @@ async function assertConsumerTypechecks({ dir: fixtureDir }: PackedConsumer): Pr
     [
       `import { succeed, TaggedError } from "@spilne/perfect-core";`,
       `import { Stream } from "@spilne/perfect-core/stream";`,
-      `import { RetryPolicy } from "@spilne/perfect-core/retry";`,
+      `import { Retry } from "@spilne/perfect-core/retry";`,
       ``,
       `// Subclassing the TaggedError factory forces the consumer's own declaration`,
       `// emit to name TaggedErrorClass / TaggedErrorInstance — TS2742 unless the`,
@@ -279,13 +330,19 @@ async function assertConsumerTypechecks({ dir: fixtureDir }: PackedConsumer): Pr
       `export const tag: "Boom" = boom._tag;`,
       `export const message: string = boom.message;`,
       ``,
+      `import { order, failed } from "./order.peff.js";`,
+      `const total: number = order.runSync().total;`,
+      `if (total !== 42) throw new Error("Wrong order total");`,
+      `// @ts-expect-error The failure must survive the comprehension.`,
+      `if (false) failed.run();`,
       `export const one = succeed(1).run();`,
       `export const doubled = Stream.of(1, 2, 3).map((n) => n * 2);`,
-      `export const backoff = RetryPolicy.exponential(10);`,
+      `export const backoff = Retry.exponential(10);`,
       ``,
     ].join("\n"),
   );
 
+  await compileComprehension(fixtureDir);
   const tsc = spawnSync(resolve("node_modules/.bin/tsc"), ["-p", "tsconfig.json"], {
     cwd: fixtureDir,
     encoding: "utf8",
@@ -296,6 +353,9 @@ async function assertConsumerTypechecks({ dir: fixtureDir }: PackedConsumer): Pr
         `${tsc.stdout}${tsc.stderr}`.trim(),
     );
   }
+  const run = spawnSync("node", ["dist/index.js"], { cwd: fixtureDir, encoding: "utf8" });
+  if (run.status !== 0) throw new Error(run.stderr);
+  console.log(`ok  packed perfectc emits a typed, executable order module`);
   console.log(`ok  packed @spilne/perfect-core typechecks from a nodenext consumer`);
 }
 

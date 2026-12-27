@@ -73,3 +73,22 @@ export {
   committedSourceIds,
 } from "./partitioned-state-backend.js";
 export { AckError, autoCommitBatchWithin } from "./auto-commit.js";
+export { queueWorker, type QueueWorker } from "./queue-worker.js";
+export { validatedCodec } from "./codec.js";
+export { WorkerStats, type WorkerHealth, type WorkerMonitorOptions } from "./worker-health.js";
+export {
+  WorkerDrain,
+  DrainTimeout,
+  HandlerTimeout,
+  withWorkerPolicy,
+  type DrainingWorker,
+} from "./worker-policy.js";
+export { TestQueue, TestQueueError } from "./test-queue.js";
+export { AdaptiveConcurrency, type AdaptiveOptions } from "./adaptive-concurrency.js";
+export { workerInteger, workerInterval, WorkerConfigError } from "./worker-settings.js";
+export { WorkerPlan, type WorkerAppBuilder } from "./worker-plan.js";
+export { BrokerQueue, BrokerError, type Quarantine } from "./broker-queue.js";
+export { sqsQueue } from "./sqs.js";
+export { jetStreamQueue } from "./jetstream.js";
+export { rabbitQueue } from "./rabbitmq.js";
+export { versionedCodec, MessageVersionError, type VersionedCodec } from "./versioned-codec.js";

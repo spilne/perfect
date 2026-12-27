@@ -127,16 +127,27 @@ export class FrameReader {
   }
 
   private append(bytes: Uint8Array): void {
-    const needed = this.end + bytes.length;
-    if (needed > this.buffer.length) {
-      const live = this.end - this.start;
-      const grown = new Uint8Array(Math.max(needed - this.start, this.buffer.length * 2, 64));
-      grown.set(this.buffer.subarray(this.start, this.end));
-      this.buffer = grown;
-      this.start = 0;
-      this.end = live;
-    }
+    if (this.end + bytes.length > this.buffer.length) this.makeRoom(bytes.length);
     this.buffer.set(bytes, this.end);
     this.end += bytes.length;
+  }
+
+  /**
+   * Move the unfinished frame to the front, into a bigger buffer only if it
+   * needs one. Counting the used-up space in front of it as well would let a
+   * steady stream of small frames grow the buffer for ever.
+   */
+  private makeRoom(extra: number): void {
+    const live = this.pendingBytes;
+    const needed = live + extra;
+    if (needed > this.buffer.length / 2) {
+      const grown = new Uint8Array(Math.max(needed * 2, 64));
+      grown.set(this.buffer.subarray(this.start, this.end));
+      this.buffer = grown;
+    } else {
+      this.buffer.copyWithin(0, this.start, this.end);
+    }
+    this.start = 0;
+    this.end = live;
   }
 }

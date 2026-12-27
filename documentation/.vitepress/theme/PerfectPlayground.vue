@@ -68,9 +68,8 @@ onMounted(() => void execute());
       <p class="eyebrow">@spilne/perfect-core · stream lab</p>
       <h1>Edit the stream. Run the effect.</h1>
       <p class="lede">
-        Explore concurrency, typed failures, source retry, state, cancellation, reliable
-        observation, and reactive composition. Your edits run in a disposable worker with a
-        five-second limit.
+        Start with the paid orders from the homepage. Edit the code and press Run stream.
+        Each run gets a fresh worker and a five-second time limit.
       </p>
       <a
         class="stackblitz-link"
@@ -230,7 +229,7 @@ button {
   border: 0;
   border-radius: 11px;
   padding: 10px 15px;
-  color: #fff;
+  color: var(--vp-c-bg);
   background: var(--vp-c-brand-1);
   cursor: pointer;
   font-weight: 700;
@@ -259,7 +258,7 @@ button:disabled {
 }
 
 .scenario.active {
-  color: #fff;
+  color: var(--vp-c-bg);
   background: var(--vp-c-brand-1);
 }
 

@@ -5,6 +5,7 @@
 // that data is published to (keyed by the keyBy function) and consumed from.
 // ---------------------------------------------------------------------------
 
+import { withAdmin } from "./with-admin.js";
 import type {
   ShuffleTransport,
   ChannelName,
@@ -30,7 +31,7 @@ export interface KafkaShuffleTransportConfig {
 export class KafkaShuffleTransport implements ShuffleTransport<unknown, Throws<KafkaError>> {
   private readonly kafka: KafkaClient;
   private readonly partitions: number;
-  private readonly topics = new Map<ChannelName, KafkaTopic<unknown>>();
+  private readonly topics: KafkaTopic<unknown>[] = [];
 
   constructor(config: KafkaShuffleTransportConfig) {
     this.kafka = config.kafka;
@@ -49,36 +50,36 @@ export class KafkaShuffleTransport implements ShuffleTransport<unknown, Throws<K
     const topicName = TopicName(params.name);
 
     // Ensure topic exists
-    const admin = this.kafka.admin();
-    await admin.connect();
-    if (admin.createTopics) {
-      await admin.createTopics({
-        topics: [
-          {
-            topic: topicName,
-            numPartitions: this.partitions,
-            replicationFactor: 1,
-          },
-        ],
-      });
-    }
-    await admin.disconnect();
+    await withAdmin(this.kafka, async (admin) => {
+      if (admin.createTopics) {
+        await admin.createTopics({
+          topics: [
+            {
+              topic: topicName,
+              numPartitions: this.partitions,
+              replicationFactor: 1,
+            },
+          ],
+        });
+      }
+    });
 
     // Create KafkaTopic for this repartition channel
     const kt = new KafkaTopic<T>({
       kafka: this.kafka,
       topic: topicName,
       groupId: params.group,
+      // Publishers can run before the downstream consumer has joined.
+      onMissingOffset: "earliest",
       codec: params.codec,
     });
-    this.topics.set(params.name, kt as KafkaTopic<unknown>);
+    this.topics.push(kt as KafkaTopic<unknown>);
 
     return { source: kt, sink: kt };
   }
 
   /** Disconnect all managed topics. */
   async disconnect(): Promise<void> {
-    await Promise.all([...this.topics.values()].map((t) => t.disconnect()));
-    this.topics.clear();
+    await Promise.all(this.topics.splice(0).map((t) => t.disconnect()));
   }
 }

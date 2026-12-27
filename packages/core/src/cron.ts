@@ -20,6 +20,7 @@
 
 import { type Eff } from "./eff.js";
 import { currentClock } from "./clock.js";
+import { succeed, suspend } from "./constructors.js";
 
 export interface CronOptions {
   /** Read the expression in UTC instead of local time. Default: false. */
@@ -150,8 +151,14 @@ export class Cron {
   /** Sleep until the next matching time, by the Clock in use. */
   get untilNext(): Eff<void, never> {
     return currentClock.flatMap((clock) => {
-      const now = clock.now();
-      return clock.sleep(this.next(now) - now);
+      const at = this.next(clock.now());
+      // Timers can fire a little early.
+      const wait = (): Eff<void, never> =>
+        suspend(() => {
+          const left = at - clock.now();
+          return left > 0 ? clock.sleep(left).flatMap(wait) : succeed(undefined);
+        });
+      return wait();
     });
   }
 
@@ -249,8 +256,10 @@ function parseField(text: string, spec: FieldSpec, expression: string): Field {
       from = spec.min;
       to = spec.max;
     } else if (range.includes("-")) {
-      const [a, b] = range.split("-");
-      if (a === undefined || b === undefined) throw bad("has a malformed range");
+      const [a, b, rest] = range.split("-");
+      if (a === undefined || b === undefined || rest !== undefined) {
+        throw bad("has a malformed range");
+      }
       from = value(a);
       to = value(b);
       if (from > to) throw bad(`has the range ${a}-${b}, which runs backwards`);

@@ -75,6 +75,10 @@ const HELLO_BYTES = 1 + ED25519_KEY_BYTES + NONCE_BYTES;
 const REPLY_BYTES = 1 + ED25519_KEY_BYTES + NONCE_BYTES + ED25519_SIGNATURE_BYTES;
 const FINISH_BYTES = 1 + ED25519_SIGNATURE_BYTES;
 
+/** The caller's message limit, raised if needed so that the handshake fits. */
+const innerLimit = (maxMessageBytes: number | undefined) =>
+  maxMessageBytes === undefined ? {} : { maxMessageBytes: Math.max(maxMessageBytes, REPLY_BYTES) };
+
 /** What the wrapper needs to know about this node and the cluster. */
 export interface AuthenticatedTransportOptions {
   /** This node's 32-byte Ed25519 private seed (see `generateEd25519Identity`). */
@@ -119,6 +123,7 @@ function secure<M>(params: {
   readonly trusted: ReadonlyArray<Uint8Array>;
   readonly codec: ConnectionOptions<M>["codec"];
   readonly highWaterMark: number;
+  readonly maxMessageBytes: number | undefined;
   readonly expectPeer: Uint8Array | undefined;
   readonly handshakeTimeoutMs: number;
 }): Eff<Connection<M>, Throws<ConnectError>> {
@@ -268,6 +273,13 @@ function secure<M>(params: {
             ? send.flatMap(() => settled.succeed(step.peer)).map(() => undefined)
             : send;
         }
+        if (params.maxMessageBytes !== undefined && frame.length > params.maxMessageBytes) {
+          const problem = unreadable(
+            `a message of ${frame.length} bytes is over the limit of ${params.maxMessageBytes}`,
+          );
+          inbox.fail(problem);
+          return fail(problem);
+        }
         let message: M;
         try {
           message = codec.decode(frame);
@@ -368,16 +380,23 @@ export const AuthenticatedTransport = {
       publicKey,
       connect: <M>(address: Address, connectOptions: AuthenticatedConnectOptions<M>) => {
         const { peer, codec, ...rest } = connectOptions;
-        return transport.connect(address, { ...rest, codec: BinaryCodec.bytes }).flatMap((inner) =>
-          secure({
-            ...shared,
-            inner,
-            role: "initiator",
-            codec,
-            highWaterMark: connectOptions.highWaterMark ?? 1024,
-            expectPeer: peer,
-          }),
-        );
+        return transport
+          .connect(address, {
+            ...rest,
+            ...innerLimit(rest.maxMessageBytes),
+            codec: BinaryCodec.bytes,
+          })
+          .flatMap((inner) =>
+            secure({
+              ...shared,
+              inner,
+              role: "initiator",
+              codec,
+              highWaterMark: connectOptions.highWaterMark ?? 1024,
+              maxMessageBytes: connectOptions.maxMessageBytes,
+              expectPeer: peer,
+            }),
+          );
       },
       listen: <M, S>(
         address: Address,
@@ -385,6 +404,7 @@ export const AuthenticatedTransport = {
       ): Eff<Listener, Throws<ListenError> | Exclude<S, Throws<unknown>>> =>
         transport.listen(address, {
           ...listenOptions,
+          ...innerLimit(listenOptions.maxMessageBytes),
           codec: BinaryCodec.bytes,
           handle: (inner) =>
             secure({
@@ -393,6 +413,7 @@ export const AuthenticatedTransport = {
               role: "responder",
               codec: listenOptions.codec,
               highWaterMark: listenOptions.highWaterMark ?? 1024,
+              maxMessageBytes: listenOptions.maxMessageBytes,
               expectPeer: undefined,
             }).flatMap((connection) => listenOptions.handle(connection)),
         }) as Eff<Listener, Throws<ListenError> | Exclude<S, Throws<unknown>>>,

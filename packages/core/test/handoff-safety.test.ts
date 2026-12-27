@@ -1,3 +1,4 @@
+import { StepScheduler } from "./step-scheduler";
 import { describe, expect, test } from "bun:test";
 import {
   type Eff,
@@ -8,7 +9,7 @@ import {
   Pool,
   PoolClosed,
   Queue,
-  RetryPolicy,
+  Retry,
   Semaphore,
   Stream,
   SyncScheduler,
@@ -33,29 +34,8 @@ import {
   uninterruptible,
 } from "../src";
 import { VALUE_IN_FLIGHT } from "../src/fiber";
-import { DEFAULT_BUDGET, type Scheduler } from "../src/scheduler";
+import { DEFAULT_BUDGET } from "../src/scheduler";
 import { runUnchecked, runFiberUnchecked } from "./run-unchecked";
-
-// Runs queued loop slices one at a time so a test can act between them.
-class StepScheduler implements Scheduler {
-  readonly queue: Array<() => void> = [];
-
-  schedule(task: () => void): void {
-    this.queue.push(task);
-  }
-
-  step(): void {
-    this.queue.shift()?.();
-  }
-
-  flush(): void {
-    while (this.queue.length > 0) this.queue.shift()!();
-  }
-
-  shutdown(): void {
-    this.queue.length = 0;
-  }
-}
 
 const interrupted = { ok: false, cause: { _tag: "Interrupt" } };
 
@@ -1176,7 +1156,7 @@ describe("stream operators at timer ties", () => {
           .flatMap(() => queue.close());
       const program = Queue.unbounded<number>().flatMap((queue) =>
         forkDaemon(producer(queue)).flatMap(() =>
-          Stream.fromQueue(queue).timeout(timeoutMs).retry(RetryPolicy.recurs(1_000)).toArray(),
+          Stream.fromQueue(queue).timeout(timeoutMs).retry(Retry.recurs(1_000)).toArray(),
         ),
       );
       expect(runVirtual(program)).toEqual({ ok: true, value: [0, 1, 2, 3] });
@@ -1192,9 +1172,7 @@ describe("stream operators at timer ties", () => {
             succeed(undefined),
           )
           .flatMap(() => queue.close()),
-      ).flatMap(() =>
-        Stream.fromQueue(queue).timeout(10).retry(RetryPolicy.recurs(10_000)).toArray(),
-      ),
+      ).flatMap(() => Stream.fromQueue(queue).timeout(10).retry(Retry.recurs(10_000)).toArray()),
     );
     expect(await run(program.orDie())).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });

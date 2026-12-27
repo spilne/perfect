@@ -1,77 +1,120 @@
 # HTTP
 
-`@spilne/perfect-http` is the typed-effect HTTP client. Three tiers of fetch, a
-configurable client with middleware, retry with full outcome control, native
-streaming (text / lines / NDJSON / SSE), typed error response bodies, and a
-test-double mock — all returning `Eff<A, Throws<HttpClientError>>`.
+A profile request returns 503, then succeeds. A plain `fetch` resolves
+on both responses. Here the HTTP client turns 503 into a typed error,
+`retryHttp` tries again and Zod checks the successful response.
+This example runs locally, even without an API server. It uses Zod for
+validation. If you already use another library, see [Schema libraries](#schema-libraries).
 
 ```bash
-bun add @spilne/perfect-http
+bun add @spilne/perfect-core @spilne/perfect-http zod
 ```
+
+<!-- @embed packages/http/examples/05-mock.ts#http-quickstart -->
+
+```ts
+import { z } from "zod";
+import { MockHttpClient, retryHttp } from "@spilne/perfect-http";
+
+const UserSchema = z.object({ id: z.number(), name: z.string() });
+
+const mock = new MockHttpClient();
+mock.onSequence("GET", "/users/1", [MockHttpClient.fail(503), { id: 1, name: "alice" }]);
+
+const lookup = mock.get("/users/1", UserSchema);
+const user = await retryHttp(lookup, { baseDelayMs: 1 }).orDie().run();
+console.log(user); // → { id: 1, name: "alice" }
+console.log(mock.calledTimes("GET", "/users/1")); // → 2
+```
+
+<!-- @end -->
+
+The call count shows the recovery. Change 503 to 404 to try a permanent
+failure. Replace `.orDie().run()` with `.runExit()` to inspect it.
+The 1 ms delay keeps this demo quick. Use a longer backoff in production.
+
+To call your API, replace the mock and its routes with a real client.
+Use `client.get("/users/1", UserSchema)` in place of `mock.get(...)`.
+
+```ts
+import { DefaultHttpClient } from "@spilne/perfect-http";
+
+const client = new DefaultHttpClient({ baseUrl: "https://api.example.com" });
+```
+
+| Task | Start with |
+| --- | --- |
+| Inspect headers or handle a custom status yourself | `httpFetch` for a raw `Response` |
+| Turn a non-success status into a typed failure | `httpFetchOk` |
+| Decode an API response and validate its shape | `httpRequest` with a schema |
+| Share authentication or retry behavior across routes | `HttpClient` with middleware |
+| Test a 503 followed by a successful response | `mock.onSequence(...)` on a `MockHttpClient` |
 
 ## Three tiers of fetch
 
-Examples below are excerpts from the [HTTP example files](../packages/http/examples/).
-`StubTransport`, `json`, and `UserSchema` are shared fixtures in those files,
-so they run without a network service. Run the full file to include that setup.
+The first two requests get the same 404. Compare what reaches the
+caller. The third gets a 200 and validates the JSON. Each `transport`
+returns a local response. Remove it to contact the URL you supply.
+
 `.orDie().run()` rejects the Promise if a request fails; use `.catchTag(...)`
 to recover or `.runExit()` to inspect an outcome without rejecting.
 
-Every request flows through a `HttpTransport`. The default transport is
+Every request flows through an `HttpTransport`. The default transport is
 `globalThis.fetch`; pass your own to mock, proxy, or instrument. The three
 tiers compose: pick the level of automation you need.
 
-Who cancels what:
+::: details Request cancellation and proxy settings
 
-- Until the response headers arrive, the transport handles cancellation.
-- After that, the body belongs to you. The fetch effect finishing does not
-  abort the body, so read it to the end or cancel it when you are done with a
-  raw `Response`.
-- The request timeout and an abort signal you pass in still apply while you
-  read the body. (The streaming helpers below are different: their
-  `timeoutMs` covers only the headers.)
+Until the response headers arrive, the transport handles cancellation.
+After that, read the body to the end or cancel it. The request timeout
+and an abort signal you pass in still apply while reading the body.
+For streaming helpers, `timeoutMs` covers only the headers.
 
-Requests made with these functions can also go through a proxy:
-`proxy: { url: "http://user:pass@proxy.corp:8080", ca? }`, where `ca` is a
-PEM certificate for proxies that inspect TLS. **This only works on Bun.**
-Node's `fetch` has no proxy option, so there it is ignored.
+On Bun you can set `proxy: { url: "http://proxy.corp:8080" }` and supply a
+PEM certificate as `proxy.ca` if needed. Node’s fetch ignores this option.
+
+:::
 
 ### Tier 1 — `httpFetch` (raw Response)
+
+A 404 is a normal response here. Inspect its status directly.
 
 <!-- @embed packages/http/examples/01-basic.ts#tier-1-raw -->
 
 ```ts
+import { succeed } from "@spilne/perfect-core";
 import { httpFetch } from "@spilne/perfect-http";
 
-// Tier 1 — raw Response. No status check, no parsing. Useful when you want
-// the headers / streaming body before deciding what to do with it.
-const tier1 = await httpFetch({
-  url: "https://api/users/1",
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+const response = await httpFetch({
+  url: "https://example.com/users/42",
+  transport: { execute: () => succeed(new Response(null, { status: 404 })) },
 })
   .orDie()
   .run();
-console.log(tier1.status); // → 200
+console.log(response.status); // → 404
 ```
 
 <!-- @end -->
 
 ### Tier 2 — `httpFetchOk` (status check)
 
+The same 404 skips the success handler. Only the status handler runs.
+
 <!-- @embed packages/http/examples/01-basic.ts#tier-2-status-check -->
 
 ```ts
+import { succeed } from "@spilne/perfect-core";
 import { httpFetchOk } from "@spilne/perfect-http";
 
-// Tier 2 — adds a status check. Non-2xx fails with HttpStatusError carrying
-// the response body for diagnostics.
-const tier2 = await httpFetchOk({
-  url: "https://api/users/1",
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+const message = await httpFetchOk({
+  url: "https://example.com/users/42",
+  transport: { execute: () => succeed(new Response(null, { status: 404 })) },
 })
+  .map(() => "Profile found")
+  .catchTag("HttpStatusError", (error) => succeed(`Profile unavailable (${error.status})`))
   .orDie()
   .run();
-console.log(tier2.status); // → 200
+console.log(message); // → "Profile unavailable (404)"
 ```
 
 <!-- @end -->
@@ -81,25 +124,24 @@ console.log(tier2.status); // → 200
 <!-- @embed packages/http/examples/01-basic.ts#tier-3-validated -->
 
 ```ts
+import { z } from "zod";
+import { succeed } from "@spilne/perfect-core";
 import { httpRequest } from "@spilne/perfect-http";
 
-// Tier 3 — full pipeline: fetch → status check → JSON → schema. Returns the
-// typed value directly; any step failing surfaces as a typed HttpClientError.
 const user = await httpRequest({
-  url: "https://api/users/1",
-  schema: UserSchema,
-  transport: new StubTransport(() => json({ id: 1, name: "alice" })),
+  url: "https://example.com/users/42",
+  schema: z.object({ id: z.number(), name: z.string() }),
+  transport: { execute: () => succeed(Response.json({ id: 42, name: "Ada" })) },
 })
   .orDie()
   .run();
-console.log(user); // → { id: 1, name: "alice" }
+console.log(user); // → { id: 42, name: "Ada" }
 ```
 
 <!-- @end -->
 
-`schema` accepts anything with a `safeParse(unknown)` method — Zod, Valibot,
-arktype, or your own `{ safeParse }` wrapper. See [Schema libraries](#schema-libraries)
-below for concrete adapters.
+A 200 with an invalid name still fails validation. Try the next example
+to see how to recover.
 
 ## Typed errors
 
@@ -111,32 +153,34 @@ below for concrete adapters.
 | `HttpUnknownError` | server failed AND `errorSchema` didn't match the body |
 | `HttpParseError` | success-path body parse failure (bad JSON / schema mismatch) |
 
+This endpoint returned `null` for a required string. The handler gives
+the page a fallback. Change `null` to `"Ada"` to take the success path.
+
 <!-- @embed packages/http/examples/01-basic.ts#status-error -->
 
 ```ts
-import { HttpStatusError, httpFetchOk } from "@spilne/perfect-http";
+import { z } from "zod";
+import { succeed } from "@spilne/perfect-core";
+import { httpRequest } from "@spilne/perfect-http";
 
-// Non-OK responses become HttpStatusError. Discriminate on .status, retry
-// 5xx/429 with .isRetryable.
-let caught: HttpStatusError | undefined;
-try {
-  await httpFetchOk({
-    url: "https://api/users/1",
-    transport: new StubTransport(() => new Response("nope", { status: 404 })),
-  })
-    .orDie()
-    .run();
-} catch (e) {
-  caught = e as HttpStatusError;
-}
-console.log(caught!._tag); // → "HttpStatusError"
-console.log(caught!.status); // → 404
-console.log(caught!.isClientError); // → true
+const profile = await httpRequest({
+  url: "https://example.com/users/42",
+  schema: z.object({ name: z.string() }),
+  transport: { execute: () => succeed(Response.json({ name: null })) },
+})
+  .map((user) => user.name)
+  .catchTag("HttpParseError", () => succeed("Invalid profile"))
+  .orDie()
+  .run();
+console.log(profile); // → "Invalid profile"
 ```
 
 <!-- @end -->
 
 ## HttpClient
+
+The following excerpts use a shared test transport, JSON helpers and
+user schema. Open the full example below each block for the setup.
 
 A reusable client carries `baseUrl`, default headers, transport, middleware,
 and an optional `errorSchema`.
@@ -150,11 +194,19 @@ and an optional `errorSchema`.
 | `getResponse(path, { decoder? })` | `{ status, headers, contentType, contentLength, body }`; the body is a byte stream unless you pass a decoder |
 | `request({ path, method, schema, ... })` | the general form the others use |
 
+With no decoder, `getResponse` always supplies a byte stream, including an
+empty stream for a 204 response. To get a string, pass
+`{ decoder: textDecoder }`. A custom response body type requires a decoder.
+
 Pass `identityParser` as the schema to skip checking the body (you get
 `unknown`). The decoders for `getResponse` are `textDecoder`, `jsonDecoder`,
 `arrayBufferDecoder`, `blobDecoder` and `binaryDecoder` (the stream, not
 read into memory); a decoder is just `(response) => Promise<T>`, so you can
 write your own (for protobuf, say).
+
+Use `timeoutMs: "2s"` on a client or a single request. Request options take
+precedence. For a cancellable request, call `client.get("/users/1", UserSchema).app().start()`
+and keep the returned handle. Await `handle.stop()` when the caller disconnects.
 
 Every method takes `headers`, `timeoutMs`, `tag` (a short name for logs and
 metrics instead of the full URL), `acceptStatus` (which statuses count as
@@ -166,9 +218,6 @@ success; default 200–299) and `errorSchema`. The body methods also take
 ```ts
 import { DefaultHttpClient } from "@spilne/perfect-http";
 
-// A client carries baseUrl, default headers, and a transport. Convenience
-// methods (.get/.post/.put/.patch/.delete) parse the response through a
-// ResponseParser-shaped schema.
 const transport = new StubTransport(() => json({ id: 1, name: "alice" }));
 const client = new DefaultHttpClient({
   baseUrl: "https://api.example.com",
@@ -239,119 +288,51 @@ console.log(calls.join("|")); // contains "← GET"
 
 ## Retry
 
-`withRetryAll` exposes a full outcome ADT — useful for polling job status or
-reacting to thrown defects.
-
-For common transient HTTP failures, use `retryHttp` instead of full outcome
-control. It retries `HTTP_RETRYABLE` typed failures (5xx/429/network/timeout)
-with default backoff, then hands through failures and success values unchanged.
+Use `retryHttp` for transient failures such as timeouts, network errors,
+429 and 5xx responses. Use `withRetryAll` when even a successful response
+can mean “try again”.
 
 ### `withRetryAll` — outcome-aware retry
+
+The job endpoint returns `pending` twice, then `done`. Poll only while
+the job is pending. A failed request stops the poll.
 
 <!-- @embed packages/http/examples/03-retry.ts#with-retry-all -->
 
 ```ts
-import { type ResponseParser, DefaultHttpClient, RetryAttempt, withRetryAll } from "@spilne/perfect-http";
+import { z } from "zod";
+import { RetryAttempt, withRetryAll } from "@spilne/perfect-http";
 
-// withRetryAll exposes the full RetryAttempt ADT. Use it to retry on
-// "not ready" success values (polling), thrown defects, or any combination
-// of HTTP errors. The shouldRetry predicate sees every outcome.
-interface User {
-  id: number;
-  name: string;
-}
-const UserSchema: ResponseParser<User> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "id" in d &&
-    "name" in d &&
-    typeof d.id === "number" &&
-    typeof d.name === "string"
-      ? { success: true, data: { id: d.id, name: d.name } }
-      : { success: false, error: "no" },
-};
-interface JobStatus {
-  state: "pending" | "done";
-  result?: number;
-}
-const JobSchema: ResponseParser<JobStatus> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "state" in d &&
-    (d.state === "pending" || d.state === "done") &&
-    (!("result" in d) || d.result === undefined || typeof d.result === "number")
-      ? {
-          success: true,
-          data: {
-            state: d.state,
-            result: "result" in d ? (d.result as number | undefined) : undefined,
-          },
-        }
-      : { success: false, error: "no" },
-};
+const JobSchema = z.object({
+  state: z.enum(["pending", "done"]),
+  result: z.number().optional(),
+});
 
-const t2 = new ScriptedTransport([
-  json({ state: "pending" }),
-  json({ state: "pending" }),
-  json({ state: "done", result: 42 }),
-]);
-const client2 = new DefaultHttpClient({ transport: t2 });
-
-const job = await withRetryAll(client2.get("/job/123", JobSchema), {
+const job = await withRetryAll(client.get("/job/123", JobSchema), {
   maxRetries: 5,
   baseDelayMs: 1,
-  shouldRetry: (r) => (RetryAttempt.isSuccess(r) ? r.value.state !== "done" : true),
+  shouldRetry: (r) => RetryAttempt.isSuccess(r) && r.value.state === "pending",
 })
   .orDie()
   .run();
 console.log(job); // → { state: "done", result: 42 }
-console.log(t2.attempts); // → 3
 ```
 
 <!-- @end -->
 
 ### `retryHttp` — transient HTTP retry
 
+Here the server responds with 503 twice before returning the user.
+
 <!-- @embed packages/http/examples/03-retry.ts#retryHttp -->
 
 ```ts
-import { DefaultHttpClient, retryHttp } from "@spilne/perfect-http";
+import { retryHttp } from "@spilne/perfect-http";
 
-// retryHttp uses HTTP_RETRYABLE defaults for common transient failure patterns.
-const t4 = new ScriptedTransport([
-  new Response("down", { status: 503 }),
-  new Response("down", { status: 503 }),
-  json({ id: 1, name: "alice" }),
-]);
-const client4 = new DefaultHttpClient({ transport: t4 });
-
-const user = await retryHttp(client4.get("/u", UserSchema), { baseDelayMs: 1 }).orDie().run();
+const user = await retryHttp(userClient.get("/users/1", UserSchema), { baseDelayMs: 1 })
+  .orDie()
+  .run();
 console.log(user); // → { id: 1, name: "alice" }
-console.log(t4.attempts); // → 3
-```
-
-<!-- @end -->
-
-### `Retry.http` — namespace-style wrapper
-
-<!-- @embed packages/http/examples/03-retry.ts#retry-namespace-http -->
-
-```ts
-import { DefaultHttpClient, Retry } from "@spilne/perfect-http";
-
-// Namespace-style access from import. Same behavior, different call style.
-const t5 = new ScriptedTransport([
-  new Response("down", { status: 503 }),
-  new Response("down", { status: 503 }),
-  json({ id: 1, name: "alice" }),
-]);
-const client5 = new DefaultHttpClient({ transport: t5 });
-
-const user2 = await Retry.http(client5.get("/u", UserSchema), { baseDelayMs: 1 }).orDie().run();
-console.log(user2); // → { id: 1, name: "alice" }
-console.log(t5.attempts); // → 3
 ```
 
 <!-- @end -->
@@ -363,7 +344,7 @@ console.log(t5.attempts); // → 3
 | `maxRetries` | 3 | retries after the first attempt |
 | `baseDelayMs` | 250 | first wait; it doubles for each retry |
 | `maxDelayMs` | 30 000 | no single wait is longer than this |
-| `policy` | — | a full `RetryPolicy`; replaces the three timing options |
+| `policy` | — | a full `Retry`; replaces the three timing options |
 | `when` | `HTTP_RETRYABLE` | which errors to retry: by default 5xx, 429, timeouts and network errors |
 
 For polling cadence with a max-attempts/max-duration cap, prefer core's
@@ -371,92 +352,44 @@ For polling cadence with a max-attempts/max-duration cap, prefer core's
 
 ## Typed error response bodies
 
-Pass `errorSchema` (per-request or on the client config) and non-2xx JSON
-bodies are parsed into `HttpStatusError<B>`. Its `body` is the parsed value.
-A JavaScript `catch` variable is still `unknown`; narrow the error before
-inspecting it, and validate its body when the generic type is not available.
+A request can return a user on success and a different JSON shape on
+failure. Pass both schemas to `.get()` so the client checks either response.
 
 <!-- @embed packages/http/examples/04-error-schema.ts#error-schema-typed -->
 
 ```ts
-import { type ResponseParser, DefaultHttpClient, HttpStatusError } from "@spilne/perfect-http";
+import { z } from "zod";
 
-// Pass errorSchema and non-2xx JSON bodies are parsed into HttpStatusError<B>.
-// JavaScript catch values are unknown; check the error and its body before use.
-interface ApiError {
-  code: "NOT_FOUND" | "FORBIDDEN" | "RATE_LIMITED";
-  detail: string;
-}
-const ApiErrorSchema: ResponseParser<ApiError> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "code" in d &&
-    "detail" in d &&
-    (d.code === "NOT_FOUND" || d.code === "FORBIDDEN" || d.code === "RATE_LIMITED") &&
-    typeof d.detail === "string"
-      ? { success: true, data: { code: d.code, detail: d.detail } }
-      : { success: false, error: "not ApiError" },
-};
-
-const client = new DefaultHttpClient({
-  transport: new StubTransport(
-    () =>
-      new Response(JSON.stringify({ code: "RATE_LIMITED", detail: "slow down" }), {
-        status: 429,
-        headers: { "content-type": "application/json" },
-      }),
-  ),
-  // Client-level errorSchema applies to every request. Per-request
-  // errorSchema overrides it.
-  errorSchema: ApiErrorSchema,
+const ApiErrorSchema = z.object({
+  code: z.enum(["NOT_FOUND", "FORBIDDEN", "RATE_LIMITED"]),
+  detail: z.string(),
 });
 
-let caught: unknown;
-try {
-  await client.get<User, ApiError>("/u", UserSchema).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-const parsedError = ApiErrorSchema.safeParse(caught.body);
-if (!parsedError.success) throw new Error("Expected ApiError body");
-console.log(caught._tag); // → "HttpStatusError"
-console.log(caught.status); // → 429
-console.log(parsedError.data.code); // → "RATE_LIMITED"
-console.log(parsedError.data.detail); // → "slow down"
+const lookup = client.get("/users/1", UserSchema, { errorSchema: ApiErrorSchema });
 ```
 
 <!-- @end -->
 
-When the body doesn't match (bad JSON or wrong shape), `HttpUnknownError`
-is raised instead — carries the raw text + parse cause + status code.
+For a 429 response with `{"code":"RATE_LIMITED","detail":"slow down"}`,
+the client puts the validated object in `HttpStatusError.body`. The
+`HttpClientError` union does not preserve the schema’s specific body type.
+Use `ApiErrorSchema.safeParse(error.body)` to narrow it before reading fields.
+
+If the server sends HTML or unexpected JSON, the client raises
+`HttpUnknownError` with the status, raw body and parse error. Here
+`unavailable` is a request that received an HTML error page with status 500.
 
 <!-- @embed packages/http/examples/04-error-schema.ts#error-schema-mismatch -->
 
 ```ts
-import { DefaultHttpClient, HttpUnknownError } from "@spilne/perfect-http";
+import { succeed } from "@spilne/perfect-core";
 
-// When errorSchema is provided but the body doesn't match (bad JSON or
-// wrong shape), HttpUnknownError is raised instead. Carries the raw text
-// + the parse failure cause + the status code (so retry predicates still
-// classify by HTTP code).
-const broken = new DefaultHttpClient({
-  transport: new StubTransport(() => new Response("<html>500</html>", { status: 500 })),
-  errorSchema: ApiErrorSchema,
-});
-
-let unknown: HttpUnknownError | undefined;
-try {
-  await broken.get<User, ApiError>("/u", UserSchema).orDie().run();
-} catch (e) {
-  unknown = e as HttpUnknownError;
-}
-console.log(unknown!._tag); // → "HttpUnknownError"
-console.log(unknown!.status); // → 500
-console.log(unknown!.body); // → "<html>500</html>"
-// 500 is retryable
-console.log(unknown!.isRetryable); // → true
+const message = await unavailable
+  .map((user) => user.name)
+  .catchTag("HttpUnknownError", (error) => succeed(`Service unavailable (${error.status})`))
+  .orDie()
+  .run();
+console.log(message); // → "Service unavailable (500)"
 ```
 
 <!-- @end -->
@@ -519,6 +452,9 @@ console.log(events[1]!.id); // → "m-2"
 For ad-hoc compositions, drop down to the base:
 
 ```ts
+import { Pipes } from "@spilne/perfect-core/stream";
+import { httpStream, parseSSE } from "@spilne/perfect-http";
+
 httpStream(opts)
   .through(Pipes.utf8Decode)
   .through(Pipes.lines)
@@ -528,21 +464,14 @@ httpStream(opts)
 
 ## Testing — `MockHttpClient`
 
-Drop-in `HttpClient` for tests. Records every call; responds per registered
-route via `.on` / `.onFn` / `.onSequence` / `.respondWith`.
+Continue with `mock` and `UserSchema` from the opening example.
+`mock.onSequence()` returned two different responses. Each call was
+recorded, including the failure.
 
 <!-- @embed packages/http/examples/05-mock.ts#mock-basic -->
 
 ```ts
-import { MockHttpClient } from "@spilne/perfect-http";
-
-// Set up route → response, run the program, assert what was called.
-const mock = new MockHttpClient();
-mock.on("GET", "/users/1", { id: 1, name: "alice" });
-
-const user = await mock.get("/users/1", UserSchema).orDie().run();
-console.log(user); // → { id: 1, name: "alice" }
-console.log(mock.calledTimes("GET", "/users/1")); // → 1
+console.log(mock.calledTimes("GET", "/users/1")); // → 2
 ```
 
 <!-- @end -->
@@ -550,21 +479,20 @@ console.log(mock.calledTimes("GET", "/users/1")); // → 1
 <!-- @embed packages/http/examples/05-mock.ts#mock-failure -->
 
 ```ts
-import { HttpStatusError, MockHttpClient } from "@spilne/perfect-http";
+import { succeed } from "@spilne/perfect-core";
+import { MockHttpClient } from "@spilne/perfect-http";
 
 // MockHttpClient.fail builds an HttpStatusError for use as a route response.
 mock.reset();
 mock.on("GET", "/users/999", MockHttpClient.fail(404, "not found"));
 
-let caught: unknown;
-try {
-  await mock.get("/users/999", UserSchema).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-console.log(caught._tag); // → "HttpStatusError"
-console.log(caught.status); // → 404
+const name = await mock
+  .get("/users/999", UserSchema)
+  .map((user) => user.name)
+  .catchTag("HttpStatusError", (error) => succeed(`Request failed (${error.status})`))
+  .orDie()
+  .run();
+console.log(name); // → "Request failed (404)"
 ```
 
 <!-- @end -->
@@ -572,21 +500,20 @@ console.log(caught.status); // → 404
 <!-- @embed packages/http/examples/05-mock.ts#mock-sequence -->
 
 ```ts
-import { HttpStatusError, MockHttpClient } from "@spilne/perfect-http";
+import { succeed } from "@spilne/perfect-core";
+import { MockHttpClient } from "@spilne/perfect-http";
 
 // onSequence consumes responses in order; the last item is reused after the
 // queue exhausts. Useful for simulating retry-then-succeed scenarios.
 mock.reset();
 mock.onSequence("GET", "/u", [MockHttpClient.fail(503, "down"), { id: 7, name: "after-retry" }]);
 
-let firstErr: unknown;
-try {
-  await mock.get("/u", UserSchema).orDie().run();
-} catch (e) {
-  firstErr = e;
-}
-if (!(firstErr instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-console.log(firstErr.status); // → 503
+const first = await mock
+  .get("/u", UserSchema)
+  .catchTag("HttpStatusError", (error) => succeed(error.status))
+  .orDie()
+  .run();
+console.log(first); // → 503
 
 const second = await mock.get("/u", UserSchema).orDie().run();
 console.log(second); // → { id: 7, name: "after-retry" }
@@ -599,20 +526,10 @@ Assertions: `.calledWith` / `.calledTimes` / `.calledWithJson` /
 
 ## Schema libraries
 
-`ResponseParser<T>` is intentionally a tiny duck-typed interface:
-
-```ts
-interface ResponseParser<T> {
-  safeParse(data: unknown):
-    | { readonly success: true; readonly data: T }
-    | { readonly success: false; readonly error: unknown };
-}
-```
-
 ### Zod (zero-adapter)
 
-Zod schemas have `.safeParse` natively — they **are** `ResponseParser<T>`.
-Pass the schema directly.
+Pass a Zod schema directly to `.get()`. TypeScript infers the result
+from the schema. You can also [validate error responses](#typed-error-response-bodies).
 
 <!-- @embed packages/http/examples/07-schema-libs.ts#zod-direct -->
 
@@ -620,8 +537,6 @@ Pass the schema directly.
 import { z } from "zod";
 import { DefaultHttpClient } from "@spilne/perfect-http";
 
-// Zod schemas have .safeParse natively — they ARE ResponseParser<T> with no
-// adapter. Pass the schema directly to client.get / httpRequest / etc.
 const ZodUser = z.object({ id: z.number(), name: z.string() });
 type ZodUser = z.infer<typeof ZodUser>;
 
@@ -635,53 +550,12 @@ console.log(zodUser); // → { id: 1, name: "alice" }
 
 <!-- @end -->
 
-The same applies to `errorSchema`:
+### Valibot
 
-<!-- @embed packages/http/examples/07-schema-libs.ts#zod-error-schema -->
+Valibot uses a standalone `safeParse` function. Wrap it once and reuse
+the adapter across requests.
 
-```ts
-import { z } from "zod";
-import { DefaultHttpClient, HttpStatusError } from "@spilne/perfect-http";
-
-// Same adapter-free integration works for errorSchema. Define your error
-// envelope as a Zod schema, pass it as errorSchema, and HttpStatusError<B>
-// carries the typed shape.
-const ApiError = z.object({
-  code: z.enum(["NOT_FOUND", "FORBIDDEN", "RATE_LIMITED"]),
-  detail: z.string(),
-});
-type ApiError = z.infer<typeof ApiError>;
-
-const errClient = new DefaultHttpClient({
-  transport: new StubTransport(
-    () =>
-      new Response(JSON.stringify({ code: "FORBIDDEN", detail: "no access" }), {
-        status: 403,
-        headers: { "content-type": "application/json" },
-      }),
-  ),
-  errorSchema: ApiError,
-});
-
-let caught: unknown;
-try {
-  await errClient.get<ZodUser, ApiError>("/u/1", ZodUser).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-const parsedError = ApiError.safeParse(caught.body);
-if (!parsedError.success) throw new Error("Expected ApiError body");
-console.log(parsedError.data.code); // → "FORBIDDEN"
-console.log(parsedError.data.detail); // → "no access"
-```
-
-<!-- @end -->
-
-### Valibot (3-line adapter)
-
-Valibot uses `safeParse(schema, input)` — wrap it once and reuse for any
-schema:
+::: details Show the Valibot adapter and example
 
 <!-- @embed packages/http/examples/07-schema-libs.ts#valibot-adapter -->
 
@@ -689,8 +563,6 @@ schema:
 import * as v from "valibot";
 import { type ResponseParser, DefaultHttpClient } from "@spilne/perfect-http";
 
-// Valibot uses safeParse(schema, input) — wrap it once with a tiny adapter
-// so the result shape matches ResponseParser. Reusable for any valibot schema.
 function valibotParser<S extends v.GenericSchema>(schema: S): ResponseParser<v.InferOutput<S>> {
   return {
     safeParse: (data: unknown) => {
@@ -716,11 +588,13 @@ console.log(valibotUser); // → { id: 2, name: "bob" }
 
 <!-- @end -->
 
-### arktype, custom validators
+:::
 
-Same pattern: produce `{ safeParse(data) → { success, data | error } }`
-once and reuse. Any library that exposes a parse / validate function can
-be adapted in 5 lines.
+### Other validators
+
+For other libraries, implement `ResponseParser<T>` once. Its `safeParse(data)`
+method accepts an unknown value and returns `{ success: true, data }` or
+`{ success: false, error }`.
 
 ## Layer-based DI
 

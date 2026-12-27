@@ -1,10 +1,10 @@
 # @spilne/perfect-otel
 
-OpenTelemetry bridge for `@spilne/perfect-core` observability. Two pieces:
+OpenTelemetry bridge for `@spilne/perfect-core` observability.
 `OtelTracer` implements core's `Tracer` service on top of an OTel tracer, so
 every `withSpan` in your program becomes a real OTel span (with correct
 parentage); `OtelMetricsExporter` pushes `MetricsRegistry` snapshots into
-OTel instruments.
+OTel instruments. `workerMetrics` exports worker and topology health.
 
 This is the general bridge — it knows nothing about HTTP. For HTTP-specific
 client tracing (CLIENT spans per request, `traceparent` propagation on
@@ -22,7 +22,7 @@ bun add @spilne/perfect-otel @opentelemetry/api
 
 ```ts
 import { trace } from "@opentelemetry/api";
-import { provide, run, succeed, withSpan, Tracer } from "@spilne/perfect-core";
+import { provide, succeed, withSpan, Tracer } from "@spilne/perfect-core";
 import { OtelTracer } from "@spilne/perfect-otel";
 
 const program = withSpan(
@@ -32,7 +32,7 @@ const program = withSpan(
 );
 
 const tracer = new OtelTracer(trace.getTracer("my-app"));
-await run(provide(program, Tracer, tracer));
+await provide(program, Tracer, tracer).run();
 ```
 
 Span parentage carries over: core's `withSpan` passes the enclosing Perfect
@@ -78,3 +78,58 @@ Call `exporter.close()` to stop.
 - Core observability APIs (`Log`, `withSpan`, `Metrics`):
   [`documentation/15-observability.md`](../../documentation/15-observability.md)
 - HTTP client tracing: `@spilne/perfect-http-otel`
+
+## Monitor a worker and a topology
+
+```ts
+import { metrics } from "@opentelemetry/api";
+import { workerMetrics } from "@spilne/perfect-otel";
+
+const telemetry = workerMetrics(metrics.getMeter("orders"), "billing");
+const worker = orders
+  .worker()
+  .recover({ onRetry: telemetry.onRetry })
+  .monitor(telemetry)
+  .handle(saveOrder);
+
+const stop = telemetry.observeTopology(handle, 10_000);
+try {
+  await worker.orDie().run({ signal });
+} finally {
+  stop();
+}
+```
+
+Use a separate label per worker role. The observer reads the topology
+immediately and then on the configured interval. Call its stop function
+before releasing the topology. Pass `onRetry` to `withWorkerPolicy` to
+record handler retries as well as Kafka recovery attempts.
+
+## Observe application transitions
+
+```ts
+import { appTelemetry, workerMetrics } from "@spilne/perfect-otel";
+
+const name = "order-import";
+const metrics = workerMetrics(meter, name);
+const app = orders
+  .worker()
+  .monitor({ onSample: metrics.onSample })
+  .drainWithin("15s")
+  .handle(saveOrder);
+const handle = app.start({ onState: appTelemetry({ name, meter, tracer }) });
+```
+
+Use stable names. Each transition emits a short span and a counter increment.
+Terminal transitions record the lifetime. No payload or error text becomes
+a label. `handle.health()` reports lifecycle and sampled degradation,
+`handle.metrics()` reads local counters and `handle.diagnostics()` combines
+them with elapsed time. These reads issue no network requests. Broker lag,
+stalls and backlog require a configured monitor. Plain effects have null metrics.
+
+`perfect.worker.saturated_ms` measures how long all configured handler slots
+have been continuously occupied. It resets when a slot frees up. After one
+minute the app reports `capacity-stalled`. Compare this with backlog, expected
+handler duration and pool wait times. `perfect.kafka.rebalance_storm` is 1
+when a subscription reports at least three rebalances in the last minute.
+These are diagnostic signals. Neither triggers an automatic restart.

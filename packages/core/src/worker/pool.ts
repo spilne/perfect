@@ -149,8 +149,9 @@ function executorUrl(): URL {
  * that concurrently on one core.
  *
  * @example
- *   const pool = await run(WorkerPool.make())  // auto-sizes to cpu count
- *   const result = await run(pool.parMap(items, expensiveFn))
+ *   const result = await WorkerPool.make()
+ *     .flatMap(pool => pool.parMap(items, expensiveFn).ensuring(pool.shutdown()))
+ *     .orDie().run()
  */
 export class WorkerPool {
   private workers: WorkerHandle[] = [];
@@ -275,9 +276,16 @@ export class WorkerPool {
         this.pending.delete(task.id);
         continue;
       }
+      try {
+        this.workers[index]!.postMessage({ id: task.id, fnSource: task.fnSource, arg: task.arg });
+      } catch (error) {
+        // The argument can't be copied to a worker.
+        this.pending.delete(task.id);
+        task.reject(error instanceof Error ? error.message : String(error));
+        continue;
+      }
       task.worker = index;
       this.load[index]!++;
-      this.workers[index]!.postMessage({ id: task.id, fnSource: task.fnSource, arg: task.arg });
     }
   }
 

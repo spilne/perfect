@@ -258,8 +258,15 @@ export class SimulatedNetwork {
           if (this.listeners.has(where)) {
             return fail(new ListenError({ address: where, message: `${where} is already in use` }));
           }
-          this.listeners.set(where, { node, accept });
-          return succeed({ address: bound, stop: () => this.listeners.delete(where) });
+          const listener = { node, accept };
+          this.listeners.set(where, listener);
+          return succeed({
+            address: bound,
+            // After a crash and restart, a new listener may have this address.
+            stop: () => {
+              if (this.listeners.get(where) === listener) this.listeners.delete(where);
+            },
+          });
         }),
     });
   }

@@ -1,13 +1,23 @@
 # Networking
 
-`@spilne/perfect-net` sends typed messages over TCP, Unix domain sockets and
-TLS, as effects. It runs on Node and Bun (it uses `node:net` and `node:tls`).
+Use a typed connection for a worker that sends progress updates to a
+coordinator. Add channels when several jobs share one connection. If the
+worker can reconnect, decide which messages are safe to replay and test
+disconnects with the simulated network before opening a real socket.
+
+`@spilne/perfect-net` supports TCP, Unix domain sockets, TLS and WebSockets
+on Node and Bun.
 
 ```bash
 bun add @spilne/perfect-net
 ```
 
 ## Connections
+
+For a local round trip, run `bun packages/net/examples/01-connections.ts`
+from an installed checkout. It starts its own loopback listener. The two
+pings below should return two matching pongs. Both versions use the
+message type and handler from the first block.
 
 A server's `handle` function gets every connection on its own fiber. A
 connection has a typed `send`, the incoming `messages` as a `Stream`, and
@@ -55,10 +65,7 @@ const replies = await eff(function* () {
 })
   .orDie()
   .run();
-assertEq(replies, [
-  { type: "pong", n: 1 },
-  { type: "pong", n: 2 },
-]);
+console.log(replies); // → [ { type: "pong", n: 1 }, { type: "pong", n: 2 }, ]
 ```
 
 <!-- @end -->
@@ -83,10 +90,7 @@ const chained = await Tcp.listen({ host: "127.0.0.1", port: 0 }, { codec, handle
   )
   .orDie()
   .run();
-assertEq(chained, [
-  { type: "pong", n: 1 },
-  { type: "pong", n: 2 },
-]);
+console.log(chained); // → [ { type: "pong", n: 1 }, { type: "pong", n: 2 }, ]
 ```
 
 <!-- @end -->
@@ -132,11 +136,24 @@ public key in `trusted`. The handler then reads the verified key from
 `connection.peer`:
 
 ```ts
+import { succeed } from "@spilne/perfect-core";
+import {
+  AuthenticatedTransport, BinaryCodec, Tcp, generateEd25519Identity,
+} from "@spilne/perfect-net";
+
+declare const trusted: Uint8Array[];
+declare const expectedServerKey: Uint8Array;
+const codec = BinaryCodec.json<string>();
+const address = { host: "10.0.0.5", port: 4000 };
+
 const me = generateEd25519Identity(); // once per node; share publicKey
 const secure = AuthenticatedTransport.over(Tcp, { privateKey: me.privateKey, trusted });
 
-yield * secure.listen(address, { codec, handle: (c) => serve(c, c.peer!) });
-yield * secure.connect(address, { codec, peer: expectedServerKey });
+const listener = secure.listen(address, {
+  codec,
+  handle: (connection) => succeed(console.log("connected:", connection.peer)),
+});
+const connection = secure.connect(address, { codec, peer: expectedServerKey });
 ```
 
 The handshake is three messages before any of yours: the client sends its key
@@ -182,11 +199,7 @@ const ticks = await WebSocketClient.connect(url, { codec, text: true })
   .use((feed) => feed.send({ symbol: "ACME" }).flatMap(() => feed.messages.take(3).toArray()))
   .orDie()
   .run();
-assertEq(ticks, [
-  { symbol: "ACME", price: 101 },
-  { symbol: "ACME", price: 102 },
-  { symbol: "ACME", price: 103 },
-]);
+console.log(ticks); // → [ { symbol: "ACME", price: 101 }, { symbol: "ACME", price: 102 }, { symbol: "ACME", price: 103 }, ]
 ```
 
 <!-- @end -->
@@ -199,11 +212,13 @@ assertEq(ticks, [
   reason"). The client closes with 1000 when its scope ends.
 - **Backpressure:** `send` waits while more than `maxBufferedBytes`
   (default 1 MiB) wait to go out. The WebSocket API can't pause the other
-  side, so received messages are queued up to `maxQueuedMessages` (default
-  10 000). Past that, `onOverflow` decides: `"fail"` (default) fails
-  `messages` with a `MessageError` after the queued ones and closes the
-  socket; `"drop-oldest"` and `"drop-newest"` throw one message away and
-  carry on. A message that can't be decoded also closes the socket.
+  side, so at most `highWaterMark` received messages (default 1024) wait
+  unread. Past that, `onOverflow` decides: `"fail"` (default) closes the
+  socket with code 4009, and `messages` fails with a `ConnectionError` after
+  the waiting ones; `"drop-oldest"` and `"drop-newest"` throw one message
+  away and carry on. A message that can't be decoded also closes the socket.
+  Reconnecting requires an application replay strategy if missed messages
+  matter.
 - **Reconnecting:** `Resilient.connect(WebSocketClient.connect(url, opts))`.
 
 ## Codecs
@@ -280,11 +295,11 @@ channel's messages end, senders waiting for credit fail, and `open` fails.
 
 The other side is not trusted, so what it controls is bounded:
 
-| Option               | Default |                                                                                                                                          |
-| -------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `window`             | 256     | unread messages per channel; a peer that sends more has that channel failed (a `MessageError` for the reader, a CLOSE to the peer)       |
-| `maxChannels`        | 1024    | open channels, whoever opened them; `open` fails with `ChannelLimitExceeded`, channels the peer opens beyond it are refused with a CLOSE |
-| `maxPendingIncoming` | 128     | channels the peer opened that nobody has taken from `incoming`; more are refused                                                         |
+| Option | Default | |
+| --- | --- | --- |
+| `window` | 256 | unread messages per channel; a peer that sends more has that channel failed (a `MessageError` for the reader, a CLOSE to the peer) |
+| `maxChannels` | 1024 | open channels, whoever opened them; `open` fails with `ChannelLimitExceeded`, channels the peer opens beyond it are refused with a CLOSE |
+| `maxPendingIncoming` | same as `maxChannels` | channels the peer opened that nobody has taken from `incoming`; more are refused |
 
 A peer that breaks the framing (a repeated, backward or wrong-parity
 channel id, an unknown frame kind, a short frame) stops the whole
@@ -307,7 +322,7 @@ the new connection. Opening is retried with `retry` (by default from
 <!-- @embed packages/net/examples/02-channels.ts#resilient -->
 
 ```ts
-import { RetryPolicy, eff, sleep } from "@spilne/perfect-core";
+import { Retry, eff, sleep } from "@spilne/perfect-core";
 import { Resilient, Tcp, type Connection } from "@spilne/perfect-net";
 
 // The server answers one message per connection and hangs up; the
@@ -321,7 +336,7 @@ const once = (connection: Connection<string>) =>
 const answers = await eff(function* () {
   const listener = yield* Tcp.listen({ host: "127.0.0.1", port: 0 }, { codec, handle: once });
   const connection = yield* Resilient.connect(Tcp.connect(listener.address, { codec }), {
-    retry: RetryPolicy.exponential({ initial: 10 }).withMaxRetries(5),
+    retry: Retry.exponential("10ms").limit(5),
   });
   const answers: string[] = [];
   for (const text of ["a", "b"]) {
@@ -354,18 +369,20 @@ command. The command list helps routing; the receiving service still validates
 payloads and permissions.
 
 ```ts
-const cluster =
-  yield *
-  Cluster.builder({ id, address: gossipAddress, seeds })
-    .service({ name: "orders", version: "v1", address: ordersAddress, commands: ["get"] })
-    .join();
-const peer = yield * cluster.select({ name: "orders", version: "v1", command: "get" });
+import { Cluster } from "@spilne/perfect-net";
+
+const cluster = Cluster.builder({ id, address: gossipAddress, seeds })
+  .service({ name: "orders", version: "v1", address: ordersAddress, commands: ["get"] })
+  .join();
+const peer = cluster.flatMap(node =>
+  node.select({ name: "orders", version: "v1", command: "get" }),
+);
 ```
 
-`cluster.call(query, invoke, { timeoutMs, maxAttempts?, retryOn? })` runs a
+On a joined node, `node.call(query, invoke, { timeoutMs, maxAttempts?, retryOn? })` runs a
 client effect with a deadline. It retries only when `retryOn` approves a typed
 failure, so callers can keep non-idempotent commands single-attempt. Call
-`cluster.drain` before stopping a service to withdraw its advertisement; the
+`node.drain` before stopping a service to withdraw its advertisement; the
 surrounding scope then leaves the gossip group. Use a unique node `id` for
 each process instance, even when the service name stays the same after a
 restart. [A two-process example](../packages/net/examples/06-service-cluster.ts)
@@ -397,10 +414,7 @@ const [primary, backup] = ring.owners("customer-42", 2); // for a replica
 const moves = ring.moved(ring.with("worker-4"), customers);
 console.log(primary); // → owner
 console.log(backup !== primary); // → true
-assertEq(
-  moves.every((move) => move.to === "worker-4"),
-  true,
-);
+console.log(moves.every((move) => move.to === "worker-4")); // → true
 ```
 
 <!-- @end -->
@@ -538,7 +552,14 @@ signs every message with HMAC-SHA-256 under a key shared by the cluster
 before parsing them:
 
 ```ts
-Gossip.join({ ..., authenticator: GossipAuth.hmacSha256(process.env.CLUSTER_KEY!) });
+import { Gossip, GossipAuth } from "@spilne/perfect-net";
+
+const joined = Gossip.join({
+  id: "a",
+  address: { host: "10.0.0.5", port: 7946 },
+  metadata: null,
+  authenticator: GossipAuth.hmacSha256(process.env.CLUSTER_KEY!),
+});
 ```
 
 What this gives you, and what it doesn't: it stops anyone without the key
@@ -554,9 +575,14 @@ impersonate one member, and you remove a member by leaving its key out of the
 list:
 
 ```ts
+import { Gossip, GossipAuth } from "@spilne/perfect-net";
+
+declare const allPublicKeys: Uint8Array[];
 const me = GossipAuth.generateEd25519Identity(); // once per member; share publicKey
-Gossip.join({
-  ...,
+const joined = Gossip.join({
+  id: "a",
+  address: { host: "10.0.0.5", port: 7946 },
+  metadata: null,
   authenticator: GossipAuth.ed25519({ privateKey: me.privateKey, trusted: allPublicKeys }),
 });
 ```
@@ -567,6 +593,59 @@ authenticator. For confidentiality, run gossip over TLS with client
 certificates (`Transport` options) instead or as well. To plug in something
 else (a different MAC, key rotation), implement `GossipAuthenticator`: a
 `tagBytes` length, `sign(payload)` and `verify({ payload, tag })`.
+
+### Route commands to keyed actors
+
+Use `ShardedEntities` for disposable per-key state such as a counter or
+cache. Each live member runs the same behavior. A consistent hash ring
+selects the owner. Local calls enter its mailbox directly. Remote calls open
+one channel on an existing multiplexer, so concurrent replies stay separate.
+
+```ts
+import { succeed, type Eff } from "@spilne/perfect-core";
+import {
+  ShardedEntities, type Gossip, type Member, type Multiplexer,
+  type ShardFrame, type ShardMessage,
+} from "@spilne/perfect-net";
+
+import type { PartitionedStateBackend } from "@spilne/perfect-core/connect";
+type Frame = ShardFrame<number, number>;
+declare const gossip: Gossip<null>;
+declare function peer(member: Member<null>): Eff<Multiplexer<Frame>, never>;
+
+const counters = ShardedEntities.make({
+  gossip, peer, timeoutMs: 2000, mailboxSize: 128,
+  behavior: () => ({
+    initial: 0,
+    receive: (count: number, { command, reply }: ShardMessage<number, number>) =>
+      reply(count + command).map(() => count + command),
+  }),
+});
+
+const increment = counters.flatMap(shards => shards.ask("customer-42", 1));
+
+declare const backend: PartitionedStateBackend<number>;
+const persistentCounters = ShardedEntities.durable({
+  gossip, peer, namespace: "counters", backend, leaseMs: 5000, timeoutMs: 2000,
+  initial: () => 0,
+  transition: (count, delta: number) => ({ state: count + delta, reply: count + delta }),
+});
+```
+
+Acquire the router once in the application scope. On each accepted
+connection, run `shards.serve(mux)` with the matching frame codec. Use a
+dedicated multiplexer and validate incoming frames at the codec boundary.
+`tell` confirms mailbox admission. `ask` waits for the behavior to reply.
+An expired deadline leaves the outcome unknown, so avoid blind retries.
+
+Use a gossip group containing only participants in this protocol. Membership
+changes retire actors that moved. With `make`, the new owner starts from
+`initial`. With `durable`, each command acquires a lease, loads state from
+the shared backend and commits under that lease before replying. A stale
+lease cannot overwrite a newer commit. Keep transitions pure and use the
+same namespace on all nodes. Fencing protects writes while membership
+views disagree. It cannot prevent a later lease acquisition or a duplicate
+command after a lost reply.
 
 ### Finding members
 

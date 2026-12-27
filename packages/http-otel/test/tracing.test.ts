@@ -175,7 +175,8 @@ describe("redaction", () => {
     expect(out["Content-Type"]).toBe("application/json");
   });
 
-  test("redactUrl strips query string", () => {
+  test("redactUrl strips credentials, fragments and query strings", () => {
+    expect(redactUrl("https://user:password@example.org/a#secret")).toBe("https://example.org/a");
     expect(redactUrl("https://api.example.com/users?token=secret")).toBe(
       "https://api.example.com/users",
     );
@@ -217,7 +218,7 @@ describe("tracingMiddleware", () => {
       middleware: [tracingMiddleware({ tracer })],
     });
 
-    await expect(runUnchecked(client.get("/u", UserParser))).rejects.toMatchObject({
+    await expect(runUnchecked(client.get("/u?token=private", UserParser))).rejects.toMatchObject({
       _tag: "HttpStatusError",
       status: 503,
     });
@@ -227,6 +228,7 @@ describe("tracingMiddleware", () => {
     expect(span.status.code).toBe(SpanStatusCode.ERROR);
     expect(span.attributes["http.response.status_code"]).toBe(503);
     expect(span.attributes["error.type"]).toBe("HttpStatusError");
+    expect(JSON.stringify(span)).not.toContain("private");
     expect(span.exceptions.length).toBe(1);
     expect(span.ended).toBe(true);
   });
@@ -399,5 +401,24 @@ describe("tracingMiddleware + TracingFetchTransport together", () => {
     } finally {
       propagation.disable();
     }
+  });
+});
+
+describe("redaction and status edge cases", () => {
+  test("an @ in the query doesn't eat the host", () => {
+    expect(redactUrl("https://api.example.com?email=a@b.com", true)).toBe(
+      "https://api.example.com?email=a@b.com",
+    );
+  });
+
+  test("an error response that doesn't match errorSchema still records its status", async () => {
+    const { tracer, spans } = makeInMemTracer();
+    const client = new DefaultHttpClient({
+      transport: { execute: () => succeed(new Response("oops", { status: 503 })) },
+      middleware: [tracingMiddleware({ tracer })],
+      errorSchema: { safeParse: () => ({ success: false, error: "no" }) },
+    });
+    await expect(runUnchecked(client.getJson("https://example.com/"))).rejects.toBeDefined();
+    expect(spans[0]!.attributes["http.response.status_code"]).toBe(503);
   });
 });

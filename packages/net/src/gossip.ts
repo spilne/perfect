@@ -222,7 +222,17 @@ function overrides<Meta>(news: Member<Meta>, known: Member<Meta>): boolean {
 
 const sameMetadata = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/** More than enough for everything in a message besides the members and the target. */
+const MESSAGE_OVERHEAD = 64;
 const MAX_INCARNATION = 2 ** 40;
+/** One higher, but never past what the others accept. */
+const nextIncarnation = (incarnation: number) => Math.min(incarnation + 1, MAX_INCARNATION);
+/**
+ * Bad news at the last incarnation can never be refuted, because there is no
+ * higher one to answer with. Nobody has to believe it from someone else.
+ */
+const isIrrefutable = (news: Member<unknown>) =>
+  news.state !== "alive" && news.incarnation >= MAX_INCARNATION;
 const MAX_ID_LENGTH = 256;
 const MAX_HOST_LENGTH = 255;
 const MAX_PATH_LENGTH = 1_024;
@@ -412,8 +422,24 @@ export const Gossip = {
     };
     /** A connection that failed in the framing (too big, cut off) is a rejection too. */
     const noteStreamError = (error: NetError | ConnectError) => {
-      if (error._tag !== "MessageError" || !(error.cause instanceof FrameError)) return;
+      if (!(error.cause instanceof FrameError)) return;
       rejected[error.cause instanceof FrameTooBig ? "too-large" : "undecodable"] += 1;
+    };
+    // Members are never changed in place, so each is measured only once.
+    const sizes = new WeakMap<object, number>();
+    const encodedSize = (value: object): number => {
+      const measured = sizes.get(value);
+      if (measured !== undefined) return measured;
+      const size = encoder.encode(JSON.stringify(value)).length + 1; // and a comma
+      sizes.set(value, size);
+      return size;
+    };
+    const roomForMembers = maxMessageBytes - MESSAGE_OVERHEAD - (authenticator?.tagBytes ?? 0);
+    /** Receivers would drop every message of a member that is too big by itself. */
+    const checkFits = (member: Member<Meta>): void => {
+      if (encodedSize(member) > roomForMembers) {
+        throw new RangeError(`the metadata doesn't fit in a message of ${maxMessageBytes} bytes`);
+      }
     };
     const seeds = options.seeds ?? [];
     const findSeeds = isAddressList(seeds) ? succeed(seeds) : seeds;
@@ -429,6 +455,7 @@ export const Gossip = {
               incarnation: 0,
               metadata: options.metadata,
             };
+            checkFits(self);
             const known = new Map<string, Known<Meta>>();
             // Members still to check this round, in random order.
             let toCheck: string[] = [];
@@ -443,28 +470,45 @@ export const Gossip = {
 
             /**
              * What to tell: this member, the entries that changed recently,
-             * and a window that moves over the others, up to the cap.
+             * and a window that moves over the others, up to the limits on
+             * members and bytes. `target` is what a ping-req carries besides.
              */
-            const memberList = (): Member<Meta>[] => {
-              const entries = [...known.values()];
-              if (entries.length + 1 <= maxDigestMembers) {
-                return [self, ...entries.map((k) => k.member)];
-              }
+            const memberList = (target?: Address): Member<Meta>[] => {
+              let room = roomForMembers - encodedSize(self) - (target ? encodedSize(target) : 0);
               const budget = maxDigestMembers - 1;
               const now = clock.now();
-              const recent = entries
+              const entries = [...known.values()];
+
+              const recent: Known<Meta>[] = [];
+              let recentRoom = Math.floor(room / 2);
+              const byRecency = entries
                 .filter((k) => now - k.changedAt < suspicionMs)
                 .sort((a, b) => b.changedAt - a.changedAt)
                 .slice(0, Math.floor(budget / 2));
+              for (const entry of byRecency) {
+                const size = encodedSize(entry.member);
+                if (size > recentRoom) break;
+                recentRoom -= size;
+                room -= size;
+                recent.push(entry);
+              }
+
               const chosen = new Set(recent);
               const rest = entries.filter((k) => !chosen.has(k));
-              const take = Math.min(budget - recent.length, rest.length);
-              const start = cursor % rest.length;
-              const window = Array.from(
-                { length: take },
-                (_, i) => rest[(start + i) % rest.length]!,
-              );
-              cursor = (start + take) % rest.length;
+              const window: Known<Meta>[] = [];
+              let passed = 0;
+              while (passed < rest.length && recent.length + window.length < budget) {
+                const entry = rest[(cursor + passed) % rest.length]!;
+                const size = encodedSize(entry.member);
+                // Full: start with this one next time. One that doesn't even fit
+                // first is skipped, or the window would never get past it.
+                if (size > room && window.length > 0) break;
+                passed += 1;
+                if (size > room) continue;
+                room -= size;
+                window.push(entry);
+              }
+              cursor = rest.length === 0 ? 0 : (cursor + passed) % rest.length;
               return [self, ...[...recent, ...window].map((k) => k.member)];
             };
 
@@ -489,7 +533,7 @@ export const Gossip = {
                   news.incarnation > self.incarnation ||
                   (news.state !== "alive" && news.incarnation === self.incarnation);
                 if (outranked && self.state === "alive") {
-                  self = { ...self, incarnation: news.incarnation + 1 };
+                  self = { ...self, incarnation: nextIncarnation(news.incarnation) };
                 }
                 return undefined;
               }
@@ -539,7 +583,11 @@ export const Gossip = {
               ).map(() => undefined);
 
             const merge = (members: readonly Member<Meta>[]) =>
-              suspend(() => (stopped ? succeed(undefined) : announce(members.map(learn))));
+              suspend(() =>
+                stopped
+                  ? succeed(undefined)
+                  : announce(members.filter((m) => !isIrrefutable(m)).map(learn)),
+              );
 
             /** Send one message and wait for the answer, or give up after `ms`. */
             const ask = (
@@ -605,15 +653,17 @@ export const Gossip = {
                   .shuffle(liveOthers().filter((m) => m.id !== target.id))
                   .flatMap((helpers) =>
                     all(
-                      helpers
-                        .slice(0, indirectChecks)
-                        .map((helper) =>
-                          ask(
-                            helper.address,
-                            { type: "ping-req", target: target.address, members: memberList() },
-                            pingTimeoutMs * 2,
-                          ),
+                      helpers.slice(0, indirectChecks).map((helper) =>
+                        ask(
+                          helper.address,
+                          {
+                            type: "ping-req",
+                            target: target.address,
+                            members: memberList(target.address),
+                          },
+                          pingTimeoutMs * 2,
                         ),
+                      ),
                     ),
                   )
                   .flatMap((replies) => {
@@ -689,7 +739,7 @@ export const Gossip = {
 
             // Say goodbye to a few members, so they don't have to find out.
             const leave = suspend(() => {
-              self = { ...self, state: "left", incarnation: self.incarnation + 1 };
+              self = { ...self, state: "left", incarnation: nextIncarnation(self.incarnation) };
               return random
                 .shuffle(liveOthers())
                 .flatMap((members) =>
@@ -715,7 +765,13 @@ export const Gossip = {
               })),
               setMetadata: (metadata) =>
                 sync(() => {
-                  self = { ...self, metadata, incarnation: self.incarnation + 1 };
+                  const changed = {
+                    ...self,
+                    metadata,
+                    incarnation: nextIncarnation(self.incarnation),
+                  };
+                  checkFits(changed);
+                  self = changed;
                 }),
             };
 

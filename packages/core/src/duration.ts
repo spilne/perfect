@@ -9,7 +9,7 @@
 //
 //   Duration.seconds(5).plus(Duration.minutes(1)).toMillis() // 65000
 //   Duration.parse("2h")                                     // 7200000ms
-//   sleep(Duration.seconds(5).toMillis())
+//   sleep(Duration.seconds(5))
 
 export class Duration {
   private constructor(readonly ms: number) {}
@@ -134,5 +134,5 @@ export type DurationInput = number | string | Duration;
 
 /** Resolve a `DurationInput` to a millisecond number. */
 export function resolveMs(input: DurationInput): number {
-  return Duration.from(input).ms;
+  return typeof input === "number" ? input : Duration.from(input).ms;
 }

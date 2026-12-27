@@ -1,0 +1,58 @@
+name: Kafka endurance
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kafka-endurance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kafka:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: handoffs
+            rounds: 900
+            pattern: Platformatic chaos
+          - scenario: restarts
+            rounds: 160
+            pattern: KafkaJS chaos
+          - scenario: cluster
+            rounds: 0
+    env:
+      PERFECT_INTEGRATION: "1"
+      KAFKA_CHAOS: "1"
+      KAFKA_SOAK_ROUNDS: ${{ matrix.rounds }}
+      KAFKA_LOAD_PARTITIONS: "4"
+      KAFKA_LOAD_BATCHES: "3000"
+      PATTERN: ${{ matrix.pattern }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+      - run: bun install --frozen-lockfile
+      - name: Test recovery
+        shell: bash
+        run: |
+          docker version
+          if [[ "${{ matrix.scenario }}" == cluster ]]; then
+            bun run test:cluster 2>&1 | tee endurance.log
+          else
+            bun test packages/integration/test/kafka-chaos.test.ts -t "$PATTERN" 2>&1 | tee endurance.log
+            grep -Eq '[1-9][0-9]* pass' endurance.log
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: kafka-${{ matrix.scenario }}
+          path: endurance.log
+          retention-days: 14

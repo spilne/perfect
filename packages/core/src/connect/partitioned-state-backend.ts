@@ -202,9 +202,13 @@ export class InMemoryPartitionedState<V = unknown> implements PartitionedStateBa
     const sourceIds = committedSourceIds(commit);
     if (sourceIds.some((id) => current.processed.has(id))) return "duplicate";
 
-    for (const mutation of commit.mutations) {
-      if (mutation.type === "put")
-        current.values.set(mutation.key, structuredClone(mutation.value));
+    // Copy everything first: a value that cannot be copied must not leave
+    // half a commit behind.
+    const mutations = commit.mutations.map((mutation) =>
+      mutation.type === "put" ? { ...mutation, value: structuredClone(mutation.value) } : mutation,
+    );
+    for (const mutation of mutations) {
+      if (mutation.type === "put") current.values.set(mutation.key, mutation.value);
       else current.values.delete(mutation.key);
     }
     for (const id of sourceIds) current.processed.set(id, Date.now());

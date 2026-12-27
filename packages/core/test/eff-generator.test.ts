@@ -1,3 +1,4 @@
+import { StepScheduler } from "./step-scheduler";
 import { describe, test, expect } from "bun:test";
 import {
   eff,
@@ -98,5 +99,52 @@ describe("eff(function*)", () => {
     });
     expect(runSync(program)).toBe(1);
     expect(runSync(program)).toBe(2);
+  });
+});
+
+test("long generator chains yield to cancellation and run yielding cleanup once", () => {
+  const scheduler = new StepScheduler();
+  let steps = 0;
+  const events: string[] = [];
+  const fiber = eff(function* () {
+    try {
+      while (steps < 100000) steps = yield* succeed(steps + 1);
+    } catch {
+      events.push("caught");
+    } finally {
+      yield* sync(() => events.push("cleanup"));
+      events.push("closed");
+    }
+  }).runFiber(scheduler);
+  scheduler.step();
+  expect(steps).toBeGreaterThan(0);
+  expect(steps).toBeLessThan(100000);
+  fiber.interrupt();
+  scheduler.flush();
+  expect(events).toEqual(["cleanup", "closed"]);
+  expect(fiber.result?.ok).toBe(false);
+});
+
+test("an unexpected throw after a bind is a defect", async () => {
+  const defect = new Error("defect");
+  const program = eff(function* () {
+    yield* succeed(1);
+    throw defect;
+  });
+  expect(await program.runExit()).toEqual({ _tag: "Failure", cause: { _tag: "Die", defect } });
+});
+
+test("a yielding finally preserves the original typed failure", async () => {
+  const program = eff(function* () {
+    try {
+      yield* fail("declined");
+    } finally {
+      yield* succeed(1);
+      yield* succeed(2);
+    }
+  });
+  expect(await program.runExit()).toEqual({
+    _tag: "Failure",
+    cause: { _tag: "Fail", error: "declined" },
   });
 });

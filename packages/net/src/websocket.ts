@@ -12,7 +12,7 @@
 // Multiplexer and the Recorder like any other.
 //
 // The WebSocket API can't pause the other side, so received messages are
-// buffered up to `maxQueuedMessages`, then `onOverflow` decides. Sending waits
+// bounded by `highWaterMark`; past it `onOverflow` decides. Sending waits
 // while more than `maxBufferedBytes` are queued in the socket.
 
 import {
@@ -43,14 +43,10 @@ export interface WebSocketOptions<M> extends ConnectionOptions<M> {
   /** `send` waits while more than this many bytes wait to go out. Default: 1 MiB. */
   readonly maxBufferedBytes?: number;
   /**
-   * The most received messages that may wait unread. A WebSocket can't be
-   * paused, so this is the only bound on memory. Default: 10 000.
-   */
-  readonly maxQueuedMessages?: number;
-  /**
-   * What happens to a message that arrives over `maxQueuedMessages`: `fail`
-   * (default) fails `messages` with a MessageError, after the queued ones,
-   * and closes the socket; `drop-oldest` and `drop-newest` throw one message
+   * What happens to a message that arrives while `highWaterMark` messages
+   * already wait unread (a WebSocket can't be paused): `fail` (default)
+   * fails `messages` with a ConnectionError, after the waiting ones, and
+   * closes the socket; `drop-oldest` and `drop-newest` throw one message
    * away and carry on.
    */
   readonly onOverflow?: "fail" | "drop-oldest" | "drop-newest";
@@ -80,6 +76,9 @@ function open<M>(
   options: WebSocketOptions<M>,
 ): Eff<Connection<M>, Throws<ConnectError>> {
   const where = String(url);
+  if (options.highWaterMark !== undefined && !(options.highWaterMark >= 1)) {
+    throw new RangeError(`highWaterMark must be at least 1, got ${options.highWaterMark}`);
+  }
   return async<Connection<M>, ConnectError>((resume) => {
     let socket: WebSocket;
     try {
@@ -128,20 +127,15 @@ function connectionOver<M>(
   const { codec } = options;
   const maxMessageBytes = options.maxMessageBytes ?? DEFAULT_MAX_FRAME_BYTES;
   const maxBufferedBytes = options.maxBufferedBytes ?? 1024 * 1024;
-  const maxQueued = options.maxQueuedMessages ?? 10_000;
-  if (!(maxQueued >= 1))
-    throw new RangeError(`maxQueuedMessages must be at least 1, got ${maxQueued}`);
+  const highWaterMark = options.highWaterMark ?? 1024;
   // The socket can't be paused, so the inbox has a hard limit instead.
   const inbox = new Inbox<M, NetError>({
     limit: {
-      max: maxQueued,
+      max: highWaterMark,
       policy: options.onOverflow ?? "fail",
       error: () => {
-        socket.close(1008, "too many unread messages");
-        return new MessageError({
-          address: remote,
-          message: `more than ${maxQueued} received messages are waiting to be read`,
-        });
+        socket.close(4009, "slow reader");
+        return broken(`more than ${highWaterMark} received messages are waiting to be read`);
       },
     },
   });
@@ -164,7 +158,7 @@ function connectionOver<M>(
           message: `a message of ${bytes.length} bytes is over the limit of ${maxMessageBytes}`,
         }),
       );
-      socket.close(1009, "message too big");
+      socket.close(4009, "message too big");
       return;
     }
     let message: M;
@@ -178,7 +172,7 @@ function connectionOver<M>(
           cause: error,
         }),
       );
-      socket.close(1007, "undecodable message");
+      socket.close(4007, "bad message");
       return;
     }
     inbox.push(message);
@@ -222,7 +216,11 @@ function connectionOver<M>(
           }),
         );
       }
-      socket.send(options.text ? fromUtf8.decode(bytes) : sendable(bytes));
+      try {
+        socket.send(options.text ? fromUtf8.decode(bytes) : sendable(bytes));
+      } catch (cause) {
+        return fail(broken("couldn't send message", cause));
+      }
       return socket.bufferedAmount > maxBufferedBytes ? room : succeed(undefined);
     });
 

@@ -1,3 +1,126 @@
+## 0.12.0 (2026-12-23)
+
+### 🩹 Fixes
+
+- bugs found in a codebase-wide review ([17e1b11](https://github.com/spilne/perfect/commit/17e1b11))
+
+### Upgrade steps
+
+- Run `installTrigger()` again for Postgres change-stream triggers that are already installed.
+- `PgSingleflight` adds an `expires_at` column to its table, so its database role needs `ALTER` rights. The new `ttlMs` option defaults to 30 seconds.
+- Early `return` inside `if` or a loop in `eff` blocks is now a compile error.
+- `catchAllCause` and `orElse` keep `Needs<>` in the type. Code that is missing a service no longer type-checks.
+
+### Behavior changes
+
+- `catchTag`, `catchTags`, `catchSome`, `tapError` and `mapError` keep finalizer defects instead of dropping them.
+- `runSync` interrupts an effect that suspends before throwing.
+- Blank config values are no longer read as `0`.
+- `Stream.range` counts down with a negative step. A step of 0 throws.
+- An actor entity stopped by a defect is replaced on the next message.
+- HTTP requests that die with a defect fire `onInterrupt`.
+- Topology state is always cloned, so non-cloneable state now fails at batch size 1 too.
+- `RedisRef` gains `setAndPublish` and `modifyAndPublish`.
+
+## 0.11.0 (2026-12-19)
+
+### 🚀 Features
+
+- **docs:** compare profile outage recovery and show queue backpressure with async/await ([a083ba9](https://github.com/spilne/perfect/commit/a083ba9))
+- **playground:** make the homepage stream editable in the guide and StackBlitz ([7999000](https://github.com/spilne/perfect/commit/7999000))
+
+### Documentation and examples
+
+- [Try a service outage](https://spilne.github.io/perfect/06-concurrency#try-a-service-outage) and compare a page that requires every result with one that displays partial data.
+- [Edit the homepage stream](https://spilne.github.io/perfect/playground) and see how filtering changes which orders count toward a limit.
+- Run the same example from the GitHub and npm quickstarts. The revised guides cover typed errors, services, retries and HTTP validation with shorter examples.
+- The runtime API is unchanged from 0.10.0.
+
+## 0.10.0 (2026-12-19)
+
+### 🚀 Features
+
+- ⚠️  simplify public APIs and harden Kafka recovery ([db092dc](https://github.com/spilne/perfect/commit/db092dc))
+- add versioned codecs, Postgres leases and the Perfect compiler ([94d2ce5](https://github.com/spilne/perfect/commit/94d2ce5))
+
+### ⚠️  Breaking Changes
+
+- simplify public APIs and harden Kafka recovery  ([db092dc](https://github.com/spilne/perfect/commit/db092dc))
+
+### Messaging, coordination and streams
+
+- Use `versionedCodec(...).upgrade(...)` to decode and migrate historical messages while writing the latest payload type.
+- `PgLeasePool` provides renewable leader and semaphore slots with per-slot fencing tokens and guarded transactions.
+- Pending pure stream transforms feed `toArray`, `count`, `last` and `drain` directly.
+
+### Comprehensions
+
+- Compile Scala-style `.peff` files to TypeScript with `perfectc`, watch edits with `--watch`, and check committed output with `--check`.
+- The Bun rewriter now recognizes typed `eff` calls and preserves record, string and template yields. The VS Code extension recognizes `.peff` and includes a `foryield` snippet.
+
+### Runtime and worker diagnostics
+
+- Native generators resume directly on the fiber. Typed failures survive yielding cleanup.
+- `FiberDiagnostics.start({ onIssue })` reports blocked producers, pool waits, slow cleanup, long waits and growing scopes.
+- Kafka and queue workers support `.deadLetter(sink).drainOn(signal, timeout).handle(handler)`.
+
+### Breaking changes
+
+- Keep the builder returned by Kafka `.monitor()` and `.recover()`. The original worker stays unchanged.
+- Supply dependencies before `.runExit()` or `runSafe()` and handle failures before `runSync()`. Let `runSafe` infer the error.
+- A new exception thrown in a generator is a defect. Use `yield* fail(error)` to signal a typed failure.
+
+- Use `Retry.exponential("100ms").limit(3)`, `Retry.spaced`, and `retryHttp`. Removed `RetryPolicy`, `.withMaxRetries`, `.constant`, and the duplicate HTTP retry namespace. HTTP outcomes use `RetryAttempt.error` and `.isError`.
+- Replace `fromPromise` with `tryPromise`, `raceFirst` with `race`, `raceAll` with `allSettled`, `.handleErrorWith` with `.catch`, and effect `.parMap` with `.parZipWith`.
+- Use `Stream.repeatN`, `.dedupe`, and `.deadline` in place of `repeatWith`, `distinctBy`, and `timeoutTotal`.
+- Use `QueueClosed`, `.close()`, `.isClosed`, and `.awaitClose` on queues. Use `AsyncScheduler`, `RedisSubscriptionRef`, and the types `Cause`, `Exit`, `Either`, and `Layer` without the trailing T.
+- Kafka consumers use `rebalanceTimeout`. Removed the unused topology `onBackpressure` hook, `BackpressureStats`, and `bufferStats`.
+
+### Reliability
+
+- Cancelling a retry now preserves failures from the interrupted attempt's cleanup. A worker using `.recover()` reports a failed final commit when draining.
+
+- Kafka workers discard offsets after a rejected consumer generation. A running worker with `.recover()` rejoins with a fresh consumer. Shutdown still reports the failed checkpoint.
+- Kafka workers rotate bootstrap addresses on recovery and retry nested Platformatic responses only when every cause is transient.
+- Pool shutdown attempts every release. Cancelled transaction checkouts roll back when the driver grants them. Redis drops broken subscriber connections and fences stale callbacks.
+- Worker diagnostics flag sustained saturation and Kafka rebalance storms.
+
+## 0.9.0 (2026-12-17)
+
+### 🚀 Features
+
+- unify queue workers and harden Kafka, topology and runtime lifecycles ([216b89e](https://github.com/spilne/perfect/commit/216b89e))
+- add typed app lifecycles and fluent workers, harden delivery and topology recovery ([2e44a51](https://github.com/spilne/perfect/commit/2e44a51))
+- harden delivery, add application telemetry and topology tests, and ship an order service example ([fd1c5b6](https://github.com/spilne/perfect/commit/fd1c5b6))
+
+### 🩹 Fixes
+
+- **connect:** preserve transport errors and remove recovered timeouts from worker types ([c6fe214](https://github.com/spilne/perfect/commit/c6fe214))
+- **kafka:** suppress overlapping classic refetches on continuously owned Platformatic partitions ([dd1b86b](https://github.com/spilne/perfect/commit/dd1b86b))
+- **kafka:** verify KafkaJS commits, fence lost assignments and coordinate worker recovery ([c040474](https://github.com/spilne/perfect/commit/c040474))
+- **kafka:** propagate Platformatic rejoin errors without crashing the process ([24525fc](https://github.com/spilne/perfect/commit/24525fc))
+- **stream:** isolate resource ownership across concurrent consumers and nested branches ([19f343a](https://github.com/spilne/perfect/commit/19f343a))
+
+## 0.8.0 (2026-12-15)
+
+### 🚀 Features
+
+- **core:** add STM, fiber diagnostics, stream debugging, shrinking and parallel collections ([a30023b](https://github.com/spilne/perfect/commit/a30023b))
+
+## 0.7.1 (2026-12-15)
+
+This was a version bump only, there were no code changes.
+
+## 0.7.0 (2026-12-15)
+
+### 🚀 Features
+
+- add transactions as effects ([3cf42a9](https://github.com/spilne/perfect/commit/3cf42a9))
+
+### 🩹 Fixes
+
+- **core:** type Random dependencies and streamline property testing ([f8406e5](https://github.com/spilne/perfect/commit/f8406e5))
+
 ## 0.6.1 (2026-11-08)
 
 ### 🚀 Features

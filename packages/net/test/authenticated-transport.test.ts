@@ -3,6 +3,8 @@ import { eff, scoped, type Eff, type Throws } from "@spilne/perfect-core";
 import {
   AuthenticatedTransport,
   BinaryCodec,
+  Recorder,
+  Resilient,
   SimulatedNetwork,
   Tcp,
   generateEd25519Identity,
@@ -309,4 +311,42 @@ describe("AuthenticatedTransport", () => {
       }),
     ).toThrow(RangeError);
   });
+});
+
+test("a message limit smaller than the handshake still lets nodes connect", async () => {
+  const result = await run(
+    eff(function* () {
+      const network = yield* SimulatedNetwork.make();
+      const text = BinaryCodec.utf8;
+      const limits = { codec: text, maxMessageBytes: 8 };
+      const options = { privateKey: bob.privateKey, trusted };
+      yield* AuthenticatedTransport.over(network.node("server"), options).listen(address, {
+        ...limits,
+        handle: (connection) =>
+          connection.messages.forEach((message) => connection.send(message + message)),
+      });
+      const connection = yield* clientOf(network).connect(address, limits);
+      yield* connection.send("ok");
+      const short = yield* connection.messages.take(1).toArray();
+      // Its answer is ten bytes, which is over this side's limit.
+      yield* connection.send("12345");
+      const long = yield* connection.messages.take(1).toArray().either();
+      return { short, long: long._tag === "Left" ? long.left._tag : long.right };
+    }),
+  );
+  expect(result).toEqual({ short: ["okok"], long: "MessageError" });
+});
+
+test("wrapped connections still say who the other end is", async () => {
+  const peers = await run(
+    eff(function* () {
+      const network = yield* SimulatedNetwork.make();
+      yield* serveBob(network, []);
+      const open = clientOf(network).connect(address, { codec });
+      const recorder = yield* Recorder.wrap(yield* open);
+      const resilient = yield* Resilient.connect(open);
+      return [recorder.connection.peer, resilient.peer];
+    }),
+  );
+  expect(peers).toEqual([bob.publicKey, bob.publicKey]);
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  RetryPolicy,
+  Retry,
   eff,
   fork,
   join,
@@ -138,24 +138,26 @@ describe("WebSocketClient", () => {
   });
 
   test("with Resilient.connect it reconnects after the server drops it", async () => {
+    const reconnected = Promise.withResolvers<void>();
     let connections = 0;
     const { url } = await serve((socket) => {
-      connections++;
+      const first = ++connections === 1;
+      if (!first) reconnected.resolve();
       socket.on("message", (data) => {
         const message = JSON.parse(data.toString()) as Message;
         socket.send(JSON.stringify({ n: message.n * 2 }));
-        // Answer one message per connection, then drop it.
-        socket.close(1001, "going away");
+        // Drop the first connection once the reply is queued.
+        if (first) socket.close(1001, "going away");
       });
     });
     const replies = await eff(function* () {
       const connection = yield* Resilient.connect(WebSocketClient.connect(url, { codec }), {
-        retry: RetryPolicy.exponential({ initial: 10 }).withMaxRetries(5),
+        retry: Retry.exponential({ initial: 10 }).limit(5),
       });
       const reading = yield* fork(connection.messages.take(2).toArray());
       yield* connection.send({ n: 1 });
       yield* tryPromise(
-        () => new Promise((resolve) => setTimeout(resolve, 50)),
+        () => reconnected.promise,
         () => undefined,
       ).orDie();
       yield* connection.send({ n: 2 });
@@ -180,14 +182,14 @@ describe("WebSocketClient", () => {
         .orDie()
         .run();
 
-    test("fails with a MessageError once the queue limit is passed", async () => {
+    test("fails with a ConnectionError once the queue limit is passed", async () => {
       let serverClosed = false;
       const { url } = await serve((socket) => {
         socket.on("close", () => (serverClosed = true));
         burst(socket);
       });
-      const result = await readLater(url, { maxQueuedMessages: 5 });
-      expect(result._tag === "Left" && result.left._tag).toBe("MessageError");
+      const result = await readLater(url, { highWaterMark: 5 });
+      expect(result._tag === "Left" && result.left._tag).toBe("ConnectionError");
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(serverClosed).toBe(true);
     });
@@ -197,7 +199,7 @@ describe("WebSocketClient", () => {
       const seen: number[] = [];
       await WebSocketClient.connect(url, {
         codec,
-        maxQueuedMessages: 5,
+        highWaterMark: 5,
         onOverflow: "drop-oldest",
       })
         .use((connection) =>
@@ -218,7 +220,7 @@ describe("WebSocketClient", () => {
       const seen: number[] = [];
       await WebSocketClient.connect(url, {
         codec,
-        maxQueuedMessages: 5,
+        highWaterMark: 5,
         onOverflow: "drop-newest",
       })
         .use((connection) =>
@@ -239,11 +241,33 @@ describe("WebSocketClient", () => {
         for (let n = 0; n < 5; n++) socket.send(JSON.stringify({ n }));
         socket.close(1000);
       });
-      const result = await WebSocketClient.connect(url, { codec, maxQueuedMessages: 5 })
+      const result = await WebSocketClient.connect(url, { codec, highWaterMark: 5 })
         .use((connection) => sleep(100).flatMap(() => connection.messages.toArray()))
         .orDie()
         .run();
       expect(result.map((m) => m.n)).toEqual([0, 1, 2, 3, 4]);
     });
   });
+});
+
+test("WebSocket fails a slow reader when the inbox would exceed its limit", async () => {
+  const closed = Promise.withResolvers<void>();
+  const { url } = await serve((socket) => {
+    socket.once("close", () => closed.resolve());
+    socket.send('{"n":1}');
+    socket.send('{"n":2}');
+    socket.close();
+  });
+  const result = await WebSocketClient.connect(url, { codec, highWaterMark: 1 })
+    .use((c) =>
+      tryPromise(
+        () => closed.promise,
+        () => undefined,
+      )
+        .orDie()
+        .flatMap(() => c.messages.toArray()),
+    )
+    .either()
+    .run();
+  expect(result).toMatchObject({ _tag: "Left", left: { _tag: "ConnectionError" } });
 });

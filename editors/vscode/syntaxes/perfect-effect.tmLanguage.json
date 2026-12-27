@@ -20,7 +20,7 @@
       "name": "keyword.operator.bind.perfect"
     },
     "effect-constructors": {
-      "match": "\\b(succeed|fail|die|sync|suspend|async|tryPromise|sleep|delay|fork|forkDaemon|join|interrupt|awaitFiber|uninterruptible|interruptible|yieldNow|race|raceFirst|raceEither|raceAll|timeout|timeoutFail|timeoutOption|all|provide|ensuring|onExit|acquireRelease|scoped|retry|service)\\s*(?=\\()",
+      "match": "\\b(succeed|fail|die|sync|suspend|async|tryPromise|sleep|delay|fork|forkDaemon|join|interrupt|awaitFiber|uninterruptible|interruptible|yieldNow|race|race|raceEither|allSettled|timeout|timeoutFail|timeoutOption|all|provide|ensuring|onExit|acquireRelease|scoped|retry|service)\\s*(?=\\()",
       "name": "support.function.effect.perfect"
     },
     "effect-types": {

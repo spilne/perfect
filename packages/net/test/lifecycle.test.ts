@@ -6,7 +6,7 @@ import dgram from "node:dgram";
 import * as net from "node:net";
 import {
   eff,
-  fromPromise,
+  tryPromise,
   scoped,
   sleep,
   sync,
@@ -31,7 +31,7 @@ const closedWithin = (socket: net.Socket, ms: number) =>
   });
 
 const connect = (port: number): Eff<net.Socket, never> =>
-  fromPromise(
+  tryPromise(
     () =>
       new Promise<net.Socket>((resolve) => {
         const socket = net.connect({ host: "127.0.0.1", port }, () => resolve(socket));
@@ -41,7 +41,7 @@ const connect = (port: number): Eff<net.Socket, never> =>
   ).orDie();
 
 const waitClosed = (socket: net.Socket, ms: number): Eff<boolean, never> =>
-  fromPromise(
+  tryPromise(
     () => closedWithin(socket, ms),
     (error) => error,
   ).orDie();

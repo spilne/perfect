@@ -1,78 +1,79 @@
-# Syntax — three styles, same machinery
+# Syntax
 
-Perfect supports three ways to express effect pipelines. They all compile to
-the same fiber walk; choose by readability and tradeoff. The full bench is in
-[`bench/await-vs-flatmap-vs-dollar.md`](../packages/core/bench/await-vs-flatmap-vs-dollar.md).
+Use `.map` when the next step just formats a result. Use `.flatMap`
+when that step performs another operation, such as loading the price
+for a product you just looked up.
 
-| Style | Build step? | Relative cost | Best for |
-|---|---|---|---|
-| Composed `.flatMap` | none | lowest | hot loops |
-| `eff(function*)` (recommended) | none | generator dispatch per bind | most code |
-| `eff(($) => ...)` (rewriter) | SWC/Bun plugin | compiles to method chains | readability without generator dispatch |
+Start with method chains. Both chains and generators work in plain
+TypeScript. The optional `eff($)` shorthand needs a compiler plugin.
 
 ## Composed `.flatMap`
 
-The lowest-level surface — chained method calls.
+Use `.flatMap` when the next step returns another effect. Here the subtotal
+depends on two values. The inner `.map` multiplies them.
 
 <!-- @embed packages/core/examples/01-hello.ts#hello-flatmap -->
 
 ```ts
 import { succeed } from "@spilne/perfect-core";
 
-// The composed-flatMap form — fastest, but reads bottom-up for long chains.
-const composed = succeed(21)
-  .flatMap((a) => succeed(a * 2))
-  .map((b) => b + 0);
+const price = succeed(14);
+const quantity = succeed(3);
 
-console.log(composed.runSync()); // → 42
+const subtotal = price.flatMap((amount) => quantity.map((count) => amount * count));
+
+console.log(subtotal.runSync()); // → 42
 ```
 
 <!-- @end -->
 
-Pros: fastest, no magic. Cons: nests for long chains, reads bottom-up.
+With several dependent steps, a generator can make the order easier to read.
 
 ## Generator — `eff(function*)`
 
-The recommended default. Uses `yield*` to extract values from effects.
+JavaScript uses `function*` to declare a generator. Perfect drives it
+one step at a time. Here `yield*` retrieves the price and quantity
+from the same two effects used above. The subtotal stays the same.
 
-<!-- @embed packages/core/examples/03-generator-syntax.ts#gen-basic -->
+<!-- @embed packages/core/examples/01-hello.ts#hello-generator -->
 
 ```ts
-import { eff, succeed, sync } from "@spilne/perfect-core";
+import { eff, succeed } from "@spilne/perfect-core";
 
-// Use yield* to extract values from effects. Looks like async/await.
-const program = eff(function* () {
-  const a = yield* succeed(10);
-  const b = yield* succeed(20);
-  const c = yield* sync(() => a + b);
-  return c * 2;
+const total = eff(function* () {
+  const price = yield* succeed(14);
+  const quantity = yield* succeed(3);
+  return price * quantity;
 });
 
-console.log(program.runSync()); // → 60
+console.log(total.runSync()); // → 42
 ```
 
 <!-- @end -->
 
-`try/catch` works at runtime — failures get routed back through `gen.throw`.
-An interrupt is not: when the fiber is interrupted, the generator's `finally`
-blocks run (including effects they `yield*`), but its `catch` blocks do not.
-Those `finally` blocks run uninterruptibly, like any finalizer, so an
-`interruptible(...)` region inside one fails at once. Code that must wait there
-and also runs outside cleanup should use `uninterruptibleMask` (see
-[Interruption](./06-concurrency.md#interruption)).
-TypeScript still includes the yielded failure in the generator's effect type;
-use `.catch(...)` or `.catchTag(...)` to discharge it statically. The example
-below uses `.orDie()` at the runner boundary for any remaining failure:
+Use `.catchTag()` for an expected failure. JavaScript `try/catch` can
+catch the failure at runtime, but TypeScript still tracks it in the effect
+type. The example below uses `.orDie()` to turn any remaining failure into
+a defect.
+
+::: details What happens on interruption?
+
+When a fiber is interrupted, the generator skips `catch` and runs its
+`finally` blocks, including cleanup effects passed to `yield*`. Cleanup
+runs with interruption masked. See [Interruption](./06-concurrency.md#interruption)
+before using `interruptible` inside a finalizer.
+
+:::
 
 <!-- @embed packages/core/examples/03-generator-syntax.ts#gen-trycatch -->
 
 ```ts
-import { eff, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, fail } from "@spilne/perfect-core";
 
 // try/catch inside the generator catches typed failures (and defects).
 const safe = eff(function* () {
   try {
-    yield* fail("boom") as Eff<never, Throws<string>>;
+    yield* fail("boom");
     return "unreachable";
   } catch (e) {
     return `caught: ${e}`;
@@ -84,23 +85,18 @@ console.log(await safe.orDie().run()); // → "caught: boom"
 
 <!-- @end -->
 
-Pros: looks like async/await, no build step, native `try/catch`. Cons: generator
-dispatch costs more than a direct `.flatMap` chain; use the benchmark linked
-above when the difference matters.
-
 ## `eff($)` rewriter
 
-The cleanest source syntax — but requires a transform. The canonical compiler
-is the AST-based `@spilne/perfect-swc-plugin`; `@spilne/perfect-transform` supplies the Bun
-preload/source-text fallback.
+This syntax requires a compiler plugin. Use `@spilne/perfect-swc-plugin`
+for SWC builds or `@spilne/perfect-transform` for Bun.
 
 ```ts
-import { eff, succeed, run } from "@spilne/perfect-core";
+import { eff, succeed } from "@spilne/perfect-core";
 
 const program = eff(($) => {
-  const a = $(succeed(21));
-  const b = $(succeed(2));
-  return a * b;
+  const price = $(succeed(14));
+  const quantity = $(succeed(3));
+  return price * quantity;
 });
 ```
 
@@ -118,6 +114,8 @@ declared up front. Effects that can't fail need nothing; for ones that can,
 pass the value and effect types:
 
 ```ts
+import { eff, type Throws } from "@spilne/perfect-core";
+
 const user = eff<User, Throws<NotFound>>(($) => {
   const id = $(parseId(input)); // can't fail
   return $(findUser(id)); // Eff<User, Throws<NotFound>>
@@ -128,19 +126,57 @@ Binding an effect whose failure isn't declared is a type error, so a failure
 can't disappear from the type.
 
 The Bun source-text rewriter intentionally supports a narrower subset and
-directs unsupported control flow to the SWC plugin. The separate
-`for { x <- e } yield x` syntax is Bun-rewriter-only because it is not valid
-TypeScript for an AST plugin to parse.
+directs unsupported control flow to the SWC plugin.
+
+## Scala-style `for` comprehensions
+
+Use `@spilne/perfect-transform` for literal `<-` binds. In `src/order.peff` write
+
+```text
+import { succeed } from "@spilne/perfect-core";
+
+export const order = for {
+  quantity <- succeed(2)
+  price <- succeed(21)
+} yield { total: quantity * price };
+```
+
+Run `npx perfectc src/order.peff` before `tsc`, or add `--watch` during
+development. Import `order` from `./order.peff.js` under NodeNext.
+The compiler emits `src/order.peff.ts` with ordinary `.flatMap` and `.map`
+calls. The TypeScript language service checks that generated module
+and its consumers. Raw `for { ... } yield` syntax in a `.ts` file still
+causes parser errors in editors, even when Bun can run it.
 
 ## Mixing styles
 
 All three produce `Eff<A, S>` values, so they compose freely:
 
 ```ts
+import { eff, succeed } from "@spilne/perfect-core";
+
 const one = succeed(1).flatMap((a) => succeed(a + 1));
 const two = eff(function* () { return (yield* one) * 10; });
-runSync(two); // 20
+two.runSync(); // 20
 ```
+
+## Execution and performance
+
+Each native bind resumes on the current fiber. Long synchronous chains
+still yield to the scheduler so another fiber can request cancellation.
+Use `yield* fail(error)` for expected failures. Throwing a new exception
+from the generator body produces a defect. A `finally` block can yield
+cleanup effects before the original failure propagates.
+
+If generator overhead shows up in a profile, compare the same path with
+`.flatMap` or the compiler plugin. See the
+[`bench/await-vs-flatmap-vs-dollar.md`](../packages/core/bench/await-vs-flatmap-vs-dollar.md).
+
+| Style | Build step? | Relative cost | Best for |
+|---|---|---|---|
+| Composed `.flatMap` | none | lowest | hot loops |
+| `eff(function*)` | none | generator dispatch per bind | several dependent steps |
+| `eff(($) => ...)` (rewriter) | SWC/Bun plugin | compiles to method chains | readability without generator dispatch |
 
 ## Pitfalls
 

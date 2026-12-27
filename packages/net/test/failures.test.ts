@@ -6,7 +6,7 @@ import * as net from "node:net";
 import {
   CircuitBreaker,
   Deferred,
-  RetryPolicy,
+  Retry,
   TestRuntime,
   acquireRelease,
   eff,
@@ -261,7 +261,7 @@ describe("Resilient.connect when things go wrong", () => {
           .node("client")
           .connect({ host: "nobody", port: 1 }, { codec: BinaryCodec.bytes });
         const options = {
-          retry: RetryPolicy.exponential({ initial: 1 }).withMaxRetries(0),
+          retry: Retry.exponential({ initial: 1 }).limit(0),
           breaker,
         };
         const first = yield* Resilient.connect(open, options).either();

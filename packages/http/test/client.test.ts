@@ -173,6 +173,16 @@ describe("DefaultHttpClient — method coverage", () => {
 });
 
 describe("DefaultHttpClient — getResponse + decoders", () => {
+  test("a 204 response supplies a readable empty body", async () => {
+    const client = new DefaultHttpClient({
+      transport: new RecordingTransport(() => new Response(null, { status: 204 })),
+    });
+    const result = await run(client.getResponse("/empty").orDie());
+    expect((await result.body.getReader().read()).done).toBe(true);
+    // @ts-expect-error A custom body type requires a decoder.
+    client.getResponse<string>("/empty");
+  });
+
   test("defaults to binaryDecoder + populates metadata", async () => {
     const t = new RecordingTransport(
       () =>
@@ -402,4 +412,16 @@ describe("postMultipart", () => {
     await run(client.postMultipart("/u", identityParser, { file: new Blob(["x"]) }).orDie());
     expect(fd!.get("file")).toBeInstanceOf(Blob);
   });
+});
+
+test("client and request durations reach the transport in milliseconds", async () => {
+  const transport = new RecordingTransport(() => json({ id: 1, name: "a" }));
+  const client = new DefaultHttpClient({
+    baseUrl: "https://api.example.com",
+    timeoutMs: "2s",
+    transport,
+  });
+  await client.get("/user", UserParser).orDie().app().run();
+  await client.get("/user", UserParser, { timeoutMs: "250ms" }).orDie().run();
+  expect(transport.calls.map((call) => call.timeoutMs)).toEqual([2000, 250]);
 });

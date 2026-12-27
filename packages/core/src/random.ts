@@ -113,6 +113,11 @@ export class TestRandom implements Random {
     this.queue.length = 0;
   }
 
+  /** A seed for the next draw, unless queued overrides make replay impossible. */
+  get replaySeed(): number | undefined {
+    return this.queue.length ? undefined : this.state;
+  }
+
   /** Number of queued forced values still pending. */
   get queuedCount(): number {
     return this.queue.length;

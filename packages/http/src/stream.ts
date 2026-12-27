@@ -188,25 +188,26 @@ export const parseSSE: Pipe<string, SSEvent> = (input) =>
   // doesn't start in the middle of the previous run's event.
   Stream.suspend(() => {
     let event = "message";
-    let data = "";
+    const data: string[] = [];
     let id: string | undefined;
     let retry: number | undefined;
-    let hasFields = false;
 
     const consume = (line: string): SSEvent | null => {
       if (line === "") {
-        if (!hasFields) return null;
+        if (data.length === 0) {
+          event = "message";
+          return null;
+        }
         const ev: SSEvent = {
-          event,
-          data,
+          event: event || "message",
+          data: data.join("\n"),
           ...(id !== undefined ? { id } : {}),
           ...(retry !== undefined ? { retry } : {}),
         };
         event = "message";
-        data = "";
-        id = undefined;
+        data.length = 0;
         retry = undefined;
-        hasFields = false;
+
         return ev;
       }
       if (line.startsWith(":")) return null; // comment
@@ -214,20 +215,19 @@ export const parseSSE: Pipe<string, SSEvent> = (input) =>
       const field = colon === -1 ? line : line.slice(0, colon);
       let val = colon === -1 ? "" : line.slice(colon + 1);
       if (val.startsWith(" ")) val = val.slice(1);
-      hasFields = true;
+
       switch (field) {
         case "event":
           event = val;
           break;
         case "data":
-          data = data.length === 0 ? val : `${data}\n${val}`;
+          data.push(val);
           break;
         case "id":
-          id = val;
+          if (!val.includes("\0")) id = val;
           break;
         case "retry": {
-          const r = parseInt(val, 10);
-          if (!Number.isNaN(r)) retry = r;
+          if (/^\d+$/.test(val) && Number.isSafeInteger(Number(val))) retry = Number(val);
           break;
         }
         default:
