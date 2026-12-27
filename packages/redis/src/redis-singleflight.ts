@@ -14,8 +14,7 @@ return 0
 `;
 
 type Outcome<A, E> =
-  | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly error: E };
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: E };
 
 interface EncodedOutcome {
   readonly ok: boolean;

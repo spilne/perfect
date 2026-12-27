@@ -59,7 +59,7 @@ async function fixture() {
       name: "release-fixture",
       private: true,
       workspaces: ["packages/*", "templates/*"],
-      packageManager: "bun@1.4.0",
+      packageManager: "bun@1.5.0",
       scripts: { ci: "bun --version", "release:check": "bun --version" },
     }),
   );

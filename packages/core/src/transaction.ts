@@ -93,8 +93,7 @@ export interface Transactor<K extends string, H, SE = never> {
 
 /** What `transact` takes: an effect, or a generator function like `eff` takes. */
 export type TxBody =
-  | Eff<unknown, unknown>
-  | (() => Generator<Eff<unknown, unknown>, unknown, unknown>);
+  Eff<unknown, unknown> | (() => Generator<Eff<unknown, unknown>, unknown, unknown>);
 
 type BodyEffects<T> =
   T extends Eff<unknown, infer S>

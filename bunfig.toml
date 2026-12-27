@@ -1,0 +1,3 @@
+[fmt]
+# Same width as before, when oxfmt did the formatting.
+printWidth = 100

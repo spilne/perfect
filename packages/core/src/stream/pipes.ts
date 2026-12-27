@@ -268,8 +268,7 @@ export function csv<S>(
     return csvPipe({})(inputOrOptions) as Stream<string[], S>;
   }
   return csvPipe(inputOrOptions ?? {}) as
-    | Pipe<string, string[]>
-    | Pipe<string, Record<string, string>>;
+    Pipe<string, string[]> | Pipe<string, Record<string, string>>;
 }
 
 export const jsonl: Pipe<string, unknown> = (input) =>

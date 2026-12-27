@@ -75,8 +75,8 @@
   "scripts": {
     "test": "bun test",
     "build": "bun ../../scripts/build-package.ts .",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:types": "tsc -p tsconfig.type-tests.json --noEmit",
+    "typecheck": "bun check -p tsconfig.json",
+    "typecheck:types": "bun check -p tsconfig.type-tests.json",
     "bench": "bun run bench/index.ts"
   },
   "devDependencies": {

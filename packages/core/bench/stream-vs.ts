@@ -29,7 +29,8 @@ group(`map × ${N}`, () => {
       PStream.fromArray(items)
         .map((x) => x * 2)
         .toArray(),
-    ));
+    ),
+  );
 
   bench("effect Stream.map", async () =>
     Effect.runPromise(
@@ -37,7 +38,8 @@ group(`map × ${N}`, () => {
         EStream.map((x) => x * 2),
         EStream.runCollect,
       ),
-    ));
+    ),
+  );
 
   bench("RxJS map", async () =>
     lastValueFrom(
@@ -45,7 +47,8 @@ group(`map × ${N}`, () => {
         rxMap((x) => x * 2),
         rxToArray(),
       ),
-    ));
+    ),
+  );
 
   bench("for…of (baseline)", () => {
     const out: number[] = new Array(items.length);
@@ -63,7 +66,8 @@ group(`chained map × 5 over ${N}`, () => {
       .map((x) => x * 2)
       .map((x) => x - 1)
       .map((x) => (x / 3) | 0)
-      .map((x) => x + 100));
+      .map((x) => x + 100),
+  );
   bench("perfect Stream chain", async () =>
     pRun(
       PStream.fromArray(items)
@@ -73,7 +77,8 @@ group(`chained map × 5 over ${N}`, () => {
         .map((x) => (x / 3) | 0)
         .map((x) => x + 100)
         .toArray(),
-    ));
+    ),
+  );
   bench("effect Stream chain", async () =>
     Effect.runPromise(
       EStream.fromIterable(items).pipe(
@@ -84,7 +89,8 @@ group(`chained map × 5 over ${N}`, () => {
         EStream.map((x) => x + 100),
         EStream.runCollect,
       ),
-    ));
+    ),
+  );
 });
 
 // ── 2. map + filter × N — fusion potential ─────────────────────────
@@ -98,7 +104,8 @@ group(`map + filter × ${N}`, () => {
         .map((x) => x * 2)
         .filter((x) => x % 3 === 0)
         .toArray(),
-    ));
+    ),
+  );
 
   bench("effect Stream.map.filter", async () =>
     Effect.runPromise(
@@ -107,7 +114,8 @@ group(`map + filter × ${N}`, () => {
         EStream.filter((x) => x % 3 === 0),
         EStream.runCollect,
       ),
-    ));
+    ),
+  );
 
   bench("RxJS map.filter", async () =>
     lastValueFrom(
@@ -116,7 +124,8 @@ group(`map + filter × ${N}`, () => {
         rxFilter((x) => x % 3 === 0),
         rxToArray(),
       ),
-    ));
+    ),
+  );
 });
 
 // ── 3. take(K) from large source — early termination ───────────────
@@ -128,7 +137,8 @@ group(`take(${K}) of ${N}`, () => {
   bench("perfect Stream.take", async () => pRun(PStream.fromArray(items).take(K).toArray()));
 
   bench("effect Stream.take", async () =>
-    Effect.runPromise(EStream.fromIterable(items).pipe(EStream.take(K), EStream.runCollect)));
+    Effect.runPromise(EStream.fromIterable(items).pipe(EStream.take(K), EStream.runCollect)),
+  );
 
   bench("RxJS take", async () => lastValueFrom(rxFrom(items).pipe(rxTake(K), rxToArray())));
 });
@@ -148,10 +158,12 @@ group(`fold/sum × ${N}`, () => {
           (a, b) => a + b,
         ),
       ),
-    ));
+    ),
+  );
 
   bench("RxJS scan + last", async () =>
-    lastValueFrom(rxFrom(items).pipe(rxScan((a: number, b: number) => a + b, 0))));
+    lastValueFrom(rxFrom(items).pipe(rxScan((a: number, b: number) => a + b, 0))),
+  );
 });
 
 // ── 5. range(0, N) construction + collect ──────────────────────────
@@ -162,7 +174,8 @@ group(`range(0, ${N}) → collect`, () => {
   bench("perfect Stream.range", async () => pRun(PStream.range(0, N).toArray()));
 
   bench("effect Stream.range", async () =>
-    Effect.runPromise(EStream.range(0, N - 1).pipe(EStream.runCollect)));
+    Effect.runPromise(EStream.range(0, N - 1).pipe(EStream.runCollect)),
+  );
 });
 
 // ── 6. flatMap small inner × N ─────────────────────────────────────
@@ -178,7 +191,8 @@ group(`flatMap (× ${MID} of ${innerN})`, () => {
       PStream.fromArray(midItems)
         .flatMap((x) => PStream.fromArray([x, x + 1, x + 2]))
         .toArray(),
-    ));
+    ),
+  );
 
   bench("effect Stream.flatMap", async () =>
     Effect.runPromise(
@@ -186,7 +200,8 @@ group(`flatMap (× ${MID} of ${innerN})`, () => {
         EStream.flatMap((x) => EStream.fromIterable([x, x + 1, x + 2])),
         EStream.runCollect,
       ),
-    ));
+    ),
+  );
 
   bench("RxJS mergeMap", async () =>
     lastValueFrom(
@@ -194,7 +209,8 @@ group(`flatMap (× ${MID} of ${innerN})`, () => {
         rxMergeMap((x) => rxFrom([x, x + 1, x + 2])),
         rxToArray(),
       ),
-    ));
+    ),
+  );
 });
 
 // ── 7. effectful map: mapEffect of pure succeed ────────────────────
@@ -208,7 +224,8 @@ group(`mapEffect(succeed) × 1000`, () => {
       PStream.fromArray(meItems)
         .evalMap((x: number) => pSucceed(x * 2))
         .toArray(),
-    ));
+    ),
+  );
 
   bench("effect Stream.mapEffect", async () =>
     Effect.runPromise(
@@ -216,7 +233,8 @@ group(`mapEffect(succeed) × 1000`, () => {
         EStream.mapEffect((x) => Effect.succeed(x * 2)),
         EStream.runCollect,
       ),
-    ));
+    ),
+  );
 });
 
 // ── 8. async iterator baseline ─────────────────────────────────────
@@ -272,7 +290,8 @@ group(`async iterator vs stream (${N} items)`, () => {
       PStream.fromArray(items)
         .map((x) => x * 2)
         .toArray(),
-    ));
+    ),
+  );
 
   bench("async-iter map+filter", async () => asyncIterMapFilter(items));
   bench("perfect map+filter", async () =>
@@ -281,7 +300,8 @@ group(`async iterator vs stream (${N} items)`, () => {
         .map((x) => x * 2)
         .filter((x) => x % 3 === 0)
         .toArray(),
-    ));
+    ),
+  );
 
   bench("async-iter take(100)", async () => asyncIterTake(items, 100));
   bench("perfect Stream.take", async () => pRun(PStream.fromArray(items).take(100).toArray()));
@@ -326,7 +346,8 @@ group(`slow consumer × ${BP_N} (${SLOW_US}µs/item)`, () => {
       PStream.fromArray(src)
         .map(slowWork)
         .fold(0, (a, b) => a + b),
-    ));
+    ),
+  );
 
   bench("RxJS slow consumer", async () =>
     lastValueFrom(
@@ -334,7 +355,8 @@ group(`slow consumer × ${BP_N} (${SLOW_US}µs/item)`, () => {
         rxMap(slowWork),
         rxScan((a: number, b: number) => a + b, 0),
       ),
-    ));
+    ),
+  );
 });
 
 // Sequential effects within each partition, concurrent partitions, one final checksum.

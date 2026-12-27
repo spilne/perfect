@@ -410,8 +410,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
         schema: params.schema,
         acceptStatus: params.acceptStatus,
         errorSchema: (params.errorSchema ?? this.config.errorSchema) as
-          | ResponseParser<E>
-          | undefined,
+          ResponseParser<E> | undefined,
         transport: this.config.transport,
         proxy: this.config.proxy,
       }),
@@ -433,8 +432,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
         timeoutMs: timeoutMillis(options?.timeoutMs ?? this.config.timeoutMs),
         acceptStatus: options?.acceptStatus,
         errorSchema: (options?.errorSchema ?? this.config.errorSchema) as
-          | ResponseParser<E>
-          | undefined,
+          ResponseParser<E> | undefined,
         transport: this.config.transport,
         proxy: this.config.proxy,
       }),
@@ -466,8 +464,7 @@ export class DefaultHttpClient extends AbstractHttpClient {
         timeoutMs,
         acceptStatus: options?.acceptStatus,
         errorSchema: (options?.errorSchema ?? this.config.errorSchema) as
-          | ResponseParser<E>
-          | undefined,
+          ResponseParser<E> | undefined,
         transport: this.config.transport,
         proxy: this.config.proxy,
       }).flatMap((response) =>

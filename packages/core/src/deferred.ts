@@ -9,8 +9,7 @@ export type DeferredState<A, E> =
   | { readonly _tag: "Done"; readonly result: DeferredResult<A, E> };
 
 type DeferredResult<A, E> =
-  | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly error: E };
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: E };
 
 export interface Deferred<A, E = never, S = never> {
   /** Complete with success. Returns true if this call set the value, false if already done. */

@@ -17,7 +17,8 @@ group("ensuring single call", () => {
         succeed(42),
         sync(() => undefined),
       ),
-    ));
+    ),
+  );
 });
 
 group("scoped single call", () => {
@@ -53,7 +54,8 @@ group("Stream with finalizer per emit", () => {
       Stream.fromArray(items)
         .map((x) => x + 1)
         .drain(),
-    ));
+    ),
+  );
   bench("Stream + ensuring per element", async () =>
     run(
       Stream.fromArray(items)
@@ -64,7 +66,8 @@ group("Stream with finalizer per emit", () => {
             sync(() => undefined),
           ),
         ),
-    ));
+    ),
+  );
 });
 
 await mitataRun();

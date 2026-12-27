@@ -118,8 +118,7 @@ describe("with a source that assigns partitions (like Kafka)", () => {
     const { state, free } = stateWithPartitionZeroTaken();
     const sink = sinkOf();
     let events:
-      | { assigned(params: { partitions: readonly Partition[] }): Promise<void> }
-      | undefined;
+      { assigned(params: { partitions: readonly Partition[] }): Promise<void> } | undefined;
     const envelope = (id: string, partition: number, offset: number): Envelope<Item> => ({
       value: { id },
       ack: () => succeed(undefined),

@@ -103,8 +103,7 @@ interface Inspection {
 }
 
 type Outcome<A, E> =
-  | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly error: E };
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: E };
 
 export interface RedisCircuitBreakerConfig<E> extends CircuitBreakerOptions<E> {
   redis: RedisClient;

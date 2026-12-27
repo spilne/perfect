@@ -43,7 +43,8 @@ group("flatMap chain × 5", () => {
       .then((x) => x + 1)
       .then((x) => x + 1)
       .then((x) => x + 1)
-      .then((x) => x + 1));
+      .then((x) => x + 1),
+  );
 
   bench("perfect .flatMap × 5 + runSync", () =>
     pRunSync(
@@ -53,7 +54,8 @@ group("flatMap chain × 5", () => {
         .flatMap((x) => pSucceed(x + 1))
         .flatMap((x) => pSucceed(x + 1))
         .flatMap((x) => pSucceed(x + 1)),
-    ));
+    ),
+  );
 
   bench("effect flatMap × 5 + runSync", () =>
     Effect.runSync(
@@ -64,7 +66,8 @@ group("flatMap chain × 5", () => {
         Effect.flatMap((x) => Effect.succeed(x + 1)),
         Effect.flatMap((x) => Effect.succeed(x + 1)),
       ),
-    ));
+    ),
+  );
 });
 
 // ── Deep chain to surface interpreter overhead ─────────────────────
@@ -147,7 +150,8 @@ for (const count of [10, 100, 1_000]) {
     bench("perfect all + run", async () => pRun(pAll(items.map((i) => pSucceed(i * 2)))));
 
     bench("effect all + runPromise", async () =>
-      Effect.runPromise(Effect.all(items.map((i) => Effect.succeed(i * 2)))));
+      Effect.runPromise(Effect.all(items.map((i) => Effect.succeed(i * 2)))),
+    );
   });
 }
 
@@ -155,14 +159,16 @@ for (const count of [10, 100, 1_000]) {
 
 group("race × 3 (all succeed fast)", () => {
   bench("Promise.race × 3", async () =>
-    Promise.race([Promise.resolve(1), Promise.resolve(2), Promise.resolve(3)]));
+    Promise.race([Promise.resolve(1), Promise.resolve(2), Promise.resolve(3)]),
+  );
 
   bench("perfect race × 3 + run", async () => pRun(pRace([pSucceed(1), pSucceed(2), pSucceed(3)])));
 
   bench("effect race × 3 + runPromise", async () =>
     Effect.runPromise(
       Effect.race(Effect.race(Effect.succeed(1), Effect.succeed(2)), Effect.succeed(3)),
-    ));
+    ),
+  );
 });
 
 // ── error handling ─────────────────────────────────────────────────
@@ -171,7 +177,8 @@ group("error: fail → handle → succeed", () => {
   bench("perfect fail + .catch + run", async () => pRun(pFail("boom").catch(() => pSucceed(0))));
 
   bench("effect fail + catchAll + runPromise", async () =>
-    Effect.runPromise(Effect.fail("boom").pipe(Effect.catch(() => Effect.succeed(0)))));
+    Effect.runPromise(Effect.fail("boom").pipe(Effect.catch(() => Effect.succeed(0)))),
+  );
 });
 
 // ── retry: succeeds first attempt (no actual retry) ────────────────
@@ -180,17 +187,20 @@ group("retry: succeeds first try", () => {
   bench("perfect retry × 3 + run", async () => pRun(pRetry(pSucceed(42), { times: 3 })));
 
   bench("effect retry × 3 + runPromise", async () =>
-    Effect.runPromise(Effect.succeed(42).pipe(Effect.retry({ times: 3 }))));
+    Effect.runPromise(Effect.succeed(42).pipe(Effect.retry({ times: 3 }))),
+  );
 });
 
 // ── timeout: succeeds fast ─────────────────────────────────────────
 
 group("timeout: succeeds fast", () => {
   bench("perfect timeout 5s + run", async () =>
-    runUnchecked(pTimeout(pSucceed(42), 5000, () => "timeout" as const)));
+    runUnchecked(pTimeout(pSucceed(42), 5000, () => "timeout" as const)),
+  );
 
   bench("effect timeout 5s + runPromise", async () =>
-    Effect.runPromise(Effect.succeed(42).pipe(Effect.timeout("5 seconds"))));
+    Effect.runPromise(Effect.succeed(42).pipe(Effect.timeout("5 seconds"))),
+  );
 });
 
 // ── async with sleep(0) — scheduler round-trip ─────────────────────

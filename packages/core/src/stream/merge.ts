@@ -7,9 +7,7 @@ import type { Stream, Step } from "./stream.js";
 import { combineFinalizers, driverStream, type DriverRun } from "./driver-lifecycle.js";
 
 type MergeEvent<A> =
-  | { _tag: "chunk"; chunk: Chunk<A> }
-  | { _tag: "end" }
-  | { _tag: "fail"; cause: Cause };
+  { _tag: "chunk"; chunk: Chunk<A> } | { _tag: "end" } | { _tag: "fail"; cause: Cause };
 
 function publishSource<A>(params: {
   run: DriverRun<A>;
