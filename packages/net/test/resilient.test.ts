@@ -1,15 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import {
+  Deferred,
   Retry,
+  Stream,
+  acquireRelease,
   eff,
+  fail,
   fork,
+  forkDaemon,
   join,
   scoped,
   sleep,
-  fail,
   succeed,
   suspend,
-  Stream,
+  sync,
 } from "@spilne/perfect-core";
 import {
   BinaryCodec,
@@ -164,6 +168,56 @@ describe("Resilient.connect", () => {
       .orDie()
       .run();
     expect(answer).toBe(42);
+  });
+
+  test("a connection that finishes opening after close is closed, not kept", async () => {
+    let live = 0;
+    let opens = 0;
+    const result = await eff(function* () {
+      const gate = yield* Deferred.make<void>();
+      const fake = (broken: boolean): Connection<number> => ({
+        remote: "fake",
+        send: () =>
+          broken
+            ? fail(new ConnectionError({ address: "fake", message: "broken" }))
+            : succeed(undefined),
+        messages: Stream.empty(),
+        close: succeed(undefined),
+      });
+      const open = suspend(() => {
+        opens += 1;
+        const mine = opens;
+        // The first connection is broken at once; the second takes its time.
+        return (mine === 1 ? succeed(undefined) : gate.await).flatMap(() =>
+          acquireRelease(
+            sync(() => {
+              live += 1;
+              return fake(mine === 1);
+            }),
+            () => sync(() => void (live -= 1)),
+          ),
+        );
+      });
+      const lifetime = yield* forkDaemon(
+        scoped(
+          Resilient.connect(open, { retry: quickRetry }).flatMap((connection) =>
+            fork(connection.send(1).either()).flatMap(() => sleep(1e9)),
+          ),
+        ),
+      );
+      yield* sleep(20);
+      const reconnecting = { opens, live };
+      yield* sync(() => void lifetime.interrupt());
+      yield* sleep(20);
+      yield* gate.succeed(undefined);
+      yield* sleep(50);
+      return { reconnecting, opens, live };
+    })
+      .orDie()
+      .run();
+    expect(result.reconnecting).toEqual({ opens: 2, live: 0 });
+    expect(result.live).toBe(0);
+    expect(result.opens).toBe(2);
   });
 });
 

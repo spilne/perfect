@@ -76,11 +76,21 @@ const strict: BinaryCodec<string> = {
   decode: BinaryCodec.utf8.decode,
 };
 
-const silent = (connection: Connection<Uint8Array>) => connection.messages.drain().orDie();
+const OPEN = 1;
+
+/** Lets each channel send one message, then never reads or answers. */
+const grantsOne = (connection: Connection<Uint8Array>) =>
+  connection.messages
+    .forEach((frame) =>
+      frame[0] === OPEN
+        ? connection.send(new Uint8Array([3, ...frame.subarray(1, 5), 0, 0, 0, 1]))
+        : succeed(undefined),
+    )
+    .orDie();
 
 describe("Multiplexer flow control", () => {
   test("a message that can't be encoded doesn't use up credit", async () => {
-    const result = await withRawServer(silent, (mux) =>
+    const result = await withRawServer(grantsOne, (mux) =>
       eff(function* () {
         const channel = yield* mux.open;
         yield* channel.send("bad").either();
@@ -94,7 +104,7 @@ describe("Multiplexer flow control", () => {
   });
 
   test("closing a channel releases a sender waiting for credit", async () => {
-    const result = await withRawServer(silent, (mux) =>
+    const result = await withRawServer(grantsOne, (mux) =>
       eff(function* () {
         const channel = yield* mux.open;
         yield* channel.send("one");
@@ -110,7 +120,20 @@ describe("Multiplexer flow control", () => {
     expect(result).toBe("Left");
   });
 
-  test("a truncated credit frame is ignored", async () => {
+  test("closing a channel ends its messages for someone still reading", async () => {
+    const result = await withRawServer(grantsOne, (mux) =>
+      eff(function* () {
+        const channel = yield* mux.open;
+        const reading = yield* fork(channel.messages.toArray().orDie());
+        yield* sleep(10);
+        yield* channel.close;
+        return yield* timeoutOption(join(reading), 200);
+      }).orDie(),
+    );
+    expect(result).toEqual([]);
+  });
+
+  test("a truncated credit frame ends the connection", async () => {
     const result = await withRawServer(
       (connection) =>
         connection.messages
@@ -128,7 +151,7 @@ describe("Multiplexer flow control", () => {
           return yield* channel.messages.take(1).toArray();
         }).orDie(),
     );
-    expect(result).toEqual(["hi"]);
+    expect(result).toEqual([]);
   });
 });
 
