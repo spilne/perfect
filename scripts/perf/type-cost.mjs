@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { API } from "typescript/unstable/sync";
+import { API } from "typescript/sync";
 
 const config = resolve("scripts/perf/tsconfig.consumer.json");
 const diagnostics = execFileSync("tsc", ["-p", config, "--extendedDiagnostics"], {
@@ -16,8 +16,8 @@ const file = resolve("scripts/smoke-kafka-types.mts");
 const source = readFileSync(file, "utf8");
 const api = new API();
 try {
-  const snapshot = api.updateSnapshot({ openProjects: [config] });
-  const project = snapshot.getProject(config);
+  const snapshot = api.createSnapshot({ openProjects: [config] });
+  const project = snapshot.getConfiguredProject(config);
   assert(project);
   const declarations = project.program
     .getSourceFileNames()
@@ -39,7 +39,7 @@ try {
     const position = index + expression.length;
     const complete = () => {
       const start = performance.now();
-      const result = project.checker.getCompletionsAtPosition(file, position);
+      const result = project.languageService.getCompletionsAtPosition(file, position);
       const elapsed = performance.now() - start;
       assert(
         result?.entries.some((item) => item.name === expected),
