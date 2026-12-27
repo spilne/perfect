@@ -61,7 +61,7 @@
     "test:release": "bun test scripts/test/release.test.ts"
   },
   "devDependencies": {
-    "@nx/js": "^23.2.1",
+    "@nx/js": "^24.0.4",
     "@types/bun": "latest",
     "@types/markdown-it-container": "^4.0.1",
     "@types/ws": "^8.18.2",
@@ -71,7 +71,7 @@
     "markdown-it-container": "^4.0.0",
     "mitata": "^1.0.34",
     "node-fetch": "^3.3.2",
-    "nx": "^23.2.1",
+    "nx": "^24.0.4",
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
     "rxjs": "^7.8.2",
