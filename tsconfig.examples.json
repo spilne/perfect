@@ -9,5 +9,7 @@
     }
   },
   "include": ["packages/*/examples/**/*.ts"],
+  // Postgres checks its examples with the same Drizzle settings as its sources.
+  "exclude": ["packages/postgres/examples"],
   "references": []
 }

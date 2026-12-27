@@ -72,11 +72,7 @@ describe("Stream.fromQueue error propagation", () => {
   });
 
   test("non-close failures propagate instead of silently ending", async () => {
-    // Not a real Queue: just enough of one to make take() fail with an error
-    // other than QueueClosed.
-    const failingQueue = {
-      take: () => fail("db exploded"),
-    } as unknown as Queue<number>;
+    const failingQueue = { take: () => fail("db exploded") };
 
     const exit = await runExit(Stream.fromQueue(failingQueue).toArray());
 

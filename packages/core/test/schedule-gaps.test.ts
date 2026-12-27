@@ -86,6 +86,7 @@ describe("Schedule.jittered", () => {
     let state = sched.initial;
     for (let i = 0; i < 50; i++) {
       const d = sched.step(null, state);
+      expect(d._tag).toBe("Continue");
       if (d._tag !== "Continue") return;
       expect(d.delay).toBeGreaterThanOrEqual(800);
       expect(d.delay).toBeLessThanOrEqual(1200);

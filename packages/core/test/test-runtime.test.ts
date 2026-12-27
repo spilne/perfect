@@ -7,11 +7,14 @@ import {
   FileSystem,
   Log,
   Random,
-  RetryPolicy,
+  Retry,
   TestRuntime,
   eff,
   fail,
   fork,
+  forkDaemon,
+  uninterruptible,
+  Exit,
   join,
   sleep,
   sync,
@@ -21,6 +24,69 @@ import {
 } from "../src";
 
 describe("TestRuntime", () => {
+  test("leak checks isolate concurrent runs and interrupt abandoned daemons", async () => {
+    const t = TestRuntime.make({ failOnFiberLeak: true });
+    const other = TestRuntime.make();
+    const unrelated = await other.run(forkDaemon(sleep(500)));
+    try {
+      let closed = 0;
+      await expect(
+        t.run(
+          forkDaemon(
+            sleep(500).ensuring(
+              sync(() => {
+                closed++;
+              }),
+            ),
+          ),
+        ),
+      ).rejects.toThrow(/leaked.*fiber/i);
+      expect(closed).toBe(1);
+      expect(t.clock.pendingDeadlines()).toEqual([]);
+      expect(await t.run(sync(() => 42))).toBe(42);
+      expect(other.clock.pendingDeadlines()).toEqual([500]);
+    } finally {
+      unrelated.interrupt();
+      await unrelated.await();
+    }
+  });
+
+  test("a masked root hitting its limit still releases its daemon", async () => {
+    const t = TestRuntime.make({ failOnFiberLeak: true });
+    const program = forkDaemon(sleep(1000)).flatMap(() => uninterruptible(sleep(100)));
+    await expect(t.runAdvancing(program, { maxMs: 10 })).rejects.toThrow("not done");
+    try {
+      expect(t.clock.pendingDeadlines()).toEqual([100]);
+    } finally {
+      await t.advance(1000);
+    }
+  });
+
+  test("cleanup preserves the original failure and leaves joined daemons alone", async () => {
+    const t = TestRuntime.make({ failOnFiberLeak: true });
+    expect(await t.runExit(forkDaemon(sleep(100)).flatMap(() => fail("bad")))).toEqual(
+      Exit.fail("bad"),
+    );
+    expect(t.clock.pendingDeadlines()).toEqual([]);
+    expect(await t.run(forkDaemon(sync(() => 42)).flatMap((worker) => join(worker)))).toBe(42);
+  });
+
+  test("virtual time limits cancel the root and run finalizers", async () => {
+    const t = TestRuntime.make();
+    let closed = false;
+    await expect(
+      t.runAdvancing(
+        sleep(100).ensuring(
+          sync(() => {
+            closed = true;
+          }),
+        ),
+        { maxMs: 10 },
+      ),
+    ).rejects.toThrow("not done");
+    expect(t.clock.pendingDeadlines()).toEqual([]);
+    expect(closed).toBe(true);
+  });
   test("provides every test service, and keeps them for checking afterwards", async () => {
     const t = TestRuntime.make({
       seed: 7,
@@ -72,7 +138,7 @@ describe("TestRuntime", () => {
     const flaky: Eff<string, Throws<string>> = sync(() => ++attempts).flatMap((n) =>
       n < 4 ? fail("not yet") : sync(() => "ok"),
     );
-    const policy = RetryPolicy.exponential({ initial: 1_000 }).withMaxRetries(5);
+    const policy = Retry.exponential({ initial: 1_000 }).limit(5);
     const result = await t.runAdvancing(flaky.retry(policy).orDie());
     expect(result).toBe("ok");
     expect(t.clock.now()).toBe(1_000 + 2_000 + 4_000);

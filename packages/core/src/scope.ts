@@ -27,6 +27,11 @@ export class Scope {
     return chain;
   }
 
+  /** @internal */
+  get pendingFinalizers(): number {
+    return this.closed ? 0 : this.finalizers.length;
+  }
+
   get isClosed(): boolean {
     return this.closed;
   }

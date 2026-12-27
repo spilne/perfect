@@ -5,7 +5,7 @@
 // Test structure borrowed from promin's optimized-stream-pipeline.test.ts.
 
 import { describe, test, expect } from "bun:test";
-import { Stream, run } from "../src";
+import { Stream, run, sync } from "../src";
 
 describe("Stream fusion — fusible operators", () => {
   test("map transforms each item", async () => {
@@ -286,4 +286,38 @@ describe("Stream fusion — correctness vs unfused", () => {
     );
     expect(result).toEqual([10, 20, 30]);
   });
+});
+
+test("fused terminals preserve upstream transforms, branch reuse and fresh result arrays", () => {
+  const base = Stream.range(0, 100)
+    .rechunk(3)
+    .map((n) => n + 1);
+  const stream = base.filter((n) => n % 5 === 0).map((n) => String(n));
+  const collect = stream.toArray();
+  const expected = Array.from({ length: 20 }, (_, i) => String(5 * (i + 1)));
+  expect(collect.runSync()).toEqual(expected);
+  collect.runSync().pop();
+  expect(collect.runSync()).toEqual(expected);
+  expect(stream.count().runSync()).toBe(20);
+  expect(stream.last().runSync()).toBe("100");
+  expect(base.count().runSync()).toBe(100);
+  expect(stream.fold(0, (n) => n + 1).runSync()).toBe(20);
+  expect(collect.runSync()).toEqual(expected);
+});
+
+test("fused drain stops at a thrown transform and finalizes once", async () => {
+  const events: number[] = [];
+  const stream = Stream.range(0, 20)
+    .rechunk(4)
+    .tap((n) => {
+      events.push(n);
+      if (n === 6) throw new Error("stop");
+    })
+    .onFinalize(
+      sync(() => {
+        events.push(-1);
+      }),
+    );
+  expect((await stream.drain().runExit())._tag).toBe("Failure");
+  expect(events).toEqual([0, 1, 2, 3, 4, 5, 6, -1]);
 });

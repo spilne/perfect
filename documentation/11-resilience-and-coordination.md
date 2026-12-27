@@ -1,53 +1,62 @@
 # Resilience + Coordination Primitives
 
-Interface-first primitives for production coordination: rate limiting,
-circuit breaking, bulkheads, request deduplication, weighted permits, queues, broadcast,
-reactive state, barriers, latches, deferred values, and resource pooling.
+Choose a primitive by deciding what must be limited or shared. For example,
+a catalog can receive ten simultaneous requests for the same SKU and still
+need to respect a provider-wide request budget. Those are separate problems.
 
-All are **interface-first** — the in-process implementation ships with
-`@spilne/perfect-core`, but distributed backends (Redis, Postgres, etc.) can
-implement the same `Eff`-typed interface and slot in via Layer.
+| Symptom | Tool | What changes |
+| --- | --- | --- |
+| Ten callers fetch the same SKU at once | [Singleflight](#singleflight) | Callers share one in-flight lookup for that key. |
+| A page needs prices for many different SKUs | [RequestResolver](#requestresolver) | Batch independent requests into a backend call. |
+| Too many requests per second | [RateLimiter](#ratelimiter) | Control admission over time. |
+| Too many requests in flight | [Semaphore](#semaphore) | Limit concurrent work with permits. |
+| A producer outruns its consumer | [Queue](#queue) | Wait for space before accepting the next item. |
+| The waiting line itself needs a cap | [Bulkhead](#bulkhead) | Bound active and waiting work. |
+| A dependency repeatedly fails | [CircuitBreaker](#circuitbreaker) | Stop sending ordinary traffic while the circuit is open. |
 
-The backend effect parameter defaults to `never` for in-process use. Remote
-implementations keep their failures visible, such as `Throws<RedisError>` or
-`Throws<PostgresError>`, without changing callers that depend on the shared
-interface.
+Core implementations coordinate callers in one process. For a limit shared
+by several replicas, see the [distributed backends](./17-distributed-backends.md).
 
 ## Queue
 
-A queue passes values from producers to consumers. `Queue.bounded(n)` holds
-at most `n` values: `offer` waits while it is full and `take` waits while it
-is empty, so a fast producer can't run far ahead. `Queue.unbounded()` never
-makes `offer` wait.
+A printer has room for two waiting jobs. What happens when a third file
+arrives? With a bounded queue, the third submission waits for space.
+The printer can keep working while the sender waits. Watch the queue
+size before and after the printer takes the invoice. Both times it holds
+two files, but the second time the receipt has taken the invoice’s place.
 
 <!-- @embed packages/core/examples/16-basic-primitives.ts#queue -->
 
 ```ts
-import { eff, fork, join, Queue } from "@spilne/perfect-core";
+import { Stream, Queue } from "@spilne/perfect-core";
 
-// A bounded queue: offer waits while the queue is full, take waits while it
-// is empty. close() means "no more values"; takers then fail with QueueClosed.
-const received = await eff(function* () {
-  const queue = yield* Queue.bounded<number>(2);
+const printer = await Queue.bounded<string>(2).run();
+await printer.offerAll(["invoice.pdf", "label.pdf"]).orDie().run();
 
-  const producer = yield* fork(
-    eff(function* () {
-      for (const n of [1, 2, 3, 4]) yield* queue.offer(n);
-      yield* queue.close();
-    }),
-  );
+const receiptQueued = printer.offer("receipt.pdf").orDie().run();
+console.log(await printer.size.run()); // → 2
 
-  const got: number[] = [];
-  for (let i = 0; i < 4; i++) got.push(yield* queue.take());
-  yield* join(producer);
-  return got;
-})
-  .orDie()
-  .run();
-console.log(received); // → [1, 2, 3, 4]
+const first = await printer.take().orDie().run();
+console.log(first); // → "invoice.pdf"
+
+await receiptQueued;
+console.log(await printer.size.run()); // → 2
+await printer.close().run();
+const remaining = await Stream.fromQueue(printer).toArray().run();
+console.log(remaining); // → ["label.pdf", "receipt.pdf"]
 ```
 
 <!-- @end -->
+
+Calling `.run()` starts the receipt submission. Waiting for it immediately would leave this example stuck
+because nothing could take the invoice. Once the printer takes that job,
+the receipt fits. Closing the queue lets the stream finish after the last
+file without anyone counting jobs.
+
+Here we control when the queue closes, so an unexpected `QueueClosed`
+would be a bug. `.orDie()` makes that bug reject the promise.
+
+Use this for work inside one process. Pending jobs disappear on restart.
 
 | API | What it does |
 | --- | --- |
@@ -63,13 +72,15 @@ is closed.
 
 ## Semaphore
 
-A semaphore limits how many things run at once. Each task takes a permit
-and gives it back when done, even if it fails or is interrupted.
+For one list of files, [limit the uploads directly](./06-concurrency.md#bounded-parallel-traversal-—-foreachpar).
+When separate batches share one connection pool, give each batch the
+same semaphore. Each upload holds a permit until it finishes, fails or
+gets cancelled.
 
 <!-- @embed packages/core/examples/16-basic-primitives.ts#semaphore -->
 
 ```ts
-import { eff, sync, sleep, all, Semaphore } from "@spilne/perfect-core";
+import { sync, sleep, all, Semaphore } from "@spilne/perfect-core";
 
 // At most 2 tasks run at the same time; the others wait for a permit.
 let running = 0;
@@ -82,10 +93,9 @@ const task = (ms: number) =>
     .flatMap(() => sleep(ms))
     .flatMap(() => sync(() => void running--));
 
-await eff(function* () {
-  const permits = yield* Semaphore.make(2);
-  yield* all([10, 10, 10, 10].map((ms) => permits.withPermit(task(ms))));
-}).run();
+const permits = await Semaphore.make(2).run();
+const batch = (files: number[]) => all(files.map((ms) => permits.withPermit(task(ms))));
+await all([batch([10, 20]), batch([15, 10])]).run();
 console.log(mostAtOnce); // → 2
 ```
 
@@ -107,17 +117,13 @@ happens as one step, so concurrent updates don't get lost.
 <!-- @embed packages/core/examples/16-basic-primitives.ts#ref -->
 
 ```ts
-import { eff, all, Ref } from "@spilne/perfect-core";
+import { all, Ref } from "@spilne/perfect-core";
 
-// A Ref is a mutable cell that fibers can share safely.
-const finalCount = await eff(function* () {
-  const counter = yield* Ref.make(0);
-  yield* all(Array.from({ length: 100 }, () => counter.update((n) => n + 1)));
-  // modify returns a value and sets a new state in one step
-  const before = yield* counter.modify((n) => [n, 0] as [number, number]);
-  return [before, yield* counter.get];
-}).run();
-console.log(finalCount); // → [100, 0]
+const bytes = await Ref.make(0).run();
+const chunks = [512, 256, 128];
+await all(chunks.map((size) => bytes.update((total) => total + size))).run();
+const uploaded = await bytes.get.run();
+console.log(uploaded); // → 896
 ```
 
 <!-- @end -->
@@ -130,6 +136,59 @@ console.log(finalCount); // → [100, 0]
 | `ref.modify(f)` | `f` returns `[result, newValue]`: change the value and get a result in one step |
 | `ref.getAndSet(a)` / `ref.getAndUpdate(f)` / `ref.updateAndGet(f)` | change it and get the old or new value |
 
+## Atomic updates across references
+
+Use `Ref.modify` for one value. When two pieces of in-memory state must
+change together, use `TRef` and software transactional memory (STM).
+Here a transfer decreases warehouse inventory and increases store
+inventory in a single commit.
+
+<!-- @embed packages/core/examples/19-debugging-and-stm.ts#stock-transfer -->
+
+```ts
+import { STM, TRef } from "@spilne/perfect-core";
+
+const warehouse = await TRef.make(3).run();
+const store = await TRef.make(0).run();
+
+const transfer = (quantity: number) =>
+  STM.gen(function* () {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0)
+      return yield* STM.fail("InvalidQuantity" as const);
+    const available = yield* warehouse.get;
+    yield* STM.check(available >= quantity);
+    yield* warehouse.set(available - quantity);
+    yield* store.update((n) => n + quantity);
+    return yield* store.get;
+  });
+
+const inStore = await transfer(2).commit().orDie().run();
+console.log(inStore); // → 2
+console.log(await warehouse.get.commit().run()); // → 1
+```
+
+<!-- @end -->
+
+`TRef.make` is an effect. Its `get`, `set`, `update` and `modify` operations
+build transactions. Combine them with `STM.gen`, `.map` or `.flatMap`
+before calling `.commit()` or `STM.atomically(transaction)` once.
+
+- **Invalid order.** `STM.fail(error)` discards the writes. The resulting
+  effect has a typed failure you can handle with `.catch`. A thrown defect
+  also discards the writes.
+- **Temporary shortage.** `STM.check(false)` or `yield* STM.retry` discards
+  pending writes, waits for a reference read by this attempt to change,
+  and replays the transaction. Read a reference first. Use a timeout on
+  the committed effect if the caller cannot wait indefinitely.
+- **Successful order.** Reads see earlier writes in the same transaction.
+  All changes become visible together before waiting fibers resume.
+
+Keep transaction bodies synchronous and pure. Replace immutable values
+instead of mutating objects in place. Perform logging and network calls
+after commit because the body may run repeatedly. Transactions run within
+one JavaScript process and should be short. For durable writes, use
+[PostgreSQL transactions](./17-distributed-backends.md#postgresql-transactions).
+
 ## Deferred
 
 A `Deferred` is a value that is set once, later. Fibers that `await` it wait
@@ -138,18 +197,13 @@ until it is set. Use it to signal "this is ready" from one fiber to another.
 <!-- @embed packages/core/examples/16-basic-primitives.ts#deferred -->
 
 ```ts
-import { eff, sleep, fork, join, Deferred } from "@spilne/perfect-core";
+import { Deferred } from "@spilne/perfect-core";
 
-// A Deferred is a value that will be set once, later. Fibers that await it
-// wait until someone sets it.
-const answer = await eff(function* () {
-  const ready = yield* Deferred.make<string>();
-  const waiter = yield* fork(ready.await);
-  yield* sleep(10);
-  yield* ready.succeed("done"); // returns false if it was already set
-  return yield* join(waiter);
-}).run();
-console.log(answer); // → "done"
+const ready = await Deferred.make<string>().run();
+const download = ready.await.run();
+await ready.succeed("report.csv").run();
+const file = await download;
+console.log(file); // → "report.csv"
 ```
 
 <!-- @end -->
@@ -163,7 +217,11 @@ console.log(answer); // → "done"
 
 ## CircuitBreaker
 
-A breaker has three states (`cb.state`):
+The carrier is offline. After two failed shipping quotes, the third
+shopper gets an immediate fallback. Check the request count to see how
+many calls reached the carrier.
+
+::: details How the breaker opens and recovers
 
 - `"closed"`: calls run normally. After `failureThreshold` failures in a
   row, the breaker opens.
@@ -174,23 +232,24 @@ A breaker has three states (`cb.state`):
   goes back to `"open"` and the timer starts over. Other calls made during the trial fail with
   `CircuitOpen`.
 
+:::
+
 <!-- @embed packages/core/examples/14-primitives.ts#circuit-breaker -->
 
 ```ts
-import { succeed, CircuitBreaker, type Eff, type Throws } from "@spilne/perfect-core";
+import { fail, sync, CircuitBreaker } from "@spilne/perfect-core";
 
-// 3-state breaker — Closed → Open after `failureThreshold` failures.
-// While Open, calls reject fast with typed `CircuitOpen` error.
-const cb = CircuitBreaker.make<string>({
-  failureThreshold: 3,
-  resetTimeoutMs: 1000,
-});
+const breaker = CircuitBreaker.make<string>({ failureThreshold: 2, resetTimeoutMs: 30_000 });
+let requests = 0;
+const shipping = sync(() => ++requests).flatMap(() => fail("Carrier offline"));
+const quote = breaker
+  .protect(shipping)
+  .catch((error) => sync(() => (typeof error === "string" ? error : "Try again later")));
 
-// Wrap any effect with .protect()
-const safeCall = (n: number): Eff<number, Throws<string | { _tag: "CircuitOpen" }>> =>
-  cb.protect(succeed(n * 2));
-
-console.log(await safeCall(21).orDie().run()); // → 42
+console.log(await quote.run()); // → "Carrier offline"
+console.log(await quote.run()); // → "Carrier offline"
+console.log(await quote.run()); // → "Try again later"
+console.log(requests); // → 2
 ```
 
 <!-- @end -->
@@ -215,7 +274,7 @@ up every fiber and fill memory with waiting calls.
 <!-- @embed packages/core/examples/14-primitives.ts#bulkhead -->
 
 ```ts
-import { eff, succeed, sleep, fork, join, all, Bulkhead, Deferred } from "@spilne/perfect-core";
+import { eff, sleep, fork, join, all, Bulkhead, Deferred } from "@spilne/perfect-core";
 
 // At most 2 calls run at once and 1 may wait; the next one is turned away
 // at once with a typed BulkheadFull instead of piling up.
@@ -258,7 +317,7 @@ should query the DB").
 <!-- @embed packages/core/examples/14-primitives.ts#singleflight -->
 
 ```ts
-import { eff, sleep, all, Singleflight } from "@spilne/perfect-core";
+import { sleep, all, Singleflight } from "@spilne/perfect-core";
 
 // Deduplicate concurrent calls with the same key — leader runs the work
 // once, followers wait and receive the same result.
@@ -267,8 +326,7 @@ let fetchCount = 0;
 const fetchUser = (id: number) =>
   sf.do(
     `user:${id}`,
-    eff(function* () {
-      yield* sleep(10);
+    sleep(10).map(() => {
       fetchCount++;
       return { id, name: `user-${id}` };
     }),
@@ -317,10 +375,7 @@ const CustomerById = RequestResolver.make({
 
 const orders = [{ customer: "c1" }, { customer: "c2" }, { customer: "c1" }];
 const customers = await all(orders.map((order) => CustomerById.get(order.customer))).run();
-assertEq(
-  customers.map((customer) => customer?.name),
-  ["customer c1", "customer c2", "customer c1"],
-);
+console.log(customers.map((customer) => customer?.name)); // → ["customer c1", "customer c2", "customer c1"]
 console.log(queries); // → [["c1", "c2"]]
 ```
 
@@ -340,24 +395,17 @@ console.log(queries); // → [["c1", "c2"]]
 
 ## RateLimiter
 
-Three strategies — `slidingWindow`, `fixedWindow`, `tokenBucket`. Each
-has fail-fast (`tryAcquire` / `acquire`) and blocking (`acquireWaiting`)
-modes.
+Ten emails are ready to send. The bucket starts with five tokens, so
+only five can go out immediately. Use `tryAcquire` to decide which ones
+to defer, or `acquireWaiting` to wait for a token.
 
 <!-- @embed packages/core/examples/14-primitives.ts#rate-limiter -->
 
 ```ts
-import { eff, RateLimiter } from "@spilne/perfect-core";
+import { all, RateLimiter } from "@spilne/perfect-core";
 
-// Three strategies. tryAcquire returns boolean; acquireWaiting blocks.
-const rl = await RateLimiter.tokenBucket({ limit: 5, windowMs: 1000 }).orDie().run();
-
-// Try 10 acquires — first 5 succeed, rest get false
-const attempts = await eff(function* () {
-  const results: boolean[] = [];
-  for (let i = 0; i < 10; i++) results.push(yield* rl.tryAcquire);
-  return results;
-})
+const emails = await RateLimiter.tokenBucket({ limit: 5, windowMs: 60_000 }).orDie().run();
+const attempts = await all(Array.from({ length: 10 }, () => emails.tryAcquire))
   .orDie()
   .run();
 console.log(attempts.filter(Boolean).length); // → 5
@@ -384,38 +432,19 @@ console.log(attempts.filter(Boolean).length); // → 5
 
 ## Latch
 
-`CountDownLatch` — N parties decrement, awaiters release when count hits
-zero. Single-shot.
+Open the store once both the catalog and checkout are ready. Each
+service calls `countDown` once. The launch waits for the second signal.
 
 <!-- @embed packages/core/examples/14-primitives.ts#latch -->
 
 ```ts
-import { eff, sync, sleep, fork, join, Latch } from "@spilne/perfect-core";
+import { Latch } from "@spilne/perfect-core";
 
-// CountDownLatch — N parties decrement, awaiters release when count hits 0.
-const events: string[] = [];
-await eff(function* () {
-  const ready = yield* Latch.make({ count: 3 });
-
-  // Awaiter blocks until the 3 parties have arrived
-  const watcher = yield* fork(
-    ready.await.flatMap(() =>
-      sync(() => {
-        events.push("released");
-      }),
-    ),
-  );
-
-  // Three workers count down at different times
-  yield* fork(sleep(10).flatMap(() => ready.countDown));
-  yield* fork(sleep(20).flatMap(() => ready.countDown));
-  yield* fork(sleep(30).flatMap(() => ready.countDown));
-
-  yield* join(watcher);
-})
-  .orDie()
-  .run();
-console.log(events); // → ["released"]
+const ready = await Latch.make({ count: 2 }).run();
+const launch = ready.await.map(() => "Store open").run();
+await ready.countDown.run();
+await ready.countDown.run();
+console.log(await launch); // → "Store open"
 ```
 
 <!-- @end -->
@@ -436,28 +465,13 @@ multi-phase tests.
 <!-- @embed packages/core/examples/14-primitives.ts#barrier -->
 
 ```ts
-import { eff, sleep, fork, join, Barrier } from "@spilne/perfect-core";
+import { all, Barrier } from "@spilne/perfect-core";
 
-// CyclicBarrier — N parties block until all have arrived, then all proceed.
-const arrived: number[] = [];
-await eff(function* () {
-  const barrier = yield* Barrier.make({ parties: 3 });
-  const party = (n: number) =>
-    eff(function* () {
-      yield* sleep(n * 5); // each party arrives at different times
-      yield* barrier.await; // blocks until all 3 are here
-      arrived.push(n);
-    });
-  const f1 = yield* fork(party(1));
-  const f2 = yield* fork(party(2));
-  const f3 = yield* fork(party(3));
-  yield* join(f1);
-  yield* join(f2);
-  yield* join(f3);
-})
-  .orDie()
-  .run();
-console.log(arrived.sort()); // → [1, 2, 3]
+const workers = ["east", "west", "central"];
+const barrier = await Barrier.make({ parties: workers.length }).run();
+const start = (name: string) => barrier.await.map(() => name);
+const started = await all(workers.map(start)).run();
+console.log(started); // → ["east", "west", "central"]
 ```
 
 <!-- @end -->
@@ -475,49 +489,20 @@ Broadcast channel. Every subscriber sees every message via its own queue.
 <!-- @embed packages/core/examples/14-primitives.ts#pubsub -->
 
 ```ts
-import { eff, sync, sleep, fork, join, PubSub } from "@spilne/perfect-core";
+import { eff, all, PubSub } from "@spilne/perfect-core";
 
-// Broadcast channel — every subscriber gets every message.
-const seen: number[][] = [[], [], []];
-await eff(function* () {
-  const pubsub = yield* PubSub.unbounded<number>();
-  const subA = yield* pubsub.subscribe;
-  const subB = yield* pubsub.subscribe;
-  const subC = yield* pubsub.subscribe;
-  const fA = yield* fork(
-    subA.take(3).forEach((n) =>
-      sync(() => {
-        seen[0]!.push(n);
-      }),
-    ),
-  );
-  const fB = yield* fork(
-    subB.take(3).forEach((n) =>
-      sync(() => {
-        seen[1]!.push(n);
-      }),
-    ),
-  );
-  const fC = yield* fork(
-    subC.take(3).forEach((n) =>
-      sync(() => {
-        seen[2]!.push(n);
-      }),
-    ),
-  );
-  yield* sleep(5); // let subscribers register
-  yield* pubsub.publish(1);
-  yield* pubsub.publish(2);
-  yield* pubsub.publish(3);
-  yield* join(fA);
-  yield* join(fB);
-  yield* join(fC);
-})
-  .orDie()
-  .run();
-console.log(seen[0]); // → [1, 2, 3]
-console.log(seen[1]); // → [1, 2, 3]
-console.log(seen[2]); // → [1, 2, 3]
+const [audit, latest] = await eff(function* () {
+  const events = yield* PubSub.bounded<string>(2);
+  const history = yield* events.subscribe;
+  const dashboard = yield* events.subscribe;
+
+  yield* events.publish("created");
+  yield* events.publish("paid");
+  yield* events.shutdown();
+  return yield* all([history.toArray(), dashboard.last()]);
+}).run();
+console.log(audit); // → ["created", "paid"]
+console.log(latest); // → "paid"
 ```
 
 <!-- @end -->
@@ -530,6 +515,11 @@ console.log(seen[2]); // → [1, 2, 3]
 | `ps.shutdown()`                                   | close all subscriber streams                          |
 | `ps.subscriberCount`                              | inspection                                            |
 
+Use a queue to divide jobs among workers. Use `PubSub` when every active
+subscriber needs its own copy of each event. A bounded subscription slows
+publishers when its queue fills. After shutdown, new in-process subscriptions
+return an empty stream.
+
 ## SubscriptionRef
 
 A `Ref<A>` that also exposes a change `Stream<A>`. The stream emits the
@@ -538,28 +528,15 @@ A `Ref<A>` that also exposes a change `Stream<A>`. The stream emits the
 <!-- @embed packages/core/examples/14-primitives.ts#subscription-ref -->
 
 ```ts
-import { eff, sync, sleep, fork, join, SubscriptionRef } from "@spilne/perfect-core";
+import { eff, SubscriptionRef } from "@spilne/perfect-core";
 
-// Ref<A> + change Stream — reactive cell. `changes` emits current value
-// first, then every subsequent set/update.
-const observed: string[] = [];
-await eff(function* () {
+const observed = await eff(function* () {
   const config = yield* SubscriptionRef.make("v1");
-  const stream = yield* config.changes;
-  const reader = yield* fork(
-    stream.take(3).forEach((v) =>
-      sync(() => {
-        observed.push(v);
-      }),
-    ),
-  );
-  yield* sleep(5);
+  const changes = yield* config.changes;
   yield* config.set("v2");
   yield* config.update((v) => `${v}-patched`);
-  yield* join(reader);
-})
-  .orDie()
-  .run();
+  return yield* changes.take(3).toArray();
+}).run();
 console.log(observed); // → ["v1", "v2", "v2-patched"]
 ```
 

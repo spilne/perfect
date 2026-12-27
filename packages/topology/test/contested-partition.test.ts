@@ -105,7 +105,7 @@ describe("a partition another instance still holds", () => {
     const exits = await handle.awaitExit();
     expect(exits.map((exit) => exit._tag)).toEqual(["Failure"]);
     const cause = exits[0]?._tag === "Failure" ? exits[0].cause : undefined;
-    expect(cause?._tag === "Die" && String(cause.defect)).toContain(
+    expect(cause?._tag === "Fail" && String(cause.error)).toContain(
       "partition 0 is owned by another instance",
     );
     expect(sink.items).toEqual(["b"]);

@@ -13,6 +13,8 @@ export interface PartitionContext {
   lease: StatePartitionLease;
   readonly values: Map<string, unknown>;
   inflight: number;
+  /** Set once the lease is being given up. */
+  releasing?: boolean;
   /**
    * Ids of the source records being processed right now. A source can
    * deliver a record again before its first copy is committed (a queue's
@@ -107,7 +109,10 @@ export class PartitionLifecycle {
    * shutdown): those records will never finish, and they were not acked, so
    * they are delivered again to whoever owns the partition next.
    */
-  async revoke(partition: Partition, options: { waitForInflight?: boolean } = {}): Promise<void> {
+  async revoke(
+    partition: Partition,
+    options: { waitForInflight?: boolean; flush?: () => Promise<void> } = {},
+  ): Promise<void> {
     const pending = this.activations.get(partition);
     if (pending) await pending;
     const context = this.contexts.get(partition);
@@ -115,12 +120,14 @@ export class PartitionLifecycle {
     if (options.waitForInflight !== false) {
       const deadline = Date.now() + this.options.leaseMs;
       while (context.inflight > 0 && Date.now() < deadline) {
+        await options.flush?.();
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
       if (context.inflight > 0) {
         throw new Error(`partition ${partition} did not drain before lease revocation`);
       }
     }
+    context.releasing = true;
     const checkpoint = await this.options.stateBackend.commit({
       lease: context.lease,
       mutations: [],
@@ -142,8 +149,10 @@ export class PartitionLifecycle {
         lease: context.lease,
         leaseMs: this.options.leaseMs,
       });
-      if (!renewed) throw new Error(`partition ${context.lease.scope.partition} lease was fenced`);
-      context.lease = renewed;
+      if (renewed) context.lease = renewed;
+      else if (!context.releasing) {
+        throw new Error(`partition ${context.lease.scope.partition} lease was fenced`);
+      }
     }
   }
 }

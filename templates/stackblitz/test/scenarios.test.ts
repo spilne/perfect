@@ -15,3 +15,21 @@ describe("StackBlitz playground scenarios", () => {
     expect(evaluateSource("return Stream.missing();")).rejects.toBeInstanceOf(Error);
   });
 });
+
+test("record recovery keeps processing after a rejected order", async () => {
+  const scenario = scenarios.find(({ id }) => id === "recover-record")!;
+  expect(await evaluateSource(scenario.source)).toEqual([
+    { status: "accepted", quantity: 4 },
+    { status: "rejected", quantity: 0 },
+    { status: "accepted", quantity: 2 },
+  ]);
+});
+
+test("the opening stream counts paid orders after filtering", async () => {
+  const first = scenarios[0]!;
+  expect(first.id).toBe("paid-orders");
+  expect(await evaluateSource(first.source)).toEqual([101, 103]);
+  expect(await evaluateSource(first.source.replace(".take(2)", ".take(3)"))).toEqual([
+    101, 103, 104,
+  ]);
+});

@@ -25,9 +25,13 @@ function importedLocalNames(source: string): Set<string> {
 export function ensureCoreImports(original: string, transformed: string): string {
   if (transformed === original) return transformed;
   const bound = importedLocalNames(original);
-  const missing = HELPERS.filter(
-    (name) => !bound.has(name) && new RegExp(`\\b${name}\\(`).test(transformed),
-  );
+  const missing = HELPERS.filter((name) => {
+    if (bound.has(name)) return false;
+    // Plain for-comprehensions never introduce helpers. Preserve calls
+    // to user-defined functions and methods with the same names.
+    const calls = new RegExp(`\\b${name}\\(`, "g");
+    return (transformed.match(calls)?.length ?? 0) > (original.match(calls)?.length ?? 0);
+  });
   if (missing.length === 0) return transformed;
   return `import { ${missing.join(", ")} } from "@spilne/perfect-core";\n${transformed}`;
 }

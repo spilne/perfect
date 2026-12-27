@@ -93,6 +93,8 @@ if (args.includes("--verify-tag")) {
   ]);
   if (!dryRun) {
     const released = await Bun.file(resolve(root, "packages/core/package.json")).json();
-    console.log(`Release prepared. Push with: git push --atomic origin main v${released.version}`);
+    console.log(
+      `Release prepared. Push with: git push --atomic --no-follow-tags origin main v${released.version}`,
+    );
   }
 }

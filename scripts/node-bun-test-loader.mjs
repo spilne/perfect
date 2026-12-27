@@ -153,6 +153,8 @@ export async function load(url, context, nextLoad) {
       throw new Error(`bun transpiler failed for ${url}: ${message}`);
     }
 
+    // Bun lowers import.meta.main to a CommonJS check even for ESM output.
+    result.stdout = result.stdout.replaceAll("require.main == require.module", "import.meta.main");
     const injectImportMetaDir = result.stdout.includes("import.meta.dir")
       ? 'const __nodeImportMetaDir = decodeURIComponent(new URL(".", import.meta.url).pathname);\n'
       : "";

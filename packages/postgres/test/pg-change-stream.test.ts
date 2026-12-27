@@ -1,5 +1,6 @@
+import { fakeDb } from "./fake-db";
 import { describe, it, expect } from "bun:test";
-import { type Eff, type Stream, SyncScheduler, runFiber } from "@spilne/perfect-core";
+import { type Eff, type Stream, SyncScheduler, run, runFiber } from "@spilne/perfect-core";
 import { PgChangeStream, offsetToDate } from "../src/lib/pg-change-stream";
 
 describe("offsetToDate — Offset → poll cursor mapping", () => {
@@ -77,4 +78,37 @@ describe("PgChangeStream channel names", () => {
         }),
     ).toThrow(RangeError);
   });
+});
+
+it("matches one notification to one poll row while preserving identical inserts", async () => {
+  const rows = ["same", "same", "other"].map((payload, seq) => ({
+    payload,
+    seq,
+    ts: "2026-01-01",
+  }));
+  const { db } = fakeDb(() => rows.splice(0));
+  const sql = {
+    listen: async (_channel: string, emit: (value: string) => void) => {
+      emit('"same"');
+      return { unlisten: async () => {} };
+    },
+  };
+  const changes = new PgChangeStream<string>({
+    db,
+    sql: sql as never,
+    channel: "events",
+    table: "events",
+    payloadColumn: "payload",
+    pollIntervalMs: 5,
+  });
+  const values = changes
+    .subscribeFrom({ offset: { type: "earliest" } })
+    .take(3)
+    .toArray()
+    .orDie();
+  expect(await run(values, { signal: AbortSignal.timeout(1000) })).toEqual([
+    "same",
+    "same",
+    "other",
+  ]);
 });

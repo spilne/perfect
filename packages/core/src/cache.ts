@@ -8,7 +8,7 @@
 // optional LRU eviction via `maxSize`, and introspection methods.
 
 import { type Eff } from "./eff.js";
-import { failCause, onExit, succeed, suspend, sync } from "./constructors.js";
+import { failCause, onExit, succeed, suspend, sync, uninterruptibleMask } from "./constructors.js";
 import { Clock } from "./clock.js";
 import { Cause } from "./cause.js";
 import { InProcessDeferred } from "./deferred.js";
@@ -27,23 +27,42 @@ import type { Exit } from "./exit.js";
 class InFlight<K> {
   private readonly flights = new Map<K, InProcessDeferred<Exit<unknown, unknown>>>();
 
-  run<A, S>(key: K, compute: Eff<A, S>, tryAgain: () => Eff<A, S>): Eff<A, S> {
-    return suspend(() => {
-      const existing = this.flights.get(key);
-      if (existing !== undefined) {
-        return (existing.await as Eff<Exit<unknown, A>, never>).flatMap((exit) =>
-          replay(exit, tryAgain),
+  /** `compute` gets `isCurrent`: false once the key has been forgotten. */
+  run<A, S>(
+    key: K,
+    compute: (isCurrent: () => boolean) => Eff<A, S>,
+    tryAgain: () => Eff<A, S>,
+  ): Eff<A, S> {
+    // Masked so that a registered flight always gets its finalizer.
+    return uninterruptibleMask((restore) =>
+      suspend(() => {
+        const existing = this.flights.get(key);
+        if (existing !== undefined) {
+          return restore(
+            (existing.await as Eff<Exit<unknown, A>, never>).flatMap((exit) =>
+              replay(exit, tryAgain),
+            ),
+          );
+        }
+        const flight = new InProcessDeferred<Exit<unknown, unknown>>();
+        this.flights.set(key, flight);
+        return onExit(restore(compute(() => this.flights.get(key) === flight)), (exit) =>
+          suspend(() => {
+            if (this.flights.get(key) === flight) this.flights.delete(key);
+            return flight.succeed(exit).map(() => undefined);
+          }),
         );
-      }
-      const flight = new InProcessDeferred<Exit<unknown, unknown>>();
-      this.flights.set(key, flight);
-      return onExit(compute, (exit) =>
-        suspend(() => {
-          if (this.flights.get(key) === flight) this.flights.delete(key);
-          return flight.succeed(exit).map(() => undefined);
-        }),
-      );
-    }) as Eff<A, S>;
+      }),
+    ) as Eff<A, S>;
+  }
+
+  /** Later callers start a new computation instead of joining this one. */
+  forget(key: K): void {
+    this.flights.delete(key);
+  }
+
+  forgetAll(): void {
+    this.flights.clear();
   }
 }
 
@@ -93,16 +112,18 @@ export function cached<A, S>(eff: Eff<A, S>, opts: { ttlMs?: number } = {}): Cac
   const getOrCompute: Eff<A, S> = nowEff.flatMap((t: number) => {
     if (entry !== null && entry.expiresAt > t) return succeed(entry.value);
     if (entry !== null) entry = null; // expired
-    const compute = eff.flatMap((value: A) => {
-      const expiresAt = ttlMs === Infinity ? Infinity : t + ttlMs;
-      entry = { value, expiresAt };
-      return succeed(value);
-    });
+    const compute = (isCurrent: () => boolean) =>
+      eff.flatMap((value: A) => {
+        const expiresAt = ttlMs === Infinity ? Infinity : t + ttlMs;
+        if (isCurrent()) entry = { value, expiresAt };
+        return succeed(value);
+      });
     return inFlight.run("value", compute, () => getOrCompute);
   }) as Eff<A, S>;
 
   const invalidate: Eff<void, never> = sync(() => {
     entry = null;
+    inFlight.forget("value");
   });
 
   const current: Eff<A | undefined, never> = nowEff.map((t: number) =>
@@ -200,28 +221,33 @@ export function cachedBy<K, A, S>(
         return succeed(entry.value);
       }
       if (entry !== undefined) store.delete(hash); // expired
-      const compute = build(key).flatMap((value: A) => {
-        const entryTtl = resolveTtl(value);
-        const expiresAt = entryTtl === Infinity ? Infinity : t + entryTtl;
-        sweep(t);
-        // evict oldest if full
-        if (store.size >= maxSize) {
-          const firstKey = store.keys().next().value;
-          if (firstKey !== undefined) store.delete(firstKey);
-        }
-        store.set(hash, { value, expiresAt });
-        return succeed(value);
-      });
+      const compute = (isCurrent: () => boolean) =>
+        build(key).flatMap((value: A) => {
+          if (!isCurrent()) return succeed(value);
+          const entryTtl = resolveTtl(value);
+          const expiresAt = entryTtl === Infinity ? Infinity : t + entryTtl;
+          sweep(t);
+          // evict oldest if full
+          if (store.size >= maxSize) {
+            const firstKey = store.keys().next().value;
+            if (firstKey !== undefined) store.delete(firstKey);
+          }
+          store.set(hash, { value, expiresAt });
+          return succeed(value);
+        });
       return inFlight.run(hash, compute, () => get(key));
     }) as Eff<A, S>;
 
   const invalidate = (key: K): Eff<void, never> =>
     sync(() => {
-      store.delete(keyFn(key));
+      const hash = keyFn(key);
+      store.delete(hash);
+      inFlight.forget(hash);
     });
 
   const invalidateAll: Eff<void, never> = sync(() => {
     store.clear();
+    inFlight.forgetAll();
   });
 
   const has = (key: K): Eff<boolean, never> =>

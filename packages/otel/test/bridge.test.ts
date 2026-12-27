@@ -10,7 +10,7 @@ import {
   MetricsRegistry,
 } from "@spilne/perfect-core";
 import type { Meter, Tracer as OtelApiTracer } from "@opentelemetry/api";
-import { OtelTracer, OtelMetricsExporter } from "../src";
+import { appTelemetry, workerMetrics, OtelTracer, OtelMetricsExporter } from "../src";
 
 // ── Fakes over the otel API surface we touch ───────────────────────
 
@@ -208,4 +208,91 @@ describe("label keys with special characters", () => {
     expect(recorded.map((r) => r.labels)).toContainEqual({ a: "x,b=y" });
     expect(recorded.map((r) => r.labels)).toContainEqual({ a: "x", b: "y" });
   });
+});
+
+test("counter baselines reset when the registry is cleared between exports", () => {
+  const registry = new MetricsRegistry();
+  const { meter, counters } = makeFakeMeter();
+  const exporter = new OtelMetricsExporter(meter, registry);
+  for (const n of [3, 3, 1]) {
+    registry.counter("reqs").inc(n);
+    exporter.export();
+    registry.clear();
+  }
+  expect(counters.get("reqs")!.map((r) => r.value)).toEqual([3, 3, 1]);
+});
+
+test("worker instruments report retries, safe partition lag and topology snapshots", async () => {
+  const { meter, counters, gauges, histograms } = makeFakeMeter();
+  const metrics = workerMetrics(meter, "billing");
+  const { TestQueue, withWorkerPolicy } = await import("@spilne/perfect-core/connect");
+  const result = await new TestQueue([1])
+    .worker()
+    .monitor(metrics)
+    .handle(
+      withWorkerPolicy(() => fail("offline"), { retry: { times: 2 }, onRetry: metrics.onRetry }),
+    )
+    .runExit();
+  expect(result._tag).toBe("Failure");
+  expect(counters.get("perfect.worker.retries")?.length).toBe(2);
+  expect(histograms.get("perfect.worker.retry_delay")?.length).toBe(2);
+  expect(gauges.get("perfect.worker.handler_failures")?.[0]?.value).toBe(1);
+  const sample = {
+    closed: false,
+    inFlight: 1,
+    handled: 1,
+    handledPerSecond: 2,
+    handlerFailures: 0,
+    ackFailures: 0,
+    lastHandlerMs: 5,
+    oldestAgeMs: null,
+    backlog: null,
+    partitions: [
+      { partition: 3, lag: "99", stalled: true },
+      { partition: 4, lag: "9007199254740993", stalled: false },
+    ],
+  };
+  metrics.onSample({
+    ...sample,
+    saturatedMs: 60400,
+    rebalanceStorm: true,
+    heartbeat: "stalled",
+    sampleError: new Error("down"),
+  });
+  metrics.onSample({ ...sample, rebalanceStorm: false, heartbeat: "ok", partitions: [] });
+  expect(
+    gauges
+      .get("perfect.worker.saturated_ms")
+      ?.slice(-2)
+      .map((x) => x.value),
+  ).toEqual([60400, 0]);
+  expect(gauges.get("perfect.kafka.rebalance_storm")?.map((x) => x.value)).toEqual([1, 0]);
+  for (const key of ["heartbeat_fault", "sample_failed", "stalled"])
+    expect(gauges.get("perfect.kafka." + key)?.map((x) => x.value)).toEqual(
+      key === "stalled" ? [1, 0, 0] : [1, 0],
+    );
+  expect(gauges.get("perfect.kafka.partition_lag")).toEqual([
+    { value: 99, labels: { worker: "billing", partition: 3 } },
+  ]);
+  const stop = metrics.observeTopology({
+    metrics: () => ({ itemsProcessed: 5, activeWindows: 2, lateRecords: 1, watermarkLagMs: 25 }),
+  });
+  stop();
+  expect(gauges.get("perfect.topology.watermark_lag")?.[0]?.value).toBe(25);
+});
+
+test("lifecycle telemetry ends spans and records one terminal duration", async () => {
+  const { meter, counters, histograms } = makeFakeMeter();
+  const { tracer, spans } = makeFakeOtelTracer();
+  const onState = appTelemetry({ name: "orders", meter, tracer });
+  await fail("private").app().runExit({ onState });
+  expect(spans.map((span) => [span.name, span.ended])).toEqual([
+    ["perfect.app.running", true],
+    ["perfect.app.failed", true],
+  ]);
+  expect(spans.at(-1)?.status?.code).toBe(2);
+  expect(spans.at(-1)?.attributes["perfect.app.issues"]).toEqual(["typed-failure"]);
+  expect(counters.get("perfect.app.transitions")).toHaveLength(2);
+  expect(histograms.get("perfect.app.lifetime")).toHaveLength(1);
+  expect(JSON.stringify(spans)).not.toContain("private");
 });

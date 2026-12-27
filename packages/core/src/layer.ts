@@ -7,7 +7,7 @@
 //   );
 //
 //   const AppLive = Layer.merge(DbLive, CacheLive, LoggerLive);
-//   await run(program.with(AppLive));
+//   await program.with(AppLive).run();
 //
 // The record key is the service name (matches `service<T>()("Db")`'s name).
 // At .with() time we recover the tag's Symbol via Symbol.for — no global

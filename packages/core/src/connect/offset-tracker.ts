@@ -42,12 +42,13 @@ export class OffsetTracker {
    *  - **Rebalance / seek rewind:** if a partition is revoked then reassigned
    *    (or seeked), the broker redelivers from the last *committed* offset,
    *    which can be BELOW our advanced frontier. Lowering to it lets commits
-   *    resume — no driver rebalance callback required. Reordering-safe (we take
-   *    the min, never clear), so it's correct downstream of parallel maps too.
+   *    resume — no driver rebalance callback required. A rewind starts a new
+   *    generation. Stop old completions before observing a rewind.
    */
   observe(partition: Partition, offset: number): void {
     const front = this.frontier.get(partition);
     if (front === undefined || offset < front) {
+      if (front !== undefined) this.completed.delete(partition);
       this.frontier.set(partition, offset);
     }
   }
@@ -57,6 +58,7 @@ export class OffsetTracker {
    * recovery). Prefer {@link observe}, which seeds automatically in delivery order.
    */
   setFrontier(partition: Partition, offset: number): void {
+    this.completed.delete(partition);
     this.frontier.set(partition, offset);
   }
 

@@ -9,11 +9,12 @@
 //
 // Built atop Ref<A> + PubSub<A>. Eff-typed contract; in-process by default.
 
-import { type Eff, type Throws } from "./eff.js";
+import { type Eff } from "./eff.js";
+import { uninterruptible } from "./constructors.js";
+import { InProcessSemaphore } from "./semaphore.js";
 import { type Ref, Ref as RefNS } from "./ref.js";
 import { type PubSub, PubSub as PubSubNS } from "./pubsub.js";
 import { Stream } from "./stream/index.js";
-import { type QueueClosed } from "./queue.js";
 
 export interface SubscriptionRef<A, S = never> {
   /** Read the current value. */
@@ -26,10 +27,14 @@ export interface SubscriptionRef<A, S = never> {
    * Stream of changes. Emits the current value as the first element,
    * then every subsequent set/update.
    */
-  readonly changes: Eff<Stream<A, S | Throws<QueueClosed>>, S>;
+  readonly changes: Eff<Stream<A, S>, S>;
 }
 
 class InProcessSubscriptionRef<A> implements SubscriptionRef<A> {
+  // Keeps storing and publishing a value one step, also as seen by a
+  // subscription being made.
+  private readonly lock = new InProcessSemaphore(1);
+
   constructor(
     private readonly ref: Ref<A>,
     private readonly pubsub: PubSub<A>,
@@ -40,24 +45,27 @@ class InProcessSubscriptionRef<A> implements SubscriptionRef<A> {
   }
 
   set(value: A): Eff<void, never> {
-    return this.ref
-      .set(value)
-      .flatMap(() => this.pubsub.publish(value).map(() => undefined)) as Eff<void, never>;
+    return this.change(this.ref.set(value).map(() => value));
   }
 
   update(f: (a: A) => A): Eff<void, never> {
-    return this.ref
-      .updateAndGet(f)
-      .flatMap((next: A) => this.pubsub.publish(next).map(() => undefined)) as Eff<void, never>;
+    return this.change(this.ref.updateAndGet(f));
   }
 
-  get changes(): Eff<Stream<A, Throws<QueueClosed>>, never> {
-    return this.ref.get.flatMap((current: A) =>
-      this.pubsub.subscribe.map(
-        (subscribed: Stream<A, Throws<QueueClosed>>) =>
-          Stream.of(current).concat(subscribed) as Stream<A, Throws<QueueClosed>>,
+  get changes(): Eff<Stream<A, never>, never> {
+    return this.lock.withPermit(
+      this.ref.get.flatMap((current: A) =>
+        this.pubsub.subscribe.map((subscribed: Stream<A, never>) =>
+          Stream.of(current).concat(subscribed),
+        ),
       ),
     );
+  }
+
+  private change(store: Eff<A, never>): Eff<void, never> {
+    return this.lock.withPermit(
+      uninterruptible(store.flatMap((value: A) => this.pubsub.publish(value).map(() => undefined))),
+    ) as Eff<void, never>;
   }
 }
 

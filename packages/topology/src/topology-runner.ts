@@ -1,6 +1,10 @@
 import {
+  Transactor,
+  uninterruptible,
+  TaggedError,
+  App,
+  failCause,
   type Eff,
-  type ExitT,
   type Fiber,
   type Throws,
   Cause,
@@ -9,11 +13,10 @@ import {
   all,
   awaitFiber,
   forkDaemon,
-  fromPromise,
+  tryPromise,
   join,
   Queue,
   runExit,
-  runFiber,
   succeed,
   suspend,
   sync,
@@ -36,7 +39,6 @@ import {
   isTransactionalSinkable,
   type Acknowledgeable,
   type Envelope,
-  type ManagedAcknowledgementSubscription,
   type PartitionedStateBackend,
   type PartitionStateCommit,
   type PartitionStateSnapshot,
@@ -59,9 +61,49 @@ import type {
   TopologyHandle,
   TopologyMetrics,
   TopologyNode,
+  SinkNode,
 } from "./types.js";
 
+export class TopologyLifecycleError extends TaggedError("TopologyLifecycleError")<{
+  operation: "start" | "shutdown";
+  cause: unknown;
+}>() {}
+
 export class TopologyRunner {
+  /** Run the scoped topology until completion or cancellation. Propagate branch failures. */
+  static app(topology: BuiltTopology, config: TopologyConfig) {
+    return App.instrumented((_signal, register) =>
+      TopologyRunner.scoped(topology, config).use((handle) => {
+        register?.(() => ({ kind: "topology", ...handle.metrics() }));
+        return tryPromise(
+          () => handle.awaitExit(),
+          (cause) => cause,
+        ).flatMap((exits) => {
+          const failed =
+            exits.find((exit) => exit._tag === "Failure" && !Cause.isInterruptedOnly(exit.cause)) ??
+            exits.find((exit) => exit._tag === "Failure");
+          return failed?._tag === "Failure" ? failCause(failed.cause) : succeed(undefined);
+        });
+      }),
+    );
+  }
+  static scoped(
+    topology: BuiltTopology,
+    config: TopologyConfig,
+  ): Eff<TopologyHandle, Throws<TopologyLifecycleError>> {
+    return tryPromise(
+      () => TopologyRunner.run(topology, config),
+      (cause) => new TopologyLifecycleError({ operation: "start", cause }),
+    )
+      .acquireRelease((handle) =>
+        tryPromise(
+          () => handle.shutdown(),
+          (cause) => new TopologyLifecycleError({ operation: "shutdown", cause }),
+        ),
+      )
+      .uninterruptible();
+  }
+
   static async run(topology: BuiltTopology, config: TopologyConfig): Promise<TopologyHandle> {
     return new TopologyRunnerInstance(topology, config).start();
   }
@@ -104,7 +146,9 @@ class RateLimiter {
     while (true) {
       const now = Date.now();
       const elapsed = (now - this.lastRefill) / 1000;
-      this.tokens = Math.min(this.maxPerSecond, this.tokens + elapsed * this.maxPerSecond);
+      // A rate below 1 still has to be able to save up one whole token.
+      const burst = Math.max(1, this.maxPerSecond);
+      this.tokens = Math.min(burst, this.tokens + elapsed * this.maxPerSecond);
       this.lastRefill = now;
       if (this.tokens >= 1) {
         this.tokens -= 1;
@@ -138,7 +182,7 @@ interface TopologyRecord {
   readonly partition: Partition;
   readonly completion: RecordCompletion;
   readonly skip: boolean;
-  /** Set by an eventTime() step; otherwise read from the value when needed. */
+  /** Explicit event time overrides the source timestamp. */
   readonly eventTime?: number;
   /**
    * A marker sent after the last record of a source that has ended: window
@@ -160,7 +204,10 @@ class WindowOperatorState {
   /** Newest event time seen in the partition; the watermark follows it. */
   newestEventTime = -Infinity;
 
-  constructor(readonly manager: WindowManager<unknown, unknown, unknown>) {}
+  constructor(
+    readonly manager: WindowManager<unknown, unknown, unknown>,
+    readonly lateness: number,
+  ) {}
 }
 
 class TopologyRunnerInstance {
@@ -168,6 +215,7 @@ class TopologyRunnerInstance {
   private readonly stageId: StageId;
   private readonly instanceId: TopologyInstanceId;
   private readonly leaseMs: number;
+  private readonly tx?: Transactor<"topology", unknown, Throws<unknown>>;
   private readonly stateBackend: PartitionedStateBackend<unknown>;
   private readonly legacyStateBackend?: StateBackend<string, unknown>;
   private readonly partitionLifecycle: PartitionLifecycle;
@@ -175,17 +223,16 @@ class TopologyRunnerInstance {
   private readonly operatorCounts = new Map<string, number>();
   // Ids of stateful steps without a name (see warnAboutUnnamedSteps).
   private readonly unnamedSteps: string[] = [];
-  private readonly managedSubscriptions: ManagedAcknowledgementSubscription<unknown, unknown>[] =
-    [];
 
   private running = true;
   private stopping = false;
   private checkpointInterval: ReturnType<typeof setInterval> | null = null;
   private leaseInterval: ReturnType<typeof setInterval> | null = null;
-  private fibers: Fiber<void>[] = [];
-  private drainPromise: Promise<readonly ExitT<unknown, void>[]> = Promise.resolve([]);
+  private readonly stopDrains = new AbortController();
+  private drainPromise: Promise<readonly Exit<unknown, void>[]> = Promise.resolve([]);
   private checkpointInFlight: Promise<void> | null = null;
   private checkpointFailure: unknown;
+  private readonly closeFailures: unknown[] = [];
   private shutdownPromise: Promise<void> | null = null;
   private checkpointSequence = 0;
 
@@ -194,6 +241,11 @@ class TopologyRunnerInstance {
   private readonly batches = new WeakMap<PartitionContext, CommitBatch>();
   private readonly batchSize: number;
   private readonly batchWaitMs: number;
+  // Which managed sources hold each partition. A join's two sources share a
+  // partition's state and lease, so only the last one to give it up releases it.
+  private readonly holders = new Map<Partition, Set<object>>();
+  // Assignment changes of one partition run one at a time.
+  private readonly ownershipChanges = new Map<Partition, Promise<void>>();
   // How many sources the topology reads, and how many have ended.
   private sources = 0;
   private endedSources = 0;
@@ -217,11 +269,18 @@ class TopologyRunnerInstance {
       (config.stateBackend
         ? new LegacyPartitionedStateBackend(config.stateBackend, config.processedRetentionMs)
         : new InMemoryPartitionedState({ processedRetentionMs: config.processedRetentionMs }));
-    if (
-      config.deliveryGuarantee === "exactly-once" &&
-      !isTransactionalPartitionedStateBackend(this.stateBackend)
-    ) {
-      throw new TypeError("exactly-once delivery requires a transactional partitionedStateBackend");
+    if (config.deliveryGuarantee === "exactly-once") {
+      const backend = this.stateBackend;
+      if (!isTransactionalPartitionedStateBackend(backend)) {
+        throw new TypeError(
+          "exactly-once delivery requires a transactional partitionedStateBackend",
+        );
+      }
+      this.tx = Transactor.fromCallback({
+        kind: "topology",
+        transaction: (work) => backend.transaction(work),
+        onError: (_, cause) => cause,
+      });
     }
     this.partitionLifecycle = new PartitionLifecycle({
       topologyId: this.topologyId,
@@ -250,14 +309,18 @@ class TopologyRunnerInstance {
         let pipeline = this.compile(sink.parent);
         const sinkTarget = sink.sink as Sinkable<unknown, unknown>;
         this.validateSink(sinkTarget);
+        const routes = sink.routes;
+        for (const route of routes ?? []) this.validateSink(route.sink);
         if (this.config.deadLetter) {
           this.validateSink(this.config.deadLetter as Sinkable<unknown, unknown>);
         }
         if (this.config.maxBufferSize) pipeline = pipeline.buffer(this.config.maxBufferSize);
 
         drains.push(
-          pipeline
-            .evalMap((record) => this.deliverRecord(record, sinkTarget))
+          (routes
+            ? pipeline.flatMap((record) => this.routeRecord(record, routes))
+            : pipeline.evalMap((record) => this.deliverRecord(record, sinkTarget))
+          )
             .drain()
             .flatMap(() => this.commitPendingBatches()),
         );
@@ -275,14 +338,11 @@ class TopologyRunnerInstance {
     }
 
     this.warnAboutUnnamedSteps();
-    this.fibers = drains.map((drain) => runFiber((drain as Eff<void, Throws<unknown>>).orDie()));
-    const exits = this.fibers.map((fiber, index) =>
-      fiber.await().then((exit) => {
+    const exits = drains.map((drain) =>
+      runExit(drain, { signal: this.stopDrains.signal }).then((exit) => {
         if (!this.stopping && exit._tag === "Failure" && !Cause.isInterruptedOnly(exit.cause)) {
           this.running = false;
-          for (let i = 0; i < this.fibers.length; i++) {
-            if (i !== index) this.fibers[i]!.interrupt();
-          }
+          this.stopDrains.abort();
         }
         return exit;
       }),
@@ -319,7 +379,12 @@ class TopologyRunnerInstance {
         return this.compile(node.parent).map((record) =>
           record.skip
             ? record
-            : this.guard(record, () => this.withValue(record, node.fn(record.value))),
+            : this.guard(record, () =>
+                this.withValue(
+                  record,
+                  node.timed ? node.fn(record.value, this.timeOf(record)) : node.fn(record.value),
+                ),
+              ),
         );
       case "filter":
         return this.compile(node.parent).map((record) =>
@@ -331,7 +396,7 @@ class TopologyRunnerInstance {
         return this.compile(node.parent).parEvalMap(node.concurrency, (record) =>
           record.skip
             ? succeed(record)
-            : fromPromise(
+            : tryPromise(
                 async () => node.fn(record.value),
                 (error) => error,
               )
@@ -383,27 +448,44 @@ class TopologyRunnerInstance {
       subscription.setPartitionLifecycle({
         assigned: async ({ partitions }) => {
           await Promise.all(
-            partitions.map((partition) => this.partitionLifecycle.activate(partition)),
+            partitions.map((partition) =>
+              this.changeOwnership(partition, async () => {
+                const holders = this.holders.get(partition) ?? new Set();
+                this.holders.set(partition, holders.add(subscription));
+                await this.partitionLifecycle.activate(partition);
+              }),
+            ),
           );
         },
         revoking: async ({ partitions }) => {
           await Promise.all(
-            partitions.map(async (partition) => {
-              const context = this.partitionLifecycle.contexts.get(partition);
-              if (context && !closing) await this.commitBatch(context);
-              await this.partitionLifecycle.revoke(partition, { waitForInflight: !closing });
-            }),
+            partitions.map((partition) =>
+              this.changeOwnership(partition, async () => {
+                const context = this.partitionLifecycle.contexts.get(partition);
+                if (context) await this.commitBatch(context);
+                const holders = this.holders.get(partition);
+                holders?.delete(subscription);
+                if (holders?.size) return;
+                await this.partitionLifecycle.revoke(partition, {
+                  waitForInflight: !closing,
+                  // Records that finish during the wait must be committed to count as done.
+                  flush: context && (() => this.commitBatch(context)),
+                });
+              }),
+            ),
           );
         },
       });
-      this.managedSubscriptions.push(
-        subscription as ManagedAcknowledgementSubscription<unknown, unknown>,
-      );
       envelopes = subscription.stream.onFinalize(
-        fromPromise(
-          () => {
+        tryPromise(
+          async () => {
             closing = true;
-            return subscription.close();
+            try {
+              await subscription.close();
+            } catch (cause) {
+              this.closeFailures.push(cause);
+              throw cause;
+            }
           },
           (error) => error,
         ),
@@ -417,6 +499,16 @@ class TopologyRunnerInstance {
     return this.prepareRecords(envelopes, managed).concat(
       Stream.suspend(() => Stream.fromArray(this.endOfInputMarkers())),
     );
+  }
+
+  private changeOwnership(partition: Partition, change: () => Promise<void>): Promise<void> {
+    const previous = this.ownershipChanges.get(partition) ?? Promise.resolve();
+    const next = previous.then(change);
+    this.ownershipChanges.set(
+      partition,
+      next.catch(() => {}),
+    );
+    return next;
   }
 
   /**
@@ -446,7 +538,7 @@ class TopologyRunnerInstance {
       const offer = (item: Item) => queue.offer(item).catch(() => succeed(false));
 
       const emit = (envelope: Envelope<unknown, unknown>): Eff<void, Throws<unknown>> =>
-        fromPromise(
+        tryPromise(
           () => this.prepareEnvelope(envelope, managed),
           (error) => error,
         ).flatMap((record) =>
@@ -478,7 +570,7 @@ class TopologyRunnerInstance {
           if (owned === undefined) return succeed(undefined);
           if (!(owned instanceof Promise)) return emit(envelope);
           backlogs.set(partition, [envelope]);
-          const waitForLease = fromPromise(
+          const waitForLease = tryPromise(
             () => owned,
             (error) => error,
           )
@@ -549,25 +641,79 @@ class TopologyRunnerInstance {
   ): Stream<TopologyRecord, unknown> {
     const keyFn = this.findKeyBy(node.parent).keyFn;
     const operatorId = this.operatorId(node, "process");
-    const legacyIndex = Number(operatorId.split(":")[1]);
+    const legacyKey = `process-map:${operatorId.split(":")[1]}`;
+    const migrated = `${operatorId}:migrated`;
+    const prefix = `${operatorId}:key:`;
+    const touched = `${operatorId}:touched:`;
+    const { ttlMs } = node.spec;
+    const clock = this.config.stateClock ?? Date.now;
 
-    const step = (record: TopologyRecord): TopologyRecord => {
-      const context = record.completion.context;
-      const key = keyFn(record.value);
-      const stateKey = `${operatorId}:key:${encodeURIComponent(key)}`;
-      let current = context.values.get(stateKey);
-      if (current === undefined) {
-        const legacy = context.values.get(`process-map:${legacyIndex}`);
-        if (Array.isArray(legacy)) {
-          current = (legacy as [string, unknown][]).find(([candidate]) => candidate === key)?.[1];
-        }
+    const migrate = (record: TopologyRecord, legacy: unknown[]) => {
+      const { values } = record.completion.context;
+      for (const entry of legacy) {
+        if (!Array.isArray(entry) || typeof entry[0] !== "string") continue;
+        const key = prefix + encodeURIComponent(entry[0]);
+        if (!values.has(key)) this.putMutation(record, key, entry[1]);
       }
-      const result = node.spec.process(current ?? node.spec.init(), record.value);
-      this.putMutation(record, stateKey, result.state);
-      return result.emit === undefined ? this.skipped(record) : this.withValue(record, result.emit);
+      // A legacy unpartitioned checkpoint can still exist after deleting its partitioned copy.
+      this.deleteMutation(record, legacyKey);
+      this.putMutation(record, migrated, true);
     };
-    return this.compile(node.parent).map((record) =>
-      record.skip ? record : this.guard(record, () => step(record)),
+
+    const step = (record: TopologyRecord): TopologyRecord[] => {
+      const context = record.completion.context;
+      const key = encodeURIComponent(keyFn(record.value));
+      const stateKey = prefix + key;
+      const legacy = context.values.get(legacyKey);
+      if (Array.isArray(legacy) && !context.values.has(migrated)) migrate(record, legacy);
+
+      const remove = (id: string) => {
+        this.deleteMutation(record, prefix + id);
+        if (context.values.has(touched + id)) this.deleteMutation(record, touched + id);
+      };
+      let expiry: ProcessExpiry | undefined;
+      if (ttlMs !== undefined) {
+        const now = clock(record.completion.envelope?.metadata);
+        if (!Number.isSafeInteger(now))
+          throw new RangeError("stateClock must return integer milliseconds");
+        const cached = context.operatorCaches.get(operatorId);
+        if (cached instanceof ProcessExpiry) expiry = cached;
+        else {
+          const entries: [string, number][] = [];
+          for (const savedKey of context.values.keys()) {
+            if (!savedKey.startsWith(prefix)) continue;
+            const id = savedKey.slice(prefix.length);
+            const time = context.values.get(touched + id);
+            if (typeof time === "number") entries.push([id, time]);
+            else {
+              entries.push([id, now]);
+              this.putMutation(record, touched + id, now);
+            }
+          }
+          expiry = new ProcessExpiry(entries);
+          context.operatorCaches.set(operatorId, expiry);
+        }
+        expiry.expire(now, ttlMs, remove);
+      }
+      const current = context.values.has(stateKey)
+        ? context.values.get(stateKey)
+        : node.spec.init();
+      const result = node.spec.process(current, record.value);
+      if (result.delete) {
+        expiry?.forget(key);
+        remove(key);
+      } else {
+        this.putMutation(record, stateKey, result.state);
+        if (expiry) this.putMutation(record, touched + key, expiry.refresh(key));
+        else if (context.values.has(touched + key)) this.deleteMutation(record, touched + key);
+      }
+      if (result.emitMany) return this.branch(record, result.emitMany);
+      return [
+        result.emit === undefined ? this.skipped(record) : this.withValue(record, result.emit),
+      ];
+    };
+    return this.compile(node.parent).flatMap((record) =>
+      Stream.fromArray(record.skip ? [record] : this.guardMany(record, () => step(record))),
     );
   }
 
@@ -596,7 +742,7 @@ class TopologyRunnerInstance {
     const windowsOf = (context: PartitionContext): WindowOperatorState => {
       let state = context.operatorCaches.get(operatorId) as WindowOperatorState | undefined;
       if (state) return state;
-      state = new WindowOperatorState(new WindowManager(window.windowType, node.spec));
+      state = new WindowOperatorState(new WindowManager(window.windowType, node.spec), lateness);
       const legacy = context.values.get(operatorId);
       if (Array.isArray(legacy) && context.values.get(migratedMarker) !== true) {
         // Saved by this step in the old format; read back as written.
@@ -650,7 +796,12 @@ class TopologyRunnerInstance {
             return [this.skipped(record)];
           }
 
-          state.manager.add(keyFn(record.value), record.value, time);
+          state.manager.add(
+            keyFn(record.value),
+            record.value,
+            time,
+            state.newestEventTime - lateness,
+          );
           if (time > state.newestEventTime) {
             state.newestEventTime = time;
             this.putMutation(record, newestEntry, time);
@@ -705,8 +856,8 @@ class TopologyRunnerInstance {
     const keyPrefix = `${operatorId}:key:`;
     const keyEntry = (key: string) => `${keyPrefix}${encodeURIComponent(key)}`;
     const migrating = new WeakSet<PartitionContext>();
-    const leftKeyFn = this.findKeyBy(node.left).keyFn;
-    const rightKeyFn = this.findKeyBy(node.right).keyFn;
+    const leftKeyFn = node.routed ? undefined : this.findKeyBy(node.left).keyFn;
+    const rightKeyFn = node.routed ? undefined : this.findKeyBy(node.right).keyFn;
 
     type Tagged = { record: TopologyRecord; side: "left" | "right"; key: string; ts: number };
     // Skipped records (filtered out, duplicates, the end-of-input marker)
@@ -718,7 +869,7 @@ class TopologyRunnerInstance {
         return {
           record,
           side,
-          key: (side === "left" ? leftKeyFn : rightKeyFn)(record.value),
+          key: (side === "left" ? leftKeyFn : rightKeyFn)!(record.value),
           ts: this.timeOf(record),
         };
       } catch (error) {
@@ -726,10 +877,35 @@ class TopologyRunnerInstance {
         return { record: this.failed(record, error), side, key: "", ts: 0 };
       }
     };
-    const left = this.compile(node.left).map((record) => tag(record, "left"));
-    const right = this.compile(node.right).map((record) => tag(record, "right"));
+    const input = node.routed
+      ? this.compile(node.routed).map((record): Tagged => {
+          if (record.skip) return tag(record, "left");
+          const item = record.value as {
+            side: unknown;
+            value: unknown;
+            timestamp: unknown;
+            key: unknown;
+          };
+          if (
+            !item ||
+            (item.side !== "left" && item.side !== "right") ||
+            typeof item.key !== "string" ||
+            typeof item.timestamp !== "number" ||
+            !Number.isFinite(item.timestamp)
+          )
+            throw new TypeError("Invalid distributed join record");
+          return {
+            record: { ...record, value: item.value, eventTime: item.timestamp },
+            side: item.side,
+            key: item.key,
+            ts: item.timestamp,
+          };
+        })
+      : this.compile(node.left)
+          .map((record) => tag(record, "left"))
+          .merge(this.compile(node.right).map((record) => tag(record, "right")));
 
-    return left.merge(right).flatMap((tagged) => {
+    return input.flatMap((tagged) => {
       const record = tagged.record;
       if (record.skip) return Stream.fromArray([record]);
       return Stream.fromArray(
@@ -798,6 +974,8 @@ class TopologyRunnerInstance {
       : this.partitionLifecycle.activate(partition);
     if (owned === undefined) return undefined;
     const context = await owned;
+    // The lease is being given up, so this record is for the next owner.
+    if (context.releasing) return undefined;
     const sourceOffset =
       envelope.metadata.offset === undefined ? undefined : String(envelope.metadata.offset);
     const sourceId =
@@ -806,18 +984,31 @@ class TopologyRunnerInstance {
         : SourceRecordId(
             `${String(envelope.metadata.topic ?? this.topologyId)}:${partition}:${sourceOffset}`,
           );
-    const duplicate =
-      sourceId !== undefined &&
-      (context.inflightSources.has(sourceId) ||
-        (await this.stateBackend.isProcessed({ lease: context.lease, sourceId })));
+    // Counted before the duplicate check, so a revocation waits for this record.
+    context.inflight += 1;
+    let duplicate: boolean;
+    try {
+      duplicate =
+        sourceId !== undefined &&
+        (context.inflightSources.has(sourceId) ||
+          (await this.stateBackend.isProcessed({ lease: context.lease, sourceId })));
+    } catch (error) {
+      context.inflight -= 1;
+      throw error;
+    }
     // Another copy of this record is skipped while this one is in flight. It
     // is still acked: records commit in order, so by the time the copy
     // commits, this one has, and the backend reports the copy as a duplicate.
     const tracksSource = sourceId !== undefined && !duplicate;
     if (tracksSource) context.inflightSources.add(sourceId);
 
-    context.inflight += 1;
+    const raw = envelope.metadata.timestamp;
+    const timestamp = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
     return {
+      eventTime:
+        typeof timestamp === "number" && Number.isSafeInteger(timestamp) && timestamp >= 0
+          ? timestamp
+          : undefined,
       value: envelope.value,
       partition,
       skip: duplicate,
@@ -867,13 +1058,30 @@ class TopologyRunnerInstance {
     };
   }
 
+  private routeRecord(
+    record: TopologyRecord,
+    routes: NonNullable<SinkNode<unknown>["routes"]>,
+  ): Stream<void, unknown> {
+    if (record.skip) return Stream.fromEffect(this.deliverRecord(record));
+    let targets: typeof routes;
+    try {
+      targets = routes.filter((route) => !route.when || route.when(record.value));
+    } catch (error) {
+      if (!this.config.deadLetter) throw error;
+      return Stream.fromEffect(this.deliverRecord(this.failed(record, error)));
+    }
+    if (!targets.length) return Stream.fromEffect(this.deliverRecord(this.skipped(record)));
+    record.completion.pending += targets.length - 1;
+    return Stream.fromArray(targets).evalMap((route) => this.deliverRecord(record, route.sink));
+  }
+
   private deliverRecord(
     record: TopologyRecord,
     sink?: Sinkable<unknown, unknown>,
   ): Eff<void, unknown> {
     const waitForRate =
       this.rateLimiter && !record.skip && sink
-        ? fromPromise(
+        ? tryPromise(
             () => this.rateLimiter!.acquire(),
             (error) => error,
           )
@@ -931,11 +1139,8 @@ class TopologyRunnerInstance {
     const checkpointId = StateCheckpointId(`${this.instanceId}:${++this.checkpointSequence}`);
 
     const commit = exactlyOnce
-      ? fromPromise(
-          () => this.commitExactlyOnce(completion, checkpointId),
-          (error) => error,
-        )
-      : fromPromise(
+      ? suspend(() => this.commitExactlyOnce(completion, checkpointId))
+      : tryPromise(
           async () => {
             const result = await this.stateBackend.commit({
               lease: completion.context.lease,
@@ -979,7 +1184,7 @@ class TopologyRunnerInstance {
     if (!batch) this.batches.set(context, (batch = new CommitBatch()));
     batch.records.push(completion);
     if (batch.records.length >= this.batchSize) {
-      return fromPromise(
+      return tryPromise(
         () => this.commitBatch(context),
         (error) => error,
       );
@@ -1012,7 +1217,7 @@ class TopologyRunnerInstance {
   }
 
   private commitPendingBatches(): Eff<void, unknown> {
-    return fromPromise(
+    return tryPromise(
       () => this.commitAllBatches(),
       (error) => error,
     );
@@ -1060,10 +1265,10 @@ class TopologyRunnerInstance {
     }
   }
 
-  private async commitExactlyOnce(
+  private commitExactlyOnce(
     completion: RecordCompletion,
     checkpointId: StateCheckpointId,
-  ): Promise<void> {
+  ): Eff<void, unknown> {
     const backend = this.stateBackend as TransactionalPartitionedStateBackend<unknown, unknown>;
     // An end marker has no source record: its flushed windows are saved and
     // published in one transaction, with nothing to ack.
@@ -1077,14 +1282,27 @@ class TopologyRunnerInstance {
       }
     }
 
-    await backend.transaction(async (transaction) => {
-      const result = await backend.commitInTransaction(transaction, {
-        lease: completion.context.lease,
-        mutations: [...completion.mutations.values()],
-        sourceId: completion.sourceId,
-        sourceOffset: completion.sourceOffset,
-        checkpointId,
-      });
+    const tx = this.tx!;
+    // A callback store cannot cancel a query already sent. Wait for it before rollback.
+    const store = <A>(operation: (handle: unknown) => Promise<A>) =>
+      tx.withHandle((handle) =>
+        uninterruptible(
+          tryPromise(
+            () => operation(handle),
+            (cause) => cause,
+          ),
+        ),
+      );
+    return tx.transact(function* () {
+      const result = yield* store((handle) =>
+        backend.commitInTransaction(handle, {
+          lease: completion.context.lease,
+          mutations: [...completion.mutations.values()],
+          sourceId: completion.sourceId,
+          sourceOffset: completion.sourceOffset,
+          checkpointId,
+        }),
+      );
       if (result === "fenced") throw new Error("partition state lease was fenced");
       if (result === "duplicate" && !completion.knownDuplicate) {
         throw new Error("source record was concurrently committed by another transaction");
@@ -1092,10 +1310,10 @@ class TopologyRunnerInstance {
       if (result === "committed") {
         for (const output of completion.outputs) {
           const sink = output.sink as TransactionalSinkable<unknown, unknown, unknown>;
-          await sink.publishInTransaction(transaction, output.value);
+          yield* store((handle) => sink.publishInTransaction(handle, output.value));
         }
       }
-      if (envelope !== undefined) await envelope.ackInTransaction(transaction);
+      if (envelope !== undefined) yield* store((handle) => envelope.ackInTransaction(handle));
     });
   }
 
@@ -1121,7 +1339,10 @@ class TopologyRunnerInstance {
             `${this.instanceId}:checkpoint:${++this.checkpointSequence}`,
           ),
         });
-        if (result === "fenced") throw new Error("partition state lease was fenced");
+        // A revocation may have released the lease while this was on its way.
+        if (result === "fenced" && !context.releasing) {
+          throw new Error("partition state lease was fenced");
+        }
       }
       if (this.legacyStateBackend) {
         await this.legacyStateBackend.checkpoint({
@@ -1144,10 +1365,10 @@ class TopologyRunnerInstance {
     if (this.checkpointFailure !== undefined) return;
     this.checkpointFailure = error;
     this.running = false;
-    for (const fiber of this.fibers) fiber.interrupt();
+    this.stopDrains.abort();
   }
 
-  private async awaitExit(): Promise<readonly ExitT<unknown, void>[]> {
+  private async awaitExit(): Promise<readonly Exit<unknown, void>[]> {
     const exits = await this.drainPromise;
     return this.checkpointFailure === undefined
       ? exits
@@ -1163,7 +1384,7 @@ class TopologyRunnerInstance {
       if (this.leaseInterval) clearInterval(this.leaseInterval);
       this.checkpointInterval = null;
       this.leaseInterval = null;
-      for (const fiber of this.fibers) fiber.interrupt();
+      this.stopDrains.abort();
       await this.drainPromise;
       // Records waiting in a batch were fully processed (and published), so
       // save them before giving the partitions up.
@@ -1174,6 +1395,9 @@ class TopologyRunnerInstance {
       // never finish; don't wait for them.
       for (const partition of this.partitionLifecycle.contexts.keys())
         await this.partitionLifecycle.revoke(partition, { waitForInflight: false });
+      if (this.closeFailures.length === 1) throw this.closeFailures[0];
+      if (this.closeFailures.length > 1)
+        throw new AggregateError(this.closeFailures, "Failed to close subscriptions");
     })();
     return this.shutdownPromise;
   }
@@ -1184,11 +1408,15 @@ class TopologyRunnerInstance {
   }
 
   private getMetrics(): TopologyMetrics {
+    let oldest = Infinity;
+    for (const cache of this.operatorCaches()) {
+      if (cache instanceof WindowOperatorState && Number.isFinite(cache.newestEventTime))
+        oldest = Math.min(oldest, cache.newestEventTime - cache.lateness);
+    }
     const elapsed = (Date.now() - this.metricsStartTime) / 1000;
     return {
       itemsProcessed: this.itemsProcessed,
       itemsPerSecond: elapsed > 0 ? this.itemsProcessed / elapsed : 0,
-      bufferStats: [],
       dedupeSize: sum(this.operatorCaches(), (cache) =>
         cache instanceof InsertionOrderSet ? cache.size : 0,
       ),
@@ -1201,6 +1429,8 @@ class TopologyRunnerInstance {
         return stats.leftItems + stats.rightItems;
       }),
       lateRecords: this.lateRecords,
+      watermarkMs: Number.isFinite(oldest) ? oldest : null,
+      watermarkLagMs: Number.isFinite(oldest) ? Math.max(0, Date.now() - oldest) : null,
       deadLetters: this.deadLetters,
     };
   }
@@ -1261,12 +1491,11 @@ class TopologyRunnerInstance {
 
   private putMutation(record: TopologyRecord, key: string, value: unknown): void {
     record.completion.context.values.set(key, value);
-    // With batching, the commit happens after later records have run, and
-    // operators keep changing the same objects (an open window, say). Save a
-    // copy as it is now, so a later record's change, which may never be
-    // committed, can't sneak into this one.
-    const saved = this.batchSize > 1 ? structuredClone(value) : value;
-    record.completion.mutations.set(key, { type: "put", key, value: saved });
+    // The commit can happen after later records have run (batched, or still in
+    // an async step), and operators keep changing the same objects (an open
+    // window, say). Save a copy as it is now, so a later record's change,
+    // which may never be committed, can't sneak into this one.
+    record.completion.mutations.set(key, { type: "put", key, value: structuredClone(value) });
   }
 
   private deleteMutation(record: TopologyRecord, key: string): void {
@@ -1348,6 +1577,10 @@ class TopologyRunnerInstance {
   private findKeyBy(node: TopologyNode): { keyFn: (value: unknown) => string } {
     let current: TopologyNode | undefined = node;
     while (current) {
+      if (current.type === "join") {
+        const { keyFn } = this.findKeyBy(current.left);
+        return { keyFn: (pair) => keyFn((pair as { left: unknown }).left) };
+      }
       if (current.type === "keyBy") {
         return { keyFn: current.keyFn as (value: unknown) => string };
       }
@@ -1356,7 +1589,7 @@ class TopologyRunnerInstance {
     throw new Error("stateful operator requires keyBy");
   }
 
-  /** The record's event time: from an eventTime() step, else from its value. */
+  /** The record's event time: explicit step, source timestamp, then payload fallback. */
   private timeOf(record: TopologyRecord): number {
     return record.eventTime ?? this.extractTimestamp(record.value);
   }
@@ -1564,4 +1797,35 @@ class LegacyPartitionedStateBackend implements PartitionedStateBackend<unknown> 
 function partitionOf(envelope: Envelope<unknown, unknown>): Partition {
   const raw = envelope.metadata.partition;
   return Partition(typeof raw === "number" && Number.isInteger(raw) ? raw : 0);
+}
+
+// One entry per live key, oldest first. Only restore needs a sort.
+class ProcessExpiry {
+  private readonly times: Map<string, number>;
+  private now: number;
+
+  constructor(entries: [string, number][]) {
+    entries.sort((a, b) => a[1] - b[1]);
+    this.times = new Map(entries);
+    this.now = entries.at(-1)?.[1] ?? -Infinity;
+  }
+
+  expire(now: number, ttlMs: number, remove: (key: string) => void): void {
+    this.now = Math.max(this.now, now);
+    for (const [key, time] of this.times) {
+      if (this.now - time < ttlMs) break;
+      this.times.delete(key);
+      remove(key);
+    }
+  }
+
+  forget(key: string): void {
+    this.times.delete(key);
+  }
+
+  refresh(key: string): number {
+    this.times.delete(key);
+    this.times.set(key, this.now);
+    return this.now;
+  }
 }

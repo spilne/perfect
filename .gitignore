@@ -15,6 +15,7 @@ bun.lockb
 
 # Performance reports
 .perf/
+/coverage/
 
 # Transform artifacts
 *.~transformed.ts
@@ -31,3 +32,6 @@ docs/
 
 # swc compiled-plugin cache
 .swc/
+
+# Temporary driver bundles created by integration tests
+/packages/integration/.suite-*

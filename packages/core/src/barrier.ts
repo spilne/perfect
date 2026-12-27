@@ -12,6 +12,7 @@
 // same interface.
 
 import { type Eff } from "./eff.js";
+import { uninterruptibleMask } from "./constructors.js";
 import { type Deferred, Deferred as DeferredNS } from "./deferred.js";
 import { Ref } from "./ref.js";
 
@@ -30,13 +31,16 @@ class InProcessBarrier implements Barrier {
   ) {}
 
   get await(): Eff<void, never> {
-    return this.count
-      .updateAndGet((n) => n + 1)
-      .flatMap((n) =>
-        n >= this.parties
-          ? (this.deferred.succeed(undefined).map(() => undefined) as Eff<void, never>)
-          : (this.deferred.await as Eff<void, never>),
-      ) as Eff<void, never>;
+    // The last party must not be counted without opening the barrier.
+    return uninterruptibleMask((restore) =>
+      this.count
+        .updateAndGet((n) => n + 1)
+        .flatMap((n) =>
+          n >= this.parties
+            ? (this.deferred.succeed(undefined).map(() => undefined) as Eff<void, never>)
+            : restore(this.deferred.await as Eff<void, never>),
+        ),
+    ) as Eff<void, never>;
   }
 
   get arrived(): Eff<number, never> {

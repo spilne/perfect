@@ -1,3 +1,4 @@
+import { resolveMs, type DurationInput } from "./duration.js";
 import { Cause } from "./cause.js";
 import type { WithError } from "./either.js";
 import {
@@ -12,7 +13,7 @@ import {
 import { Fiber } from "./fiber.js";
 import type { Clock } from "./clock.js";
 import { type Exit, Exit as ExitNS } from "./exit.js";
-import { RetryPolicy, runRetry as runRetryUnified } from "./retry-policy.js";
+import { Retry, runRetry as runRetryUnified } from "./retry-policy.js";
 
 export function succeed<A>(value: A): Eff<A, never> {
   return new Suspend(Op.Succeed, value, null) as Eff<A, never>;
@@ -65,15 +66,13 @@ export function async<A, E = never>(
   register: (
     resume: (value: Eff<A, Throws<E>>, onDiscard?: () => void) => void,
   ) => (() => void) | void,
+  waitLabel?: string,
 ): Eff<A, WithError<never, E>> {
-  return new Suspend(Op.Async, register, null) as Eff<A, WithError<never, E>>;
+  return new Suspend(Op.Async, register, waitLabel) as Eff<A, WithError<never, E>>;
 }
 
-// alias: fromPromise — same as tryPromise (matches the "from*" naming family).
-export const fromPromise: typeof tryPromise = (...args) => tryPromise(...args);
-
 /**
- * The promise behind each effect made by tryPromise/fromPromise, so the
+ * The promise behind each effect made by tryPromise, so the
  * thenable shim can detect "this is just a Promise wrapper" and skip the
  * fiber spawn — directly awaiting the underlying Promise instead.
  */
@@ -100,17 +99,17 @@ export function tryPromise<A, E>(
       const controller = new AbortController();
       promise(controller.signal).then(
         (a) => resume(succeed(a)),
-        (e) => resume(fail(onReject(e))),
+        (e) => resume(rejected(onReject, e)),
       );
       return () => controller.abort();
-    }) as Eff<A, Throws<E>>;
+    }, "promise") as Eff<A, Throws<E>>;
   }
   const eff = async<A, E>((resume) => {
     (promise as () => Promise<A>)().then(
       (a) => resume(succeed(a)),
-      (e) => resume(fail(onReject(e))),
+      (e) => resume(rejected(onReject, e)),
     );
-  }) as Eff<A, Throws<E>>;
+  }, "promise") as Eff<A, Throws<E>>;
   // Remember the promise for the thenable fast path. Going through run()
   // costs ~500 ns (fiber spawn + register/resume cycle) on top of the
   // promise. For a bare `await tryPromise(p)` (no further composition) the
@@ -121,6 +120,15 @@ export function tryPromise<A, E>(
   // other effect node, which slows down the interpreter's hot loop.
   PROMISE_SOURCES.set(eff, { promise: promise as () => Promise<A>, onReject });
   return eff;
+}
+
+// A throwing onReject must still resume the fiber, or it would wait forever.
+function rejected<E>(onReject: (e: unknown) => E, reason: unknown): Eff<never, Throws<E>> {
+  try {
+    return fail(onReject(reason));
+  } catch (defect) {
+    return die(defect);
+  }
 }
 
 // ── Fiber constructors ─────────────────────────────────────────────
@@ -150,13 +158,15 @@ export function forkDaemon<A, S>(
  * raw Cause, so even defects could be caught with .catch.)
  */
 export function join<A, E>(fiber: Fiber<A, E>): Eff<A, WithError<never, E>> {
-  return async<A, E>((resume) =>
-    // Returning the remover means a join that gives up stops listening.
-    fiber.onComplete((result) => {
-      if (result.ok) resume(succeed(result.value));
-      // A Fiber<A, E> fails with E; FiberResult just doesn't carry it.
-      else resume(failCause(result.cause as Cause<E>));
-    }),
+  return async<A, E>(
+    (resume) =>
+      // Returning the remover means a join that gives up stops listening.
+      fiber.onComplete((result) => {
+        if (result.ok) resume(succeed(result.value));
+        // A Fiber<A, E> fails with E; FiberResult just doesn't carry it.
+        else resume(failCause(result.cause as Cause<E>));
+      }),
+    "join",
   );
 }
 
@@ -166,14 +176,16 @@ export function interrupt<A, E>(fiber: Fiber<A, E>): Eff<void, never> {
 
 // Wait for a fiber and get its Exit, never failing.
 export function awaitFiber<A, E>(fiber: Fiber<A, E>): Eff<Exit<E, A>, never> {
-  return async<Exit<E, A>>((resume) =>
-    fiber.onComplete((result) => {
-      resume(
-        succeed(
-          result.ok ? ExitNS.succeed(result.value) : ExitNS.failure(result.cause as Cause<E>),
-        ),
-      );
-    }),
+  return async<Exit<E, A>>(
+    (resume) =>
+      fiber.onComplete((result) => {
+        resume(
+          succeed(
+            result.ok ? ExitNS.succeed(result.value) : ExitNS.failure(result.cause as Cause<E>),
+          ),
+        );
+      }),
+    "awaitFiber",
   );
 }
 
@@ -224,14 +236,15 @@ export const yieldNow: Eff<void, never> = new Suspend(Op.YieldNow, null, null) a
 // Clock is seeded to a real default in runtime.ts, so no user provide() is
 // needed. Tests swap in a TestClock via provide(eff, Clock, testClock).
 const CLOCK_KEY = Symbol.for("spilne/svc/Clock");
-export function sleep(ms: number): Eff<void, never> {
+export function sleep(input: DurationInput): Eff<void, never> {
+  const ms = resolveMs(input);
   // Op.FlatMap directly so we don't depend on the fluent prototype being installed.
   return new Suspend(Op.FlatMap, new Suspend(Op.GetCtx, CLOCK_KEY, null), (clock: Clock) =>
     clock.sleep(ms),
   ) as Eff<void, never>;
 }
 
-export function delay<A, S>(eff: Eff<A, S>, ms: number): Eff<A, S> {
+export function delay<A, S>(eff: Eff<A, S>, ms: DurationInput): Eff<A, S> {
   return new Suspend(Op.FlatMap, sleep(ms), () => eff) as Eff<A, S>;
 }
 
@@ -281,16 +294,9 @@ export function raceSuccess<E extends Eff<unknown, unknown>[]>(
 
 const NEVER: Eff<never, never> = new Suspend(Op.Async, () => {}, null) as Eff<never, never>;
 
-/** @deprecated Same as {@link race}. Use `race`. */
-export function raceFirst<E extends Eff<unknown, unknown>[]>(
-  effects: [...E],
-): Eff<InferValue<E[number]>, InferEffects<E[number]>> {
-  return race(effects);
-}
-
 // Race two effects and wrap the winner in Either — tells you who won.
 // Accepts either positional args or a [left, right] tuple for consistency
-// with the array form used by race / raceFirst / raceAll.
+// with the array form used by race and allSettled.
 export function raceEither<A, S1, B, S2>(
   effects: [Eff<A, S1>, Eff<B, S2>],
 ): Eff<{ _tag: "Left"; left: A } | { _tag: "Right"; right: B }, S1 | S2>;
@@ -309,32 +315,9 @@ export function raceEither(...args: unknown[]): Eff<unknown, unknown> {
   ]);
 }
 
-/**
- * Run all effects at the same time and collect how each one ended (its
- * Exit), in input order. Never fails, and one failure doesn't stop the
- * others — like `Promise.allSettled`.
- */
-export function allSettled<A, S>(
-  effects: Eff<A, S>[],
-): Eff<Exit<unknown, A>[], Exclude<S, Throws<unknown>>> {
-  const wrapped = effects.map(
-    (e) =>
-      new Suspend(
-        Op.CatchAll,
-        new Suspend(Op.FlatMap, e, (a: A) => succeed(ExitNS.succeed(a))),
-        (cause: Cause) => succeed(ExitNS.failure(cause)),
-      ),
-  );
-  return new Suspend(Op.All, wrapped, null) as Eff<Exit<unknown, A>[], Exclude<S, Throws<unknown>>>;
-}
+export { allSettled } from "./combinators.js";
 
-/**
- * @deprecated The name was misleading: nothing races, every effect runs to
- * the end. Use {@link allSettled}, which is the same function.
- */
-export const raceAll: typeof allSettled = allSettled;
-
-export function timeoutOption<A, S>(eff: Eff<A, S>, ms: number): Eff<A | undefined, S> {
+export function timeoutOption<A, S>(eff: Eff<A, S>, ms: DurationInput): Eff<A | undefined, S> {
   return race([
     eff,
     new Suspend(Op.FlatMap, sleep(ms), () => succeed(undefined)) as Eff<undefined, never>,
@@ -344,7 +327,7 @@ export function timeoutOption<A, S>(eff: Eff<A, S>, ms: number): Eff<A | undefin
 // Like timeout but with a custom typed error instead of Option<A>.
 export function timeoutFail<A, S, E>(
   eff: Eff<A, S>,
-  ms: number,
+  ms: DurationInput,
   onTimeout: () => E,
 ): Eff<A, S | Throws<E>> {
   return race([
@@ -356,7 +339,7 @@ export function timeoutFail<A, S, E>(
 // Race against a timer; timeout produces a typed failure.
 export function timeout<A, S, E>(
   eff: Eff<A, S>,
-  ms: number,
+  ms: DurationInput,
   onTimeout: () => E,
 ): Eff<A, S | Throws<E>> {
   return timeoutFail(eff, ms, onTimeout);
@@ -407,15 +390,15 @@ export function use<A, S, B, S2>(resource: Eff<A, S>, f: (a: A) => Eff<B, S2>): 
 
 export interface RetryConfig<E = unknown> {
   times: number;
-  delay?: number;
+  delay?: DurationInput;
   backoff?: "fixed" | "exponential";
-  maxDelay?: number;
+  maxDelay?: DurationInput;
   /**
    * Predicate on the typed error. Only retry when it returns true.
    * Defaults to always-true (retry all typed errors).
    * Defects and interrupts never retry — they indicate something
    * unexpected (bug, OOM) or a deliberate cancellation. Use
-   * `retryAllCause` (or `RetryPolicy.whenCause`) if you explicitly
+   * `retryAllCause` (or `Retry.whenCause`) if you explicitly
    * want defect-aware retry.
    */
   when?: (error: E) => boolean;
@@ -425,21 +408,21 @@ export interface RetryConfig<E = unknown> {
    * Total wall-clock budget across all attempts — sleeping and the time each
    * attempt spends running. Anchored when the effect runs. Fail when exceeded.
    */
-  timeBudgetMs?: number;
+  timeBudgetMs?: DurationInput;
 }
 
 // Two spellings, one implementation: the declarative config dict is
-// translated by RetryPolicy.fromConfig and run by the same applier as a
+// translated by Retry.fromConfig and run by the same applier as a
 // hand-built policy.
-export function retry<A, S>(eff: Eff<A, S>, policy: RetryPolicy): Eff<A, S>;
+export function retry<A, S>(eff: Eff<A, S>, policy: Retry): Eff<A, S>;
 // RetryConfig<ErrorsOf<S>> so `when` receives the effect's real error type.
 export function retry<A, S>(eff: Eff<A, S>, config: RetryConfig<ErrorsOf<S>>): Eff<A, S>;
 export function retry<A, S>(
   eff: Eff<A, S>,
-  policyOrConfig: RetryConfig<ErrorsOf<S>> | RetryPolicy,
+  policyOrConfig: RetryConfig<ErrorsOf<S>> | Retry,
 ): Eff<A, S> {
   return runRetryUnified(
     eff,
-    policyOrConfig instanceof RetryPolicy ? policyOrConfig : RetryPolicy.fromConfig(policyOrConfig),
+    policyOrConfig instanceof Retry ? policyOrConfig : Retry.fromConfig(policyOrConfig),
   );
 }

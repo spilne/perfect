@@ -21,7 +21,7 @@ import {
   type RetryAttemptHandler as CoreRetryAttemptHandler,
   type Throws,
   retryAllBy,
-  RetryPolicy,
+  type Retry,
 } from "@spilne/perfect-core";
 import { type HttpClientError, HTTP_RETRYABLE } from "./errors.js";
 
@@ -43,11 +43,6 @@ export const RetryAttempt = {
   isThrown: CoreRetryAttempt.isThrown as <T>(
     r: RetryAttempt<T>,
   ) => r is { readonly _tag: "thrown"; readonly error: unknown },
-  // HTTP-specific aliases for API compatibility.
-  httpError: CoreRetryAttempt.error as <T>(error: HttpClientError) => RetryAttempt<T>,
-  isHttpError: CoreRetryAttempt.isError as <T>(
-    r: RetryAttempt<T>,
-  ) => r is { readonly _tag: "error"; readonly error: HttpClientError },
 } as const;
 
 export { RetryDecision };
@@ -64,13 +59,13 @@ export interface RetryAllOptions<T = unknown> {
   /** Cap on per-attempt delay in ms. Default: 30 000. */
   readonly maxDelayMs?: number;
   /** Full retry policy override. If provided, base/max timing options are ignored. */
-  readonly policy?: RetryPolicy;
+  readonly policy?: Retry;
   /**
    * Decide whether to retry. Default: retry anything that isn't a success.
    * Override to:
    *   - poll a job: `(r) => !RetryAttempt.isSuccess(r) || r.value.status !== "done"`
    *   - retry only thrown defects: `RetryAttempt.isThrown`
-   *   - retry only HTTP: `RetryAttempt.isHttpError`
+   *   - retry only HTTP: `RetryAttempt.isError`
    */
   readonly shouldRetry?: (result: RetryAttempt<T>) => boolean;
 }
@@ -85,7 +80,7 @@ export interface RetryAllByOptions<T = unknown> {
   /** Cap on per-attempt delay in ms. Default: 30 000. */
   readonly maxDelayMs?: number;
   /** Full retry policy override. If provided, base/max timing options are ignored. */
-  readonly policy?: RetryPolicy;
+  readonly policy?: Retry;
   /** Inspect outcome and decide whether to retry (`RetryDecision.retry`) or stop (`RetryDecision.stop`). */
   readonly handle: RetryAttemptHandler<T>;
 }
@@ -126,7 +121,7 @@ export interface RetryHttpOptions {
   /** Cap on per-attempt delay in ms. Default: 30 000. */
   readonly maxDelayMs?: number;
   /** Full retry policy override. If provided, base/max timing options are ignored. */
-  readonly policy?: RetryPolicy;
+  readonly policy?: Retry;
   /**
    * Predicate to decide if a typed HTTP error should retry.
    * Default: HTTP_RETRYABLE (5xx, 429, timeouts, network errors).
@@ -145,12 +140,6 @@ export function retryHttp<T>(
   const { when = HTTP_RETRYABLE, ...rest } = options;
   return withRetryAll(eff, {
     ...rest,
-    shouldRetry: (r) => RetryAttempt.isHttpError(r) && when(r.error),
+    shouldRetry: (r) => RetryAttempt.isError(r) && when(r.error),
   });
 }
-
-export const Retry = {
-  all: withRetryAll,
-  allBy: withRetryAllBy,
-  http: retryHttp,
-} as const;

@@ -191,3 +191,26 @@ describe("diagnostics over silence", () => {
     expect(result).toBe(5);
   });
 });
+
+describe("comprehension expression boundaries", () => {
+  test("literal, template and record yields are values", async () => {
+    expect(await exec('return for { a <- [1] } yield "hello";')).toEqual(["hello"]);
+    expect(await exec("return for { a <- [1] } yield `hello ${a}`;")).toEqual(["hello 1"]);
+    expect(await exec("return for { a <- [1] } yield { a, next: a + 1 };")).toEqual([
+      { a: 1, next: 2 },
+    ]);
+  });
+
+  test("a following argument or line comment stays outside the map", async () => {
+    expect(await exec("return [for { a <- [1] } yield a, 2];")).toEqual([[1], 2]);
+    expect(await exec("return for { a <- [1] } yield a // keep this\n")).toEqual([1]);
+  });
+
+  test("generic bind blocks accept nested types and spacing", async () => {
+    expect(
+      await exec(
+        "const p = eff <{ n: number }, Throws<Missing>> (($) => { const n = $(succeed(1)); return {n}; }); return run(p);",
+      ),
+    ).toEqual({ n: 1 });
+  });
+});

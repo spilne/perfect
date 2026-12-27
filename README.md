@@ -1,15 +1,61 @@
+<img src="./documentation/public/pearl.svg" width="184" align="right" alt="" />
+
 # Perfect
 
-A TypeScript effect runtime with cats-effect / ZIO-level ergonomics — typed
-errors, typed dependencies, structured concurrency, and pull-based streams,
-behind a fluent API with no `pipe()`.
+Perfect is a TypeScript effect runtime. Track errors and dependencies in your
+types, run tasks in parallel and process streams one item at a time.
+
+[Guide](https://spilne.github.io/perfect/) ·
+[Playground](https://spilne.github.io/perfect/playground) ·
+[Packages](https://spilne.github.io/perfect/19-packages)
+
+## Install
+
+```bash
+npm install @spilne/perfect-core
+```
+
+## Collect the first two paid orders
+
+```ts
+import { Stream } from "@spilne/perfect-core/stream";
+
+const orders = [
+  { id: 101, paid: true },
+  { id: 102, paid: false },
+  { id: 103, paid: true },
+  { id: 104, paid: true },
+  { id: 105, paid: false },
+  { id: 106, paid: true },
+];
+
+const ids = await Stream.fromArray(orders)
+  .filter((order) => order.paid)
+  .map((order) => order.id)
+  .take(2)
+  .toArray()
+  .run();
+
+console.log(ids); // [101, 103]
+```
+
+Order 102 is unpaid, so it never counts toward the limit. Change `.take(2)`
+to `.take(3)` and order 104 joins the result.
+
+[Edit this example](https://spilne.github.io/perfect/playground) ·
+[Explore streams](https://spilne.github.io/perfect/09-streams)
+
+## Handle a missing user
+
+A profile page can fall back to an anonymous user when a lookup
+returns `NotFound`. The lookup depends on a database, so you can run the same
+program with a small in-memory implementation in a test.
 
 ```ts
 import {
   TaggedError,
   eff,
   fail,
-  provide,
   service,
   succeed,
   type Eff,
@@ -27,11 +73,8 @@ interface Db {
 }
 const Db = service<Db>()("Db");
 
-const liveDb: Db = {
-  findUser: (id) =>
-    id === "u1"
-      ? succeed({ name: "Ada" })
-      : fail(new NotFound({ id })),
+const testDb: Db = {
+  findUser: (id) => (id === "u1" ? succeed({ name: "Ada" }) : fail(new NotFound({ id }))),
 };
 
 const program = eff(function* () {
@@ -40,14 +83,40 @@ const program = eff(function* () {
   return user.name;
 }).catchTag("NotFound", () => succeed("anonymous"));
 
-console.log(await provide(program, Db, liveDb).run()); // Ada
+console.log(await program.provide(Db, testDb).run()); // Ada
 ```
 
-## Install
+## Process messages
 
-```bash
-npm install @spilne/perfect-core
+A message worker uses the same fluent style across Kafka, PGMQ, PostgreSQL
+queues and Redis Streams. With a configured source and an effectful handler,
+
+```ts
+import { Retry } from "@spilne/perfect-core";
+
+const app = orders
+  .worker()
+  .parallel(4)
+  .retry(Retry.exponential("100ms").limit(2))
+  .timeout("3s")
+  .drainWithin("15s")
+  .handle(saveOrder);
+
+const stop = new AbortController();
+process.once("SIGTERM", () => stop.abort());
+await app.orDie().run({ signal: stop.signal });
 ```
+
+Use an idempotent write for `saveOrder`. Each delivery gets up to three
+attempts. On shutdown the worker stops taking new work and allows up to
+15 seconds for active deliveries to finish before interrupting them.
+
+See [worker delivery semantics](./documentation/16-messaging.md#choose-a-worker)
+and the [PGMQ order worker](./documentation/17-distributed-backends.md#pgmq).
+
+For an end-to-end example, run the [order service](./packages/integration/src/orders/README.md)
+with a local broker and PostgreSQL. The walkthrough covers duplicate delivery,
+transaction rollback, publishing from an outbox and graceful shutdown.
 
 See the [getting started guide](https://spilne.github.io/perfect/01-getting-started)
 for setup and the [release notes](https://github.com/spilne/perfect/releases)
@@ -63,10 +132,13 @@ the monorepo in CI.
 - **`Eff<A, S>`** — an effect returning `A` with a flat union `S` of effect
   tags. `Throws<E>` marks a typed error (removed by `.catch()` /
   `.catchTag()`); `Needs<D>` marks a dependency (removed by `provide()`).
-- **Fluent, not pipeable** — `.flatMap()`, `.map()`, `.catch()`, `.retry()`,
+- **Method chains** — `.flatMap()`, `.map()`, `.catch()`, `.retry()`,
   `.timeout()` as methods. Three authoring styles: method chains, generators
   (`eff(function* () { yield* e })`), and compile-time `eff(($) => { … })`
   sugar via the SWC plugin.
+- **[Transactions](./documentation/02-effects.md#transactions)** — reserve
+  several items together or [write an order and enqueue its event](./documentation/17-distributed-backends.md#postgresql-transactions).
+  TypeScript flags a missing transaction and prevents mixing resource kinds.
 - **Structured concurrency** — fibers with parent/child lifecycles, scopes
   with cleanup on exit and cooperative interruption.
 - **Deterministic core time** — core sleep, retry, stream timing, and rate
@@ -77,21 +149,21 @@ the monorepo in CI.
 
 ## Packages
 
-| Package | What it is |
-| --- | --- |
-| [@spilne/perfect-core](https://www.npmjs.com/package/@spilne/perfect-core) | The runtime: `Eff`, fibers, scheduler, `Stream`, concurrency primitives (Queue, Semaphore, CircuitBreaker, Bulkhead, RateLimiter, Pool, PubSub, …), cron schedules, Layer DI, Clock/Random/Console/Logger/Tracer/Metrics services and a one-call `TestRuntime`, and the `connect` contracts for messaging backends |
-| [@spilne/perfect-http](https://www.npmjs.com/package/@spilne/perfect-http) | HTTP client: typed errors, retry, streaming (SSE/NDJSON), mock client, schema-library-agnostic validation |
-| [@spilne/perfect-kafka](https://www.npmjs.com/package/@spilne/perfect-kafka) | Driver-neutral Kafka backend for the `connect` contracts — typed failures, offset-safe parallel commits, and a config builder |
-| [@spilne/perfect-kafka-kafkajs](https://www.npmjs.com/package/@spilne/perfect-kafka-kafkajs) | KafkaJS adapter for `@spilne/perfect-kafka` (Bun and Node.js) |
-| [@spilne/perfect-kafka-platformatic](https://www.npmjs.com/package/@spilne/perfect-kafka-platformatic) | Platformatic Kafka adapter for `@spilne/perfect-kafka` (Node.js) |
-| [@spilne/perfect-postgres](https://www.npmjs.com/package/@spilne/perfect-postgres) | Postgres coordination, LISTEN/NOTIFY streams, durable state, and PGMQ queues with optional FIFO message groups |
-| [@spilne/perfect-redis](https://www.npmjs.com/package/@spilne/perfect-redis) | Redis-backed concurrency primitives, durable state, Redis Streams, and bounded Pub/Sub connectors |
-| [@spilne/perfect-net](https://www.npmjs.com/package/@spilne/perfect-net) | Typed TCP, Unix-socket, TLS and WebSocket connections, channels over one connection, reconnecting connections, cluster membership by gossip, consistent hashing, discovery, and a network simulator for tests |
-| [@spilne/perfect-topology](https://www.npmjs.com/package/@spilne/perfect-topology) | Flink-style stream topology engine: windows, joins, stage planning, distributed runs over a shuffle transport |
-| [@spilne/perfect-otel](https://www.npmjs.com/package/@spilne/perfect-otel) | OpenTelemetry bridge for the core `Tracer` and `Metrics` services |
-| [@spilne/perfect-http-otel](https://www.npmjs.com/package/@spilne/perfect-http-otel) | HTTP-specific tracing middleware + W3C trace propagation for `@spilne/perfect-http` |
-| [@spilne/perfect-transform](https://www.npmjs.com/package/@spilne/perfect-transform) | Build-time compiler for the `eff(($) => …)` and `for { x <- e } yield` syntaxes (Bun plugin) |
-| [@spilne/perfect-swc-plugin](https://www.npmjs.com/package/@spilne/perfect-swc-plugin) | SWC WASM plugin — the canonical `eff(($) => …)` compiler for Next.js/Vite/anything SWC |
+| Package                                                                                                | What it is                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [@spilne/perfect-core](https://www.npmjs.com/package/@spilne/perfect-core)                             | The runtime: `Eff`, fibers, scheduler, `Stream`, concurrency primitives (Queue, Semaphore, CircuitBreaker, Bulkhead, RateLimiter, Pool, PubSub, …), cron schedules, Layer DI, Clock/Random/Console/Logger/Tracer/Metrics services and a one-call `TestRuntime`, and the `connect` contracts for messaging backends |
+| [@spilne/perfect-http](https://www.npmjs.com/package/@spilne/perfect-http)                             | HTTP client: typed errors, retry, streaming (SSE/NDJSON), mock client, schema-library-agnostic validation                                                                                                                                                                                                          |
+| [@spilne/perfect-kafka](https://www.npmjs.com/package/@spilne/perfect-kafka)                           | Driver-neutral Kafka backend for the `connect` contracts — typed failures, offset-safe parallel commits, and a config builder                                                                                                                                                                                      |
+| [@spilne/perfect-kafka-kafkajs](https://www.npmjs.com/package/@spilne/perfect-kafka-kafkajs)           | KafkaJS adapter for `@spilne/perfect-kafka` (Bun and Node.js)                                                                                                                                                                                                                                                      |
+| [@spilne/perfect-kafka-platformatic](https://www.npmjs.com/package/@spilne/perfect-kafka-platformatic) | Platformatic Kafka adapter for `@spilne/perfect-kafka` (Node.js)                                                                                                                                                                                                                                                   |
+| [@spilne/perfect-postgres](https://www.npmjs.com/package/@spilne/perfect-postgres)                     | Postgres transactions, coordination, LISTEN/NOTIFY streams, durable state, and PGMQ queues with optional FIFO message groups                                                                                                                                                                                       |
+| [@spilne/perfect-redis](https://www.npmjs.com/package/@spilne/perfect-redis)                           | Redis-backed concurrency primitives, durable state, Redis Streams, and bounded Pub/Sub connectors                                                                                                                                                                                                                  |
+| [@spilne/perfect-net](https://www.npmjs.com/package/@spilne/perfect-net)                               | Typed TCP, Unix-socket, TLS and WebSocket connections, channels over one connection, reconnecting connections, cluster membership by gossip, consistent hashing, discovery, and a network simulator for tests                                                                                                      |
+| [@spilne/perfect-topology](https://www.npmjs.com/package/@spilne/perfect-topology)                     | Flink-style stream topology engine: windows, joins, stage planning, distributed runs over a shuffle transport                                                                                                                                                                                                      |
+| [@spilne/perfect-otel](https://www.npmjs.com/package/@spilne/perfect-otel)                             | OpenTelemetry bridge for the core `Tracer` and `Metrics` services                                                                                                                                                                                                                                                  |
+| [@spilne/perfect-http-otel](https://www.npmjs.com/package/@spilne/perfect-http-otel)                   | HTTP-specific tracing middleware + W3C trace propagation for `@spilne/perfect-http`                                                                                                                                                                                                                                |
+| [@spilne/perfect-transform](https://www.npmjs.com/package/@spilne/perfect-transform)                   | Compile Scala-style `.peff` files to TypeScript with `perfectc`, or use the Bun preload for `eff(($) => …)`                                                                                                                                                                                                        |
+| [@spilne/perfect-swc-plugin](https://www.npmjs.com/package/@spilne/perfect-swc-plugin)                 | SWC WASM plugin — the canonical `eff(($) => …)` compiler for Next.js/Vite/anything SWC                                                                                                                                                                                                                             |
 
 ## Development
 
@@ -100,6 +172,15 @@ bun install
 make ci          # fmt-check, lint, typecheck, tests, build, smoke, docs, perf gate
 bun test --recursive packages/
 ```
+
+### Start a local app
+
+From this checkout, run `bun run create:app ../quote` for a typed shipping
+quote or `bun run create:app ../orders --template worker` to try queue replay.
+Each starter includes a snapshot of the local core build and a test. In the
+new directory run `bun install`, `bun test` and `bun start`. See the
+[starter guide](documentation/01-getting-started.md#start-from-a-checkout)
+for the acknowledgement failure exercise.
 
 ### Node runtime test lane
 

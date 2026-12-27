@@ -178,3 +178,27 @@ describe("Entities", () => {
     expect(result).toBe(0);
   });
 });
+
+test("simultaneous first messages start one actor per key and retirement resets only that key", async () => {
+  let starts = 0;
+  await scoped(
+    eff(function* () {
+      const actors = yield* Entities.make({
+        behavior: (_key: string) => {
+          starts++;
+          return counter;
+        },
+      });
+      yield* all(Array.from({ length: 16 }, () => actors.tell("a", { type: "add", n: 1 })));
+      const count = (key: string) => actors.ask<number>(key, (reply) => ({ type: "get", reply }));
+      expect(yield* count("a")).toBe(16);
+      expect(starts).toBe(1);
+      yield* actors.tell("b", { type: "add", n: 3 });
+      yield* actors.retireWhere((key) => key === "a");
+      expect(yield* count("a")).toBe(0);
+      expect(yield* count("b")).toBe(3);
+    }),
+  )
+    .orDie()
+    .run();
+});

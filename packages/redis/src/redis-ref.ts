@@ -10,6 +10,13 @@ const CAS_SCRIPT = `
 local current = redis.call('GET', KEYS[1])
 if current ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2])
+if ARGV[3] ~= '' then redis.call('PUBLISH', ARGV[3], ARGV[2]) end
+return 1
+`;
+
+const SET_AND_PUBLISH_SCRIPT = `
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('PUBLISH', ARGV[2], ARGV[1])
 return 1
 `;
 
@@ -54,7 +61,26 @@ export class RedisRef<A> implements Ref<A, Throws<RedisError>> {
     return this.modify((current) => [undefined, f(current)]);
   }
 
+  // Writing and publishing happen in one script, so subscribers see changes in
+  // the order they were written.
+  setAndPublish(value: A, channel: string): Eff<void, Throws<RedisError>> {
+    return redisEff("ref.setAndPublish", async () => {
+      await this.redis.eval(
+        SET_AND_PUBLISH_SCRIPT,
+        1,
+        this.key,
+        encode(this.codec, value),
+        channel,
+      );
+    });
+  }
+
   modify<B>(f: (a: A) => [B, A]): Eff<B, Throws<RedisError>> {
+    return this.modifyAndPublish(f, "");
+  }
+
+  /** `modify`, also publishing the new value. An empty channel publishes nothing. */
+  modifyAndPublish<B>(f: (a: A) => [B, A], channel: string): Eff<B, Throws<RedisError>> {
     const attempt = (): Eff<B, Throws<RedisError>> =>
       redisEff("ref.modify.read", async () => {
         const raw = await this.redis.get(this.key);
@@ -68,7 +94,14 @@ export class RedisRef<A> implements Ref<A, Throws<RedisError>> {
         .flatMap(({ raw, result, next }) =>
           redisEff("ref.modify.compareAndSet", async () =>
             numberResult(
-              await this.redis.eval(CAS_SCRIPT, 1, this.key, raw, encode(this.codec, next)),
+              await this.redis.eval(
+                CAS_SCRIPT,
+                1,
+                this.key,
+                raw,
+                encode(this.codec, next),
+                channel,
+              ),
             ),
           ).flatMap((updated) => (updated === 1 ? succeed(result) : attempt())),
         );

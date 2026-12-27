@@ -2,15 +2,13 @@
 //
 // Run: bun packages/http/examples/04-error-schema.ts
 
+import { z } from "zod";
 import { type Eff, type Throws, succeed } from "@spilne/perfect-core";
 import {
   type HttpClientError,
   type HttpRequestOptions,
   type HttpTransport,
-  type ResponseParser,
   DefaultHttpClient,
-  HttpStatusError,
-  HttpUnknownError,
 } from "../src";
 import { assertEq } from "./_assert";
 
@@ -21,87 +19,49 @@ class StubTransport implements HttpTransport {
   }
 }
 
-interface User {
-  id: number;
-  name: string;
-}
-const UserSchema: ResponseParser<User> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "id" in d &&
-    "name" in d &&
-    typeof d.id === "number" &&
-    typeof d.name === "string"
-      ? { success: true, data: { id: d.id, name: d.name } }
-      : { success: false, error: "no" },
-};
-
-// >>> example: error-schema-typed
-// Pass errorSchema and non-2xx JSON bodies are parsed into HttpStatusError<B>.
-// JavaScript catch values are unknown; check the error and its body before use.
-interface ApiError {
-  code: "NOT_FOUND" | "FORBIDDEN" | "RATE_LIMITED";
-  detail: string;
-}
-const ApiErrorSchema: ResponseParser<ApiError> = {
-  safeParse: (d: unknown) =>
-    d !== null &&
-    typeof d === "object" &&
-    "code" in d &&
-    "detail" in d &&
-    (d.code === "NOT_FOUND" || d.code === "FORBIDDEN" || d.code === "RATE_LIMITED") &&
-    typeof d.detail === "string"
-      ? { success: true, data: { code: d.code, detail: d.detail } }
-      : { success: false, error: "not ApiError" },
-};
+const UserSchema = z.object({ id: z.number(), name: z.string() });
 
 const client = new DefaultHttpClient({
-  transport: new StubTransport(
-    () =>
-      new Response(JSON.stringify({ code: "RATE_LIMITED", detail: "slow down" }), {
-        status: 429,
-        headers: { "content-type": "application/json" },
-      }),
+  transport: new StubTransport(() =>
+    Response.json({ code: "RATE_LIMITED", detail: "slow down" }, { status: 429 }),
   ),
-  // Client-level errorSchema applies to every request. Per-request
-  // errorSchema overrides it.
-  errorSchema: ApiErrorSchema,
 });
 
-let caught: unknown;
-try {
-  await client.get<User, ApiError>("/u", UserSchema).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-const parsedError = ApiErrorSchema.safeParse(caught.body);
-if (!parsedError.success) throw new Error("Expected ApiError body");
-assertEq(caught._tag, "HttpStatusError");
-assertEq(caught.status, 429);
-assertEq(parsedError.data.code, "RATE_LIMITED");
-assertEq(parsedError.data.detail, "slow down");
+// >>> example: error-schema-typed
+const ApiErrorSchema = z.object({
+  code: z.enum(["NOT_FOUND", "FORBIDDEN", "RATE_LIMITED"]),
+  detail: z.string(),
+});
+
+const lookup = client.get("/users/1", UserSchema, { errorSchema: ApiErrorSchema });
 // <<< example
 
-// >>> example: error-schema-mismatch
-// When errorSchema is provided but the body doesn't match (bad JSON or
-// wrong shape), HttpUnknownError is raised instead. Carries the raw text
-// + the parse failure cause + the status code (so retry predicates still
-// classify by HTTP code).
+const result = await lookup
+  .catchTag("HttpStatusError", (error) => {
+    assertEq(error.status, 429);
+    return succeed(error.body);
+  })
+  .orDie()
+  .run();
+assertEq<unknown>(result, { code: "RATE_LIMITED", detail: "slow down" });
+
 const broken = new DefaultHttpClient({
   transport: new StubTransport(() => new Response("<html>500</html>", { status: 500 })),
   errorSchema: ApiErrorSchema,
 });
 
-let unknown: HttpUnknownError | undefined;
-try {
-  await broken.get<User, ApiError>("/u", UserSchema).orDie().run();
-} catch (e) {
-  unknown = e as HttpUnknownError;
-}
-assertEq(unknown!._tag, "HttpUnknownError");
-assertEq(unknown!.status, 500);
-assertEq(unknown!.body, "<html>500</html>");
-assertEq(unknown!.isRetryable, true); // 500 is retryable
+const unavailable = broken.get("/users/1", UserSchema).tapError((error) => {
+  if (error._tag !== "HttpUnknownError") throw new Error("Expected HttpUnknownError");
+  assertEq(error.body, "<html>500</html>");
+  assertEq(error.isRetryable, true);
+  return succeed(undefined);
+});
+
+// >>> example: error-schema-mismatch
+const message = await unavailable
+  .map((user) => user.name)
+  .catchTag("HttpUnknownError", (error) => succeed(`Service unavailable (${error.status})`))
+  .orDie()
+  .run();
+assertEq(message, "Service unavailable (500)");
 // <<< example

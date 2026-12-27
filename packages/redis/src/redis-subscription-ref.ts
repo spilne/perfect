@@ -1,4 +1,4 @@
-import type { Eff, QueueClosed, SubscriptionRef, Throws } from "@spilne/perfect-core";
+import { suspend, type Eff, type SubscriptionRef, type Throws } from "@spilne/perfect-core";
 import type { Codec } from "@spilne/perfect-core/connect";
 import { Stream } from "@spilne/perfect-core/stream";
 import type { RedisClient } from "./redis-client.js";
@@ -15,23 +15,24 @@ export interface RedisSubscriptionRefConfig<A> {
 }
 
 export class RedisSubscriptionRef<A> implements SubscriptionRef<A, Throws<RedisError>> {
+  private stopped = false;
+
   private constructor(
     private readonly ref: RedisRef<A>,
     private readonly pubsub: RedisPubSub<A>,
+    private readonly channel: string,
   ) {}
 
   static make<A>(
     config: RedisSubscriptionRefConfig<A>,
   ): Eff<RedisSubscriptionRef<A>, Throws<RedisError>> {
+    const channel = config.channel ?? `${config.key}:changes`;
     return RedisRef.make(config).map(
       (ref) =>
         new RedisSubscriptionRef(
           ref,
-          RedisPubSub.make({
-            redis: config.redis,
-            channel: config.channel ?? `${config.key}:changes`,
-            codec: config.codec,
-          }),
+          RedisPubSub.make({ redis: config.redis, channel, codec: config.codec }),
+          channel,
         ),
     );
   }
@@ -41,34 +42,30 @@ export class RedisSubscriptionRef<A> implements SubscriptionRef<A, Throws<RedisE
   }
 
   set(value: A): Eff<void, Throws<RedisError>> {
-    return this.ref
-      .set(value)
-      .flatMap(() => this.pubsub.publish(value))
-      .map(() => undefined);
+    return suspend(() =>
+      this.stopped ? this.ref.set(value) : this.ref.setAndPublish(value, this.channel),
+    );
   }
 
   update(f: (a: A) => A): Eff<void, Throws<RedisError>> {
-    return this.ref
-      .modify((current) => {
-        const next = f(current);
-        return [next, next];
-      })
-      .flatMap((next) => this.pubsub.publish(next))
-      .map(() => undefined);
-  }
-
-  get changes(): Eff<Stream<A, Throws<RedisError> | Throws<QueueClosed>>, Throws<RedisError>> {
-    return this.pubsub.subscribe.flatMap((changes) =>
-      this.ref.get.map(
-        (current) =>
-          Stream.of(current).concat(changes) as Stream<A, Throws<RedisError> | Throws<QueueClosed>>,
+    return suspend(() =>
+      this.ref.modifyAndPublish(
+        (current) => [undefined, f(current)],
+        this.stopped ? "" : this.channel,
       ),
     );
   }
 
+  get changes(): Eff<Stream<A, Throws<RedisError>>, Throws<RedisError>> {
+    return this.pubsub.subscribe.flatMap((changes) =>
+      this.ref.get.map((current) => Stream.of(current).concat(changes)),
+    );
+  }
+
   shutdown(): Eff<void, Throws<RedisError>> {
-    return this.pubsub.shutdown();
+    return suspend(() => {
+      this.stopped = true;
+      return this.pubsub.shutdown();
+    });
   }
 }
-
-export { RedisSubscriptionRef as RedisSignal };

@@ -3,6 +3,13 @@
 // Run: bunx tsc --noEmit test/type-errors.ts
 
 import {
+  Transactor,
+  TRef,
+  STM,
+  Gen,
+  Random,
+  forAll,
+  type Commits,
   eff,
   type Eff,
   type Throws,
@@ -29,6 +36,9 @@ import {
   run,
   runSync,
   all,
+  allSettled,
+  type Exit,
+  scoped,
   cached,
   RequestResolver,
   Config,
@@ -42,12 +52,13 @@ import {
   sync,
   Layer,
   forEachPar,
+  forEachParDiscard,
   race,
   fork,
   join,
   type Fiber,
   forkDaemon,
-  RetryPolicy,
+  Retry,
   Stream,
   StreamDeadlineError,
   Chunk,
@@ -334,7 +345,7 @@ const Logger = service<Logger>()("Logger");
   );
   const _retried: Stream<number, Throws<NotFound>> = Stream.retryFrom(
     () => numbers,
-    RetryPolicy.recurs(3),
+    Retry.recurs(3),
   );
   const _deadline: Stream<number, Throws<NotFound> | Throws<StreamDeadlineError>> =
     numbers.deadline(100);
@@ -525,7 +536,7 @@ const _ok9: Eff<number, never> = _largeUnionHandled;
 // @ts-expect-error
 const _err1 = run(UserRepo.get.flatMap((repo) => repo.find("1")));
 
-// Unhandled error → "Unhandled errors — use .catch() or .catchTag()": NotFound
+// Unhandled error → "Unhandled errors — use .catch(), .catchTag() or .runExit()": NotFound
 // @ts-expect-error
 const _err2 = run(fail(new NotFound()));
 
@@ -750,4 +761,196 @@ const _err8 = run(
   const _okGet: Eff<number | undefined, Throws<"db down">> = resolver.get("a");
   // @ts-expect-error the load's error has to be handled
   const _badGetRun = () => resolver.get("a").run();
+}
+
+// ── Commits ────────────────────────────────────────────────────────
+{
+  const committing = succeed(1) as Eff<number, Commits<"pg">>;
+  // run() accepts an effect whose only leftover tag is Commits.
+  void run(committing);
+  // @ts-expect-error Commits<"pg"> is not assignable to never
+  const _notNever: Eff<number, never> = committing;
+}
+
+// ── Transactions: one resource per transaction ─────────────────────
+{
+  const driver = {
+    begin: succeed({}),
+    commit: () => succeed(undefined),
+    rollback: () => succeed(undefined),
+  };
+  const a = Transactor.make({ kind: "a", driver });
+  const b = Transactor.make({ kind: "b", driver });
+  const useA = a.withHandle(() => succeed(1));
+  const useB = b.withHandle(() => succeed(2));
+
+  // @ts-expect-error Tx<"b"> needed inside an "a" transaction
+  a.transact(useA.flatMap(() => useB));
+  // @ts-expect-error a finished "b" transaction nested inside an "a" transaction
+  a.transact(useA.flatMap(() => b.transact(useB)));
+  // @ts-expect-error Tx<"b"> needed inside an "a" transaction (generator form)
+  a.transact(function* () {
+    yield* useA;
+    yield* useB;
+  });
+  // @ts-expect-error a "b" transaction nested inside an "a" transaction (generator form)
+  a.transact(function* () {
+    yield* useA;
+    yield* b.transact(useB);
+  });
+  // The generator form accepts its own resource.
+  a.transact(function* () {
+    return yield* useA;
+  });
+
+  // One after the other is fine, and both commits show in the type.
+  const _sequential: Eff<number, Commits<"a"> | Commits<"b">> = a
+    .transact(useA)
+    .flatMap(() => b.transact(useB));
+
+  // @ts-expect-error a store call outside any transaction is a missing service
+  const _outside = () => useA.run();
+}
+
+// ── Transactions: Commits survives combinators ────────────────────
+{
+  const { transactor: m, table } = Transactor.memory();
+  const rows = table<number>("rows");
+  const b = Transactor.make({
+    kind: "b",
+    driver: {
+      begin: succeed({}),
+      commit: () => succeed(undefined),
+      rollback: () => succeed(undefined),
+    },
+  });
+  const inMemory = m.transact(rows.set("x", 1));
+  const inB = b.transact(b.withHandle(() => succeed(1)));
+  const useRows = rows.get("x");
+
+  // The mark is kept in the result type.
+  const _all: Eff<unknown, Commits<"memory">> = all([inMemory, inMemory]);
+  const _race: Eff<unknown, Commits<"memory">> = race([inMemory, inMemory]);
+  const _forEachPar: Eff<unknown, Commits<"memory">> = forEachPar([1, 2], () => inMemory);
+  const _retry: Eff<unknown, Commits<"memory">> = retry(inMemory, { times: 2 });
+  const _scoped: Eff<unknown, Commits<"memory">> = scoped(inMemory);
+  const _fork: Eff<unknown, Commits<"memory">> = fork(inMemory);
+  const _catchTag: Eff<unknown, Commits<"memory">> = inMemory
+    .flatMap(() => fail({ _tag: "X" as const }))
+    .catchTag("X", () => succeed(0));
+
+  // A "b" transaction hidden inside a combinator is still refused.
+  // @ts-expect-error through all
+  m.transact(useRows.flatMap(() => all([inB])));
+  // @ts-expect-error through race
+  m.transact(useRows.flatMap(() => race([inB, inB])));
+  // @ts-expect-error through forEachPar
+  m.transact(useRows.flatMap(() => forEachPar([1], () => inB)));
+  // @ts-expect-error through retry
+  m.transact(useRows.flatMap(() => retry(inB, { times: 2 })));
+  // @ts-expect-error through scoped
+  m.transact(useRows.flatMap(() => scoped(inB)));
+  // @ts-expect-error through fork
+  m.transact(useRows.flatMap(() => fork(inB)));
+  const inBCaught = inB.flatMap(() => fail({ _tag: "Y" as const })).catchTag("Y", () => succeed(0));
+  // @ts-expect-error through catchTag
+  m.transact(useRows.flatMap(() => inBCaught));
+}
+
+const generated = Gen.oneOf(Gen.bool, Gen.int(0, 10));
+const _mixedDraw: Eff<boolean | number, Needs<Random, "Random">> = generated.generate;
+// @ts-expect-error either branch can be sampled
+const _onlyBoolean: Eff<boolean, Needs<Random, "Random">> = generated.generate;
+// @ts-expect-error sampling directly requires Random
+runSync(Gen.bool.generate);
+runSync(forAll(generated, 10, () => Random.get.flatMap((r) => r.nextBool())).orDie());
+const unrelated = service<Random>()("OtherRandom");
+// @ts-expect-error forAll supplies only the named Random service
+forAll(Gen.bool, 1, () => unrelated.get.map(() => true));
+// @ts-expect-error symbol fields must be generators too
+Gen.object({ [Symbol.iterator]: 123 });
+
+const _mixedExits: Eff<[Exit<never, number>, Exit<string, never>]> = allSettled([
+  succeed(1),
+  fail("missing"),
+] as const);
+const _namedExits: Eff<{ count: Exit<never, number>; error: Exit<number, never> }> = allSettled({
+  count: succeed(1),
+  error: fail(404),
+});
+const _legacyExits: Eff<Exit<string, number>[]> = allSettled<number, Throws<string>>([
+  succeed(1),
+  fail("bad"),
+]);
+// @ts-expect-error settling a failure cannot satisfy a service dependency
+run(allSettled({ random: Random.get }));
+// @ts-expect-error symbol values must also be effects
+all({ [Symbol.iterator]: 123 });
+const otherWrite = Transactor.memory({ kind: "other" }).transactor.transact(succeed(1));
+// @ts-expect-error settling does not erase the kind of an inner transaction
+Transactor.memory().transactor.transact(allSettled({ write: otherWrite }));
+
+const _discard: Eff<void, Needs<Random, "Random">> = forEachParDiscard([1], () => Random.get);
+// @ts-expect-error discard only removes the output
+run(forEachParDiscard([1], () => fail("failed")));
+// @ts-expect-error discarded values cannot be collected
+const _discardedValues: Eff<number[]> = forEachParDiscard([1], succeed);
+
+const stockRef = runSync(TRef.make(2));
+const order = STM.gen(function* () {
+  const n = yield* stockRef.get;
+  if (n < 1) return yield* STM.fail("empty" as const);
+  yield* stockRef.set(n - 1);
+  return n;
+});
+const _atomic: Eff<number, Throws<"empty">> = order.commit();
+// @ts-expect-error handle the error before running
+run(order.commit());
+// @ts-expect-error a normal effect cannot be retried as part of STM
+STM.gen(function* () {
+  yield* succeed(1);
+});
+// @ts-expect-error mutable references cannot be widened
+const _unsafeRef: TRef<number | string> = stockRef;
+// @ts-expect-error shrinkers must preserve the generated type
+Gen.withShrink(Gen.bool, () => [0]);
+
+declare const needsBilling: Eff<number, Needs<{ pay(): void }, "Billing"> | Throws<"declined">>;
+// @ts-expect-error runExit allows failures but still requires Billing
+needsBilling.app().runExit();
+// @ts-expect-error converting errors to defects cannot supply Billing
+needsBilling.app().orDie().start();
+// @ts-expect-error run requires explicit handling of typed errors
+fail("declined").app().run();
+fail("declined").app().runExit();
+
+import { runExit as checkedExit, runSafe as checkedSafe } from "../src";
+// @ts-expect-error capturing errors doesn't provide missing dependencies
+needsBilling.runExit();
+// @ts-expect-error standalone runner also requires Billing
+checkedExit(needsBilling);
+// @ts-expect-error safe execution still needs dependencies
+checkedSafe(needsBilling);
+const safeResult: Promise<{ data: never; error: null } | { data: null; error: "declined" }> =
+  checkedSafe(fail("declined" as const));
+void safeResult;
+
+import { versionedCodec, type Codec } from "../src/connect";
+declare const idCodec: Codec<string>;
+declare const orderCodec: Codec<{ id: string }>;
+const history = versionedCodec({ version: 1, codec: idCodec });
+const latest = history.upgrade({ version: 2, codec: orderCodec, migrate: (id) => ({ id }) });
+const _version: 2 = latest.encode({ id: "1" }).version;
+// @ts-expect-error new messages must use the current payload
+latest.encode("1");
+// @ts-expect-error migration must produce the new payload
+history.upgrade({ version: 2, codec: orderCodec, migrate: (id) => id });
+
+// Recovering from failures does not supply the services the effect needs.
+{
+  const Db = service<number>()("type-errors/Db");
+  // @ts-expect-error — catchAllCause keeps Needs
+  void run(Db.get.catchAllCause(() => succeed(0)));
+  // @ts-expect-error — orElse keeps Needs
+  void run(Db.get.orElse(() => succeed(0)));
 }

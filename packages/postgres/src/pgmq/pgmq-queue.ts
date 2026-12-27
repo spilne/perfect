@@ -7,9 +7,23 @@
 // batch); database and schema failures remain in the Stream effect channel.
 // ---------------------------------------------------------------------------
 
-import { fromPromise, succeed, type Eff, type Throws } from "@spilne/perfect-core";
+import {
+  sleep,
+  suspend,
+  tryPromise,
+  succeed,
+  type Eff,
+  type Throws,
+  type Transactor,
+  type Tx,
+} from "@spilne/perfect-core";
 import { Stream, type SchemaParser } from "@spilne/perfect-core/stream";
-import { JsonCodec } from "@spilne/perfect-core/connect";
+import {
+  workerInteger,
+  workerInterval,
+  JsonCodec,
+  queueWorker,
+} from "@spilne/perfect-core/connect";
 import type {
   Streamable,
   Sinkable,
@@ -20,6 +34,7 @@ import type {
   TransactionalSinkable,
 } from "@spilne/perfect-core/connect";
 import type { DrizzleDb } from "../lib/drizzle-db.js";
+import type { PgTx } from "../lib/pg-transactor.js";
 import { pollStream } from "../lib/poll-stream.js";
 import { PostgresError, toPostgresError } from "../lib/postgres-error.js";
 import type { ReadMode, AckMode, PgmqRecord } from "./types.js";
@@ -78,6 +93,13 @@ function toPgmqQueueError(operation: string, cause: unknown): PgmqQueueError {
 // Config
 // ---------------------------------------------------------------------------
 
+interface PgmqQueueReadOptions {
+  group?: ConsumerGroup;
+  readMode?: ReadMode;
+  pollIntervalMs?: number;
+  ackMode?: AckMode;
+}
+
 export interface PgmqQueueConfig<T> {
   /** Drizzle database instance. */
   db: DrizzleDb;
@@ -114,11 +136,27 @@ export interface PgmqQueueConfig<T> {
   onSchemaError?: PgmqOnSchemaError;
 }
 
+export interface PgmqWorkerOptions {
+  /** Renew at half the visibility timeout, or specify a shorter interval in ms. */
+  readonly autoRenew?: boolean | { intervalMs: number };
+  readonly concurrency?: number;
+  readonly visibilityTimeoutSeconds?: number;
+  readonly pollIntervalMs?: number;
+  readonly ackMode?: AckMode;
+}
+
+export type PgmqMetadata = Pick<PgmqRecord, "msgId" | "readCt" | "enqueuedAt" | "headers"> & {
+  readonly topic: string;
+  readonly partition: 0;
+  readonly offset: string;
+};
+
 export interface PgmqEnvelope<T> extends TransactionalEnvelope<
   T,
   Throws<PgmqQueueError>,
   DrizzleDb
 > {
+  readonly metadata: PgmqMetadata;
   extendVisibility(vtSeconds: number): Eff<void, Throws<PgmqQueueError>>;
 }
 
@@ -152,9 +190,13 @@ export class PgmqQueue<T>
     this.transactionDomain = config.db;
     this.queue = config.queue;
     this.codec = config.codec ?? (JsonCodec as Codec<T>);
-    this.defaultVt = config.defaultVt ?? 30;
-    this.defaultQty = config.defaultQty ?? 10;
-    this.defaultPollIntervalMs = config.defaultPollIntervalMs ?? 1000;
+    this.defaultVt = workerInteger("defaultVt", config.defaultVt ?? 30, { max: 2147483647 });
+    this.defaultQty = workerInteger("defaultQty", config.defaultQty ?? 10, { max: 2147483647 });
+    this.defaultPollIntervalMs = workerInterval(
+      "defaultPollIntervalMs",
+      config.defaultPollIntervalMs ?? 1000,
+      0,
+    );
     this.defaultAckMode = config.defaultAckMode ?? "delete";
     this.fifo = config.fifo ?? false;
     this.schema = config.schema;
@@ -172,11 +214,15 @@ export class PgmqQueue<T>
    * `onSchemaError`.
    */
   private decodeAndValidate(raw: unknown): { ok: true; value: T } | { ok: false; error: unknown } {
-    const decoded = this.codec.decode(raw);
-    if (!this.schema) return { ok: true, value: decoded };
-    const result = this.schema.safeParse(decoded);
-    if (result.success) return { ok: true, value: result.data };
-    return { ok: false, error: result.error };
+    try {
+      const decoded = this.codec.decode(raw);
+      if (!this.schema) return { ok: true, value: decoded };
+      const result = this.schema.safeParse(decoded);
+      if (result.success) return { ok: true, value: result.data };
+      return { ok: false, error: result.error };
+    } catch (error) {
+      return { ok: false, error };
+    }
   }
 
   /**
@@ -242,7 +288,7 @@ export class PgmqQueue<T>
     value: T,
     params?: { delay?: number; headers?: Record<string, string>; group?: string },
   ): Eff<void, Throws<PgmqQueueError>> {
-    return fromPromise(
+    return tryPromise(
       async () => {
         const headers =
           params?.group === undefined
@@ -255,6 +301,21 @@ export class PgmqQueue<T>
         });
       },
       (cause) => toPgmqQueueError("pgmq.publish", cause),
+    );
+  }
+
+  /** Publish inside an open transaction: the message is sent only if it commits. */
+  publishIn<K extends string>(
+    transactor: Transactor<K, PgTx, Throws<PostgresError>>,
+    value: T,
+  ): Eff<void, Tx<K, PgTx> | Throws<PgmqQueueError>> {
+    return transactor.withHandle(({ db }) =>
+      tryPromise(
+        async () => {
+          await pgmq.send(db, this.queue, { data: this.codec.encode(value) });
+        },
+        (cause) => toPgmqQueueError("pgmq.publishIn", cause),
+      ),
     );
   }
 
@@ -291,7 +352,7 @@ export class PgmqQueue<T>
         const res = this.decodeAndValidate(record.message);
         if (res.ok) return succeed(res.value);
         // pop() already removed the message — no delete needed.
-        return fromPromise(
+        return tryPromise(
           () =>
             this.handleSchemaError({
               msgId: record.msgId,
@@ -309,12 +370,54 @@ export class PgmqQueue<T>
   // Acknowledgeable<T> — subscribe with manual ack/nack
   // ---------------------------------------------------------------------------
 
-  subscribeAck(params?: {
-    group?: ConsumerGroup;
-    readMode?: ReadMode;
-    pollIntervalMs?: number;
-    ackMode?: AckMode;
-  }): Stream<PgmqEnvelope<T>, Throws<PgmqQueueError>> {
+  worker(options: PgmqWorkerOptions = {}) {
+    const vt = options.visibilityTimeoutSeconds ?? this.defaultVt;
+    const pollIntervalMs = options.pollIntervalMs ?? this.defaultPollIntervalMs;
+    workerInteger("visibilityTimeoutSeconds", vt, { max: 2147483647 });
+    workerInterval("pollIntervalMs", pollIntervalMs, 0);
+    const interval =
+      typeof options.autoRenew === "object" ? options.autoRenew.intervalMs : vt * 500;
+    if (
+      options.autoRenew &&
+      (!Number.isSafeInteger(interval) ||
+        interval < 1 ||
+        interval >= vt * 1000 ||
+        interval > 2147483647)
+    )
+      throw new RangeError("Renewal interval must be positive and shorter than visibility");
+    const renew = (delivery: PgmqEnvelope<T>): Eff<never, Throws<PgmqQueueError>> => {
+      const loop: Eff<never, Throws<PgmqQueueError>> = suspend(() =>
+        sleep(interval)
+          .flatMap(() => delivery.extendVisibility(vt).uninterruptible())
+          .flatMap(() => loop),
+      );
+      return loop;
+    };
+    return queueWorker({
+      renew: options.autoRenew ? renew : undefined,
+      depth: async () => {
+        const { queueLength, oldestMsgAgeSec } = await this.metrics();
+        return {
+          backlog: queueLength,
+          oldestAgeMs: oldestMsgAgeSec === null ? null : oldestMsgAgeSec * 1000,
+        };
+      },
+      concurrency: options.concurrency,
+      source: (slots) =>
+        this.subscribeAck({
+          readMode: { _tag: this.fifo ? "grouped-head" : "standard", vt, qty: slots },
+          pollIntervalMs,
+          ackMode: options.ackMode,
+        }),
+      context: ({ metadata, extendVisibility }) => ({ ...metadata, extendVisibility }),
+    });
+  }
+
+  records(options?: PgmqQueueReadOptions) {
+    return this.subscribeAck(options);
+  }
+
+  subscribeAck(params?: PgmqQueueReadOptions): Stream<PgmqEnvelope<T>, Throws<PgmqQueueError>> {
     const db = this.db;
     const queue = this.queue;
     const pollMs = params?.pollIntervalMs ?? this.defaultPollIntervalMs;
@@ -326,30 +429,36 @@ export class PgmqQueue<T>
         : { _tag: "standard", vt: this.defaultVt, qty: this.defaultQty });
 
     const ack = async (target: DrizzleDb, msgId: number): Promise<void> => {
-      if (ackMode === "archive") {
-        await pgmq.archive(target, queue, msgId);
-      } else {
-        await pgmq.deleteMessage(target, queue, msgId);
-      }
+      const acknowledged =
+        ackMode === "archive"
+          ? await pgmq.archive(target, queue, msgId)
+          : await pgmq.deleteMessage(target, queue, msgId);
+      if (!acknowledged) throw new Error("PGMQ could not acknowledge message " + msgId);
+    };
+
+    const setVisibility = async (id: number, seconds: number) => {
+      const updated = await pgmq.setVt(db, queue, id, seconds);
+      if (!updated || updated.msgId !== id)
+        throw new Error("PGMQ could not update visibility for message " + id);
     };
 
     const envelopeFor = (record: PgmqRecord<unknown>, value: T): PgmqEnvelope<T> => ({
       value,
       transactionDomain: this.transactionDomain,
       ack: () =>
-        fromPromise(
+        tryPromise(
           () => ack(db, record.msgId),
           (cause) => toPgmqQueueError("pgmq.ack", cause),
         ),
       ackInTransaction: (transaction) => ack(transaction, record.msgId),
       nack: () =>
-        fromPromise(
-          () => pgmq.setVt(db, queue, record.msgId, 1).then(() => {}),
+        tryPromise(
+          () => setVisibility(record.msgId, 1),
           (cause) => toPgmqQueueError("pgmq.nack", cause),
         ),
       extendVisibility: (vtSeconds) =>
-        fromPromise(
-          () => pgmq.setVt(db, queue, record.msgId, vtSeconds).then(() => {}),
+        tryPromise(
+          () => setVisibility(record.msgId, vtSeconds),
           (cause) => toPgmqQueueError("pgmq.extendVisibility", cause),
         ),
       metadata: {
@@ -371,7 +480,7 @@ export class PgmqQueue<T>
         // it ourselves for skip/dlq so it doesn't retry after vt expires.
         // For "throw", leave the lock to expire naturally (the error
         // surfaces again on retry, which is the point).
-        return fromPromise(
+        return tryPromise(
           () =>
             this.handleSchemaError({
               msgId: record.msgId,
