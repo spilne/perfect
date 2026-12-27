@@ -221,6 +221,9 @@ export const Multiplexer = {
 
       return {
         remote: `${remote}#${channel.id}`,
+        get peer() {
+          return connection.peer;
+        },
         send,
         messages: messages,
         close,

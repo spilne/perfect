@@ -210,6 +210,9 @@ export const Resilient = {
         get remote() {
           return remote;
         },
+        get peer() {
+          return current?.connection.peer;
+        },
         send,
         messages: Stream.suspend(messagesFrom),
         close,
