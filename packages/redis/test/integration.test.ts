@@ -1,6 +1,8 @@
+import { closeIdleConnections } from "../src/internal";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { fail, fromPromise, run, succeed } from "@spilne/perfect-core";
+import { fail, tryPromise, run, succeed } from "@spilne/perfect-core";
 import {
+  ConsumerGroup,
   CheckpointName,
   LeaseEpoch,
   Partition,
@@ -13,6 +15,7 @@ import {
 import Redis from "ioredis";
 import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
 import {
+  fromIoredis,
   RedisBarrier,
   RedisCacheStore,
   RedisCircuitBreaker,
@@ -68,13 +71,82 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
       lazyConnect: true,
     });
     await driver.connect();
-    redis = driver as unknown as RedisClient;
+    redis = fromIoredis(driver);
     await driver.flushdb();
   }, 180_000);
 
   afterAll(async () => {
+    if (redis) closeIdleConnections(redis);
     driver?.disconnect();
     await container?.stop();
+  });
+
+  test("closing a duplicate leaves the borrowed ioredis driver usable", async () => {
+    const duplicate = await redis.duplicate();
+    await duplicate.set("isolated", "ok");
+    duplicate.disconnect?.();
+    expect(await driver.get("isolated")).toBe("ok");
+  });
+
+  test("a dropped subscriber can be replaced without leaving an auto-reconnecting duplicate", async () => {
+    const channel = "connection-recovery";
+    const bus = RedisPubSub.make<number>({ redis, channel });
+    try {
+      const first = await runUnchecked(bus.subscribe);
+      const pending = first.toArray().runExit({ signal: AbortSignal.timeout(5000) });
+      expect(await driver.call("CLIENT", "KILL", "TYPE", "pubsub")).toBe(1);
+      expect((await pending)._tag).toBe("Success");
+      const replacement = await runUnchecked(bus.subscribe);
+      await runUnchecked(bus.publish(7));
+      expect(
+        await replacement
+          .head()
+          .orDie()
+          .run({ signal: AbortSignal.timeout(5000) }),
+      ).toBe(7);
+      expect(await runUnchecked(bus.subscriberCount)).toBe(0);
+    } finally {
+      await runUnchecked(bus.shutdown());
+    }
+  }, 12000);
+
+  test("monitor reports Redis group backlog during processing", async () => {
+    const jobs = RedisStream.make({
+      redis,
+      stream: "observed",
+      group: "workers",
+      schema: {
+        safeParse(v) {
+          return typeof v === "string"
+            ? { success: true, data: v }
+            : { success: false, error: "invalid" };
+        },
+      },
+    });
+    await jobs.publish("first").orDie().run();
+    await jobs.publish("second").orDie().run();
+    const observed = Promise.withResolvers<void>();
+    const samples: unknown[] = [];
+    const app = jobs
+      .worker()
+      .monitor({
+        intervalMs: 20,
+        onSample: (s) => {
+          if (s.inFlight) {
+            samples.push(s);
+            observed.resolve();
+          }
+        },
+      })
+      .handle((job) =>
+        tryPromise(async () => {
+          await observed.promise;
+          return job.toUpperCase();
+        }, String).flatMap(() => fail("pause")),
+      );
+    const result = await app.either().run({ signal: AbortSignal.timeout(3000) });
+    expect(result).toMatchObject({ _tag: "Left", left: "pause" });
+    expect(samples[0]).toMatchObject({ backlog: 2, inFlight: 1 });
   });
 
   test("ref mutations are atomic across concurrent callers", async () => {
@@ -106,7 +178,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     let maximum = 0;
     const work = () =>
       semaphore.withPermit(
-        fromPromise(async () => {
+        tryPromise(async () => {
           active++;
           maximum = Math.max(maximum, active);
           await Bun.sleep(30);
@@ -239,7 +311,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     expect(
       await run(
         messages
-          .subscribeFrom({ offset: { type: "earliest" } })
+          .replayFrom({ group: ConsumerGroup("stream-group"), offset: { type: "earliest" } })
           .take(2)
           .toArray()
           .orDie(),
@@ -255,9 +327,19 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     });
     await pending.publish({ n: 3 });
     const [envelope] = await run(pending.subscribeAck().take(1).toArray().orDie());
-    const claimed = await pending.claimPending({ minIdleMs: 0, count: 10 });
+    const newOwner = RedisStream.make<{ n: number }>({
+      redis,
+      stream: "stream-pending",
+      group: "pending-group",
+      consumer: "replacement",
+    });
+    const claimed = await newOwner.claimPending({ minIdleMs: 0, count: 10 });
     expect(claimed).toEqual([{ id: String(envelope!.metadata.id), value: { n: 3 } }]);
-    expect(await pending.acknowledge(String(envelope!.metadata.id))).toBe(true);
+    expect(await envelope!.ack().runExit()).toMatchObject({
+      _tag: "Failure",
+      cause: { error: { operation: "stream.ack" } },
+    });
+    expect(await newOwner.acknowledge(String(envelope!.metadata.id))).toBe(true);
   });
 
   test("state backend atomically checkpoints and restores keyed state", async () => {
@@ -274,6 +356,30 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
 
     expect(await state.entries()).toEqual([["user-1", { count: 1 }]]);
     await state.clear();
+  });
+
+  test("expired leases cannot renew, commit or displace the replacement owner", async () => {
+    const state = new RedisPartitionedStateBackend({ redis, key: "expired-lease" });
+    const scope = {
+      topologyId: TopologyId("orders"),
+      stageId: StageId("count"),
+      partition: Partition(0),
+    };
+    const lease = await state.acquire({ scope, ownerId: TopologyInstanceId("old"), leaseMs: 20 });
+    if (!lease) throw new Error("initial lease unavailable");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await state.renew({ lease, leaseMs: 1000 })).toBeUndefined();
+    expect(await state.commit({ lease, mutations: [] })).toBe("fenced");
+    const next = await state.acquire({
+      scope,
+      ownerId: TopologyInstanceId("next"),
+      leaseMs: 30000,
+    });
+    if (!next) throw new Error("replacement lease unavailable");
+    expect(next.epoch).toBeGreaterThan(lease.epoch);
+    expect(await state.release(lease)).toBe(false);
+    expect(await state.commit({ lease: next, mutations: [] })).toBe("committed");
+    expect(await state.release(next)).toBe(true);
   });
 
   test("partitioned state atomically fences owners, mutations, progress, and dedupe", async () => {
@@ -390,7 +496,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     const second = RedisSingleflight.make({ redis, prefix: "sf:", timeoutMs: 1_000 });
     let calls = 0;
     const work = () =>
-      fromPromise(
+      tryPromise(
         async () => {
           calls++;
           await Bun.sleep(75);
@@ -449,7 +555,7 @@ describe.skipIf(!dockerAvailable)("integration — redis:7-alpine", () => {
     });
     const probe = runUnchecked(
       first.protect(
-        fromPromise(
+        tryPromise(
           async () => {
             probeStarted();
             await release;

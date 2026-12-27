@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { identifiersIn, rewriteEmbeddedExamples } from "../../../documentation/embeds";
+import {
+  identifiersIn,
+  rewriteAsserts,
+  rewriteEmbeddedExamples,
+} from "../../../documentation/embeds";
 
 test("example imports survive URLs and include template interpolation dependencies", () => {
   const used = identifiersIn(
@@ -34,4 +38,22 @@ test("documentation embeds reject unmatched markers instead of silently skipping
     expect(() => rewriteEmbeddedExamples(input, () => "")).toThrow("Malformed example embed");
   }
   expect(rewriteEmbeddedExamples("ordinary markdown", () => "unused")).toBe("ordinary markdown");
+});
+
+test("multiline assertions render as runnable output without private helpers", () => {
+  const code = `assertEq(
+  items.map((item) => item.name),
+  [
+    "tea",
+    "mug",
+  ],
+  "products",
+);
+assertContains(
+  message,
+  "missing",
+); // fallback`;
+  expect(rewriteAsserts(code)).toBe(
+    'console.log(items.map((item) => item.name)); // → [ "tea", "mug", ]\n// fallback\nconsole.log(message); // contains "missing"',
+  );
 });

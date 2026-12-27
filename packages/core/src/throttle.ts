@@ -4,7 +4,7 @@
 //
 // Functionally equivalent to:
 //   const rl = RateLimiter.slidingWindow({ limit: permits, windowMs });
-//   await run(rl.acquireWaiting);  // ≡ throttle.acquire
+//   await rl.acquireWaiting.run();  // ≡ throttle.acquire
 //
 // Use Throttle when "always block" is the right semantic (e.g. respecting
 // an external API's documented rate limit). Use RateLimiter directly when

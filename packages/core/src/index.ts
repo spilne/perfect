@@ -2,6 +2,7 @@ export type {
   Eff,
   Throws,
   Needs,
+  Commits,
   InferValue,
   InferEffects,
   EffectCheck,
@@ -10,11 +11,8 @@ export type {
   Suspend,
 } from "./eff.js";
 export { Cause } from "./cause.js";
-export type { Cause as CauseT } from "./cause.js";
 export { Exit } from "./exit.js";
-export type { Exit as ExitT } from "./exit.js";
 export { Either } from "./either.js";
-export type { Either as EitherT } from "./either.js";
 export {
   succeed,
   fail,
@@ -24,7 +22,6 @@ export {
   suspend,
   async,
   tryPromise,
-  fromPromise,
   fork,
   forkDaemon,
   join,
@@ -37,10 +34,8 @@ export {
   sleep,
   delay,
   race,
-  raceFirst,
   raceSuccess,
   raceEither,
-  raceAll,
   allSettled,
   timeout,
   timeoutFail,
@@ -54,9 +49,20 @@ export {
 } from "./constructors.js";
 export type { RetryConfig } from "./constructors.js";
 export { RetryAttempt } from "./retry-attempt.js";
-export { RetryPolicy, runRetry } from "./retry-policy.js";
+export {
+  App,
+  type AppHandle,
+  type AppState,
+  type AppOptions,
+  type AppMetrics,
+  type AppHealth,
+  type AppIssue,
+  type AppDiagnostics,
+  type RegisterMetrics,
+} from "./app.js";
+export { Retry, runRetry } from "./retry-policy.js";
 export type { RetryDetails } from "./retry-policy.js";
-export { all, forEachPar } from "./combinators.js";
+export { all, forEachPar, forEachParDiscard } from "./combinators.js";
 export type { ForEachParOptions } from "./combinators.js";
 export {
   trapError,
@@ -79,7 +85,6 @@ export type { ServiceTag, ProvidedService } from "./service.js";
 export { TaggedError } from "./tagged-error.js";
 export type { TaggedErrorClass, TaggedErrorInstance } from "./tagged-error.js";
 export { Layer, LayerCycleError, LayerMissingDependencyError } from "./layer.js";
-export type { Layer as LayerT } from "./layer.js";
 import "./layer.js";
 export { Clock, RealClock, TestClock, currentClock, realClock } from "./clock.js";
 export {
@@ -157,14 +162,22 @@ export {
 export { createGracefulShutdown, type GracefulShutdown } from "./graceful-shutdown.js";
 export { type Brand, type Unbrand, nominal, refined, BrandError } from "./brand.js";
 export { Gen, forAll } from "./gen.js";
-export type { PropertyFailure } from "./gen.js";
+export type { PropertyFailure, PropertyOptions } from "./gen.js";
 export { run, runSync, runFiber, runExit, runSafe, type RunOptions } from "./runtime.js";
 export { acquireDisposable, runDisposable, type DisposableResource } from "./disposable.js";
+export { MissingServiceDefect } from "./service.js";
+export {
+  FiberDiagnostics,
+  type FiberInfo,
+  type FiberIssue,
+  type FiberDiagnosticsOptions,
+} from "./fiber-diagnostics.js";
 export { Fiber, addFiberSupervisor } from "./fiber.js";
 export type { FiberSnapshot, FiberStatus, FiberSupervisor } from "./fiber.js";
 export { Ref } from "./ref.js";
+export { STM, TRef } from "./stm.js";
 export { Deferred } from "./deferred.js";
-export { Queue, QueueClosed, QueueShutdown } from "./queue.js";
+export { Queue, QueueClosed } from "./queue.js";
 export {
   Actor,
   ActorStopped,
@@ -172,6 +185,7 @@ export {
   type ActorOptions,
   type ActorRef,
   type Behavior,
+  type ManagedEntities,
   type EntitiesOptions,
   type Reply,
 } from "./actor.js";
@@ -197,7 +211,7 @@ export { Schedule, retryWith, repeat } from "./schedule.js";
 export { Cron, type CronOptions } from "./cron.js";
 export { TestRuntime, type TestRuntimeOptions, type RunAdvancingOptions } from "./test-runtime.js";
 export type { Scheduler } from "./scheduler.js";
-export { AsyncScheduler, BunScheduler, SyncScheduler, setDefaultScheduler } from "./scheduler.js";
+export { AsyncScheduler, SyncScheduler, setDefaultScheduler } from "./scheduler.js";
 export { WorkerError, WorkerPool, type WorkerPoolOptions } from "./worker/index.js";
 export {
   Chunk,
@@ -218,8 +232,27 @@ export type {
   PushOptions,
   PushOverflow,
   SchemaParser,
+  StreamDebugEvent,
+  StreamDebugOptions,
   StatefulMapOptions,
 } from "./stream/index.js";
 
 export { eff, type Bind } from "./syntax/index.js";
 import "./syntax/index.js";
+
+// Transactions
+export {
+  Transactor,
+  MixedTransactionDefect,
+  TransactionClosedDefect,
+  TransactionBusyDefect,
+} from "./transaction.js";
+export type {
+  Tx,
+  TxDriver,
+  Transacted,
+  NoForeignTx,
+  ForeignTx,
+  MemoryTable,
+  MemoryTxHandle,
+} from "./transaction.js";

@@ -46,17 +46,29 @@ export class AssignmentTracker {
     assignments: Iterable<readonly [string, readonly number[]]>,
     generation?: number,
   ): void {
-    this.held.clear();
+    // KafkaJS can rejoin directly after UNKNOWN_MEMBER_ID, without REBALANCING.
+    this.revokeAll({ lost: true });
     for (const [topic, partitions] of assignments) {
       this.held.set(topic, new Set(partitions));
       this.notify(this.assignedListeners, topic, partitions, generation);
     }
   }
 
+  /** Notify only the partitions that changed, including idle assignments. */
+  reconcile(topic: string, partitions: readonly number[], generation?: number): void {
+    const previous = this.held.get(topic) ?? new Set<number>();
+    const current = new Set(partitions);
+    this.held.set(topic, current);
+    const lost = [...previous].filter((p) => !current.has(p));
+    this.notify(this.revokedListeners, topic, lost, generation, true);
+    const added = partitions.filter((p) => !previous.has(p));
+    this.notify(this.assignedListeners, topic, added, generation);
+  }
+
   /** A rebalance started, or the consumer is closing: we lose everything. */
-  revokeAll(): void {
+  revokeAll(options?: { lost: boolean }): void {
     for (const [topic, partitions] of this.held) {
-      this.notify(this.revokedListeners, topic, [...partitions]);
+      this.notify(this.revokedListeners, topic, [...partitions], undefined, options?.lost);
     }
     this.held.clear();
   }
@@ -94,12 +106,14 @@ export class AssignmentTracker {
     topic: string,
     partitions: readonly number[],
     generation?: number,
+    lost?: boolean,
   ): void {
     if (partitions.length === 0 || listeners.size === 0) return;
     const assignment: KafkaPartitionAssignment = {
       topic: TopicName(topic),
       partitions: partitions.map(PartitionId),
       generation,
+      ...(lost ? { lost } : {}),
     };
     const callAll = async (): Promise<void> => {
       try {

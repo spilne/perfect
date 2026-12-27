@@ -15,7 +15,7 @@
 // `decodeCanonical` accepts only what `encodeCanonical` produces: a
 // non-minimal varint, unsorted or repeated keys, or trailing bytes throw.
 // ---------------------------------------------------------------------------
-import { compareBytes, concatBytes } from "./bytes.js";
+import { compareBytes, concatBytes, joinBytes } from "./bytes.js";
 
 export type CanonicalValue =
   | null
@@ -28,9 +28,19 @@ export type CanonicalValue =
   | { readonly [key: string]: CanonicalValue };
 
 const enc = new TextEncoder();
-const dec = new TextDecoder("utf-8", { fatal: true });
+const dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const MAX_DEPTH = 64;
+// About 700 bits. The encoder and the decoder share this limit, so everything
+// that can be written can also be read back.
+const MAX_VARINT_BYTES = 101;
+
+// TextEncoder replaces an unpaired surrogate with U+FFFD, which would give two
+// different strings the same bytes.
+function encodeText(text: string): Uint8Array {
+  if (!text.isWellFormed()) throw new TypeError("string has an unpaired surrogate");
+  return enc.encode(text);
+}
 
 function varint(value: bigint): Uint8Array {
   const out: number[] = [];
@@ -40,6 +50,7 @@ function varint(value: bigint): Uint8Array {
     v >>= 7n;
     out.push(v > 0n ? byte | 0x80 : byte);
   } while (v > 0n);
+  if (out.length > MAX_VARINT_BYTES) throw new RangeError("integer is too large");
   return Uint8Array.from(out);
 }
 
@@ -60,7 +71,7 @@ function encodeValue(value: CanonicalValue, depth: number): Uint8Array {
   }
   if (typeof value === "bigint") return concatBytes(Uint8Array.of(0x03), varint(zigzag(value)));
   if (typeof value === "string") {
-    const bytes = enc.encode(value);
+    const bytes = encodeText(value);
     return concatBytes(Uint8Array.of(0x04), varint(BigInt(bytes.length)), bytes);
   }
   if (value instanceof Uint8Array) {
@@ -68,13 +79,13 @@ function encodeValue(value: CanonicalValue, depth: number): Uint8Array {
   }
   if (Array.isArray(value)) {
     const items = (value as ReadonlyArray<CanonicalValue>).map((v) => encodeValue(v, depth + 1));
-    return concatBytes(Uint8Array.of(0x06), varint(BigInt(items.length)), ...items);
+    return concatBytes(Uint8Array.of(0x06), varint(BigInt(items.length)), joinBytes(items));
   }
   const proto = typeof value === "object" ? Object.getPrototypeOf(value) : undefined;
   if (typeof value === "object" && (proto === Object.prototype || proto === null)) {
     const record = value as { readonly [key: string]: CanonicalValue };
     const entries = Object.keys(record)
-      .map((key) => ({ key: enc.encode(key), value: record[key] as CanonicalValue }))
+      .map((key) => ({ key: encodeText(key), value: record[key] as CanonicalValue }))
       .sort((a, b) => compareBytes(a.key, b.key));
     const parts = entries.map((e) =>
       concatBytes(
@@ -84,7 +95,7 @@ function encodeValue(value: CanonicalValue, depth: number): Uint8Array {
         encodeValue(e.value, depth + 1),
       ),
     );
-    return concatBytes(Uint8Array.of(0x07), varint(BigInt(parts.length)), ...parts);
+    return concatBytes(Uint8Array.of(0x07), varint(BigInt(parts.length)), joinBytes(parts));
   }
   throw new TypeError("value cannot be encoded canonically");
 }
@@ -102,9 +113,10 @@ interface Reader {
 }
 
 function readVarint(r: Reader): bigint {
+  const start = r.at;
   let result = 0n;
   let shift = 0n;
-  for (;;) {
+  while (r.at - start < MAX_VARINT_BYTES) {
     if (r.at >= r.bytes.length) throw new RangeError("truncated varint");
     const byte = r.bytes[r.at++]!;
     result |= BigInt(byte & 0x7f) << shift;
@@ -113,8 +125,8 @@ function readVarint(r: Reader): bigint {
       return result;
     }
     shift += 7n;
-    if (shift > 700n) throw new RangeError("varint too long");
   }
+  throw new RangeError("varint too long");
 }
 
 function readLength(r: Reader): number {

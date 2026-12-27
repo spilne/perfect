@@ -1,3 +1,4 @@
+import { StepScheduler } from "./step-scheduler";
 import { describe, expect, test } from "bun:test";
 import {
   type Eff,
@@ -13,7 +14,7 @@ import {
   fail,
   provide,
   race,
-  raceAll,
+  allSettled,
   raceEither,
   runFiber,
   scoped,
@@ -24,29 +25,7 @@ import {
   uninterruptible,
   validate,
 } from "../src";
-import type { Scheduler } from "../src/scheduler";
 import { runFiberUnchecked } from "./run-unchecked";
-
-// Runs queued loop slices one at a time so a test can act between them.
-class StepScheduler implements Scheduler {
-  readonly queue: Array<() => void> = [];
-
-  schedule(task: () => void): void {
-    this.queue.push(task);
-  }
-
-  step(): void {
-    this.queue.shift()?.();
-  }
-
-  flush(): void {
-    while (this.queue.length > 0) this.queue.shift()!();
-  }
-
-  shutdown(): void {
-    this.queue.length = 0;
-  }
-}
 
 function gate(): { wait: Eff<void, never>; open: () => void } {
   let resume: ((value: Eff<void, never>) => void) | undefined;
@@ -528,9 +507,9 @@ describe("race() waits for its children", () => {
 });
 
 describe("combinators built on all()", () => {
-  test("raceAll and validate wait for their children when interrupted", () => {
+  test("allSettled and validate wait for their children when interrupted", () => {
     for (const combine of [
-      (effects: Eff<void, never>[]) => raceAll(effects),
+      (effects: Eff<void, never>[]) => allSettled(effects),
       (effects: Eff<void, never>[]) => validate(effects),
     ]) {
       const scheduler = new StepScheduler();

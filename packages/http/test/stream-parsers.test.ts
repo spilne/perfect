@@ -25,3 +25,17 @@ describe("parseNDJSON", () => {
     expect(out).toEqual([{ n: 1 }, { n: 2 }]);
   });
 });
+
+test("SSE ignores control-only blocks and preserves empty data lines", async () => {
+  const events = Stream.of(
+    "unknown:x",
+    "",
+    "event:",
+    "retry: 20junk",
+    "id: bad\0id",
+    "data:",
+    "data: next",
+    "",
+  ).through(parseSSE);
+  expect(await run(events.toArray())).toEqual([{ event: "message", data: "\nnext" }]);
+});

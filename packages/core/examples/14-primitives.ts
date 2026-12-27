@@ -5,7 +5,7 @@
 
 import {
   eff,
-  succeed,
+  fail,
   sync,
   sleep,
   fork,
@@ -21,24 +21,21 @@ import {
   PubSub,
   SubscriptionRef,
   Pool,
-  type Eff,
-  type Throws,
 } from "../src";
 import { assertEq } from "./_assert";
 
 // >>> example: circuit-breaker
-// 3-state breaker — Closed → Open after `failureThreshold` failures.
-// While Open, calls reject fast with typed `CircuitOpen` error.
-const cb = CircuitBreaker.make<string>({
-  failureThreshold: 3,
-  resetTimeoutMs: 1000,
-});
+const breaker = CircuitBreaker.make<string>({ failureThreshold: 2, resetTimeoutMs: 30_000 });
+let requests = 0;
+const shipping = sync(() => ++requests).flatMap(() => fail("Carrier offline"));
+const quote = breaker
+  .protect(shipping)
+  .catch((error) => sync(() => (typeof error === "string" ? error : "Try again later")));
 
-// Wrap any effect with .protect()
-const safeCall = (n: number): Eff<number, Throws<string | { _tag: "CircuitOpen" }>> =>
-  cb.protect(succeed(n * 2));
-
-assertEq(await safeCall(21).orDie().run(), 42);
+assertEq(await quote.run(), "Carrier offline");
+assertEq(await quote.run(), "Carrier offline");
+assertEq(await quote.run(), "Try again later");
+assertEq(requests, 2);
 // <<< example
 
 // >>> example: bulkhead
@@ -67,8 +64,7 @@ let fetchCount = 0;
 const fetchUser = (id: number) =>
   sf.do(
     `user:${id}`,
-    eff(function* () {
-      yield* sleep(10);
+    sleep(10).map(() => {
       fetchCount++;
       return { id, name: `user-${id}` };
     }),
@@ -83,135 +79,52 @@ assertEq(users[0]!.id, 7);
 // <<< example
 
 // >>> example: rate-limiter
-// Three strategies. tryAcquire returns boolean; acquireWaiting blocks.
-const rl = await RateLimiter.tokenBucket({ limit: 5, windowMs: 1000 }).orDie().run();
-
-// Try 10 acquires — first 5 succeed, rest get false
-const attempts = await eff(function* () {
-  const results: boolean[] = [];
-  for (let i = 0; i < 10; i++) results.push(yield* rl.tryAcquire);
-  return results;
-})
+const emails = await RateLimiter.tokenBucket({ limit: 5, windowMs: 60_000 }).orDie().run();
+const attempts = await all(Array.from({ length: 10 }, () => emails.tryAcquire))
   .orDie()
   .run();
 assertEq(attempts.filter(Boolean).length, 5);
 // <<< example
 
 // >>> example: latch
-// CountDownLatch — N parties decrement, awaiters release when count hits 0.
-const events: string[] = [];
-await eff(function* () {
-  const ready = yield* Latch.make({ count: 3 });
-
-  // Awaiter blocks until the 3 parties have arrived
-  const watcher = yield* fork(
-    ready.await.flatMap(() =>
-      sync(() => {
-        events.push("released");
-      }),
-    ),
-  );
-
-  // Three workers count down at different times
-  yield* fork(sleep(10).flatMap(() => ready.countDown));
-  yield* fork(sleep(20).flatMap(() => ready.countDown));
-  yield* fork(sleep(30).flatMap(() => ready.countDown));
-
-  yield* join(watcher);
-})
-  .orDie()
-  .run();
-assertEq(events, ["released"]);
+const ready = await Latch.make({ count: 2 }).run();
+const launch = ready.await.map(() => "Store open").run();
+await ready.countDown.run();
+await ready.countDown.run();
+assertEq(await launch, "Store open");
 // <<< example
 
 // >>> example: barrier
-// CyclicBarrier — N parties block until all have arrived, then all proceed.
-const arrived: number[] = [];
-await eff(function* () {
-  const barrier = yield* Barrier.make({ parties: 3 });
-  const party = (n: number) =>
-    eff(function* () {
-      yield* sleep(n * 5); // each party arrives at different times
-      yield* barrier.await; // blocks until all 3 are here
-      arrived.push(n);
-    });
-  const f1 = yield* fork(party(1));
-  const f2 = yield* fork(party(2));
-  const f3 = yield* fork(party(3));
-  yield* join(f1);
-  yield* join(f2);
-  yield* join(f3);
-})
-  .orDie()
-  .run();
-assertEq(arrived.sort(), [1, 2, 3]);
+const workers = ["east", "west", "central"];
+const barrier = await Barrier.make({ parties: workers.length }).run();
+const start = (name: string) => barrier.await.map(() => name);
+const started = await all(workers.map(start)).run();
+assertEq(started, ["east", "west", "central"]);
 // <<< example
 
 // >>> example: pubsub
-// Broadcast channel — every subscriber gets every message.
-const seen: number[][] = [[], [], []];
-await eff(function* () {
-  const pubsub = yield* PubSub.unbounded<number>();
-  const subA = yield* pubsub.subscribe;
-  const subB = yield* pubsub.subscribe;
-  const subC = yield* pubsub.subscribe;
-  const fA = yield* fork(
-    subA.take(3).forEach((n) =>
-      sync(() => {
-        seen[0]!.push(n);
-      }),
-    ),
-  );
-  const fB = yield* fork(
-    subB.take(3).forEach((n) =>
-      sync(() => {
-        seen[1]!.push(n);
-      }),
-    ),
-  );
-  const fC = yield* fork(
-    subC.take(3).forEach((n) =>
-      sync(() => {
-        seen[2]!.push(n);
-      }),
-    ),
-  );
-  yield* sleep(5); // let subscribers register
-  yield* pubsub.publish(1);
-  yield* pubsub.publish(2);
-  yield* pubsub.publish(3);
-  yield* join(fA);
-  yield* join(fB);
-  yield* join(fC);
-})
-  .orDie()
-  .run();
-assertEq(seen[0], [1, 2, 3]);
-assertEq(seen[1], [1, 2, 3]);
-assertEq(seen[2], [1, 2, 3]);
+const [audit, latest] = await eff(function* () {
+  const events = yield* PubSub.bounded<string>(2);
+  const history = yield* events.subscribe;
+  const dashboard = yield* events.subscribe;
+
+  yield* events.publish("created");
+  yield* events.publish("paid");
+  yield* events.shutdown();
+  return yield* all([history.toArray(), dashboard.last()]);
+}).run();
+assertEq(audit, ["created", "paid"]);
+assertEq(latest, "paid");
 // <<< example
 
 // >>> example: subscription-ref
-// Ref<A> + change Stream — reactive cell. `changes` emits current value
-// first, then every subsequent set/update.
-const observed: string[] = [];
-await eff(function* () {
+const observed = await eff(function* () {
   const config = yield* SubscriptionRef.make("v1");
-  const stream = yield* config.changes;
-  const reader = yield* fork(
-    stream.take(3).forEach((v) =>
-      sync(() => {
-        observed.push(v);
-      }),
-    ),
-  );
-  yield* sleep(5);
+  const changes = yield* config.changes;
   yield* config.set("v2");
   yield* config.update((v) => `${v}-patched`);
-  yield* join(reader);
-})
-  .orDie()
-  .run();
+  return yield* changes.take(3).toArray();
+}).run();
 assertEq(observed, ["v1", "v2", "v2-patched"]);
 // <<< example
 

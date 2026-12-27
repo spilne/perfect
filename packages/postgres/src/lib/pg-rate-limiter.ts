@@ -11,7 +11,7 @@
 // once at construction. Create one PgRateLimiter per resource key instead.
 // ---------------------------------------------------------------------------
 
-import { fail, fromPromise, sleep, succeed, sync } from "@spilne/perfect-core";
+import { fail, tryPromise, sleep, succeed, sync } from "@spilne/perfect-core";
 import type { Eff, Throws, RateLimitExceeded, RateLimiter } from "@spilne/perfect-core";
 import { sql } from "drizzle-orm";
 import { type DrizzleDb, execRaw } from "./drizzle-db.js";
@@ -55,7 +55,8 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
     this.db = config.db;
     this.key = config.key;
     this.limit = config.limit;
-    this.windowMs = config.windowMs;
+    // Timestamps are whole milliseconds (BIGINT).
+    this.windowMs = Math.ceil(config.windowMs);
     this.table = config.table ?? "perfect_rate_limit";
     this.tableSql = sql.identifier(this.table);
     this.setupPromise = this._setup();
@@ -142,15 +143,16 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
     });
   }
 
-  private async _activeStats(): Promise<{ count: number; oldest: number | null }> {
+  private async _activeStats(): Promise<{ count: number; oldest: number | null; now: number }> {
     await this._ensureReady();
     const rows = await execRaw(
       this.db,
-      sql`SELECT COUNT(*) AS cnt, MIN(ts) AS oldest FROM ${this.tableSql} WHERE key = ${this.key} AND ts > (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT - ${this.windowMs}`,
+      sql`SELECT COUNT(*) AS cnt, MIN(ts) AS oldest, (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT AS now FROM ${this.tableSql} WHERE key = ${this.key} AND ts > (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT - ${this.windowMs}`,
     );
     return {
       count: Number(rows[0]?.cnt ?? 0),
       oldest: rows[0]?.oldest != null ? Number(rows[0].oldest) : null,
+      now: Number(rows[0]?.now ?? Date.now()),
     };
   }
 
@@ -159,7 +161,7 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
   // ---------------------------------------------------------------------------
 
   get acquire(): Eff<void, Throws<PostgresError> | Throws<RateLimitExceeded>> {
-    return fromPromise(
+    return tryPromise(
       () => this._tryAcquireOnce(),
       (e) => toPostgresError("rateLimiter.acquire", e),
     ).flatMap((waitMs) =>
@@ -170,7 +172,7 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
   }
 
   get tryAcquire(): Eff<boolean, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this._tryAcquireOnce(),
       (e) => toPostgresError("rateLimiter.tryAcquire", e),
     ).map((waitMs) => waitMs === 0);
@@ -178,7 +180,7 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
 
   get acquireWaiting(): Eff<void, Throws<PostgresError>> {
     const loop = (): Eff<void, Throws<PostgresError>> =>
-      fromPromise(
+      tryPromise(
         () => this._tryAcquireOnce(),
         (e) => toPostgresError("rateLimiter.acquireWaiting", e),
       ).flatMap((waitMs) =>
@@ -196,28 +198,28 @@ export class PgRateLimiter implements RateLimiter<Throws<PostgresError>> {
   }
 
   get remaining(): Eff<number, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this._activeStats(),
       (e) => toPostgresError("rateLimiter.remaining", e),
     ).map((s) => Math.max(0, this.limit - s.count));
   }
 
   get resetAt(): Eff<number, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this._activeStats(),
       (e) => toPostgresError("rateLimiter.resetAt", e),
     ).map((s) => (s.count === 0 || s.oldest === null ? Date.now() : s.oldest + this.windowMs));
   }
 
   get nextSlotIn(): Eff<number, Throws<PostgresError>> {
-    return fromPromise(
+    return tryPromise(
       () => this._activeStats(),
       (e) => toPostgresError("rateLimiter.nextSlotIn", e),
     ).map((s) => {
       const d = slidingWindowDecision({
         count: s.count,
         oldestTs: s.oldest,
-        now: Date.now(),
+        now: s.now,
         limit: this.limit,
         windowMs: this.windowMs,
       });

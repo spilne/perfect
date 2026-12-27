@@ -24,9 +24,17 @@
 // Ported from promin (Effect-TS StreamPipeline → perfect Stream).
 // ---------------------------------------------------------------------------
 
+import type { Tx, Transactor } from "@spilne/perfect-core";
+import type { PgTx } from "./pg-transactor.js";
 import { sql } from "drizzle-orm";
-import { fail, fromPromise, succeed, suspend, type Eff, type Throws } from "@spilne/perfect-core";
-import { JsonCodec } from "@spilne/perfect-core/connect";
+import { fail, tryPromise, succeed, suspend, type Eff, type Throws } from "@spilne/perfect-core";
+import {
+  workerInteger,
+  workerInterval,
+  JsonCodec,
+  queueWorker,
+  validatedCodec,
+} from "@spilne/perfect-core/connect";
 import type {
   Streamable,
   Sinkable,
@@ -46,6 +54,21 @@ import { PostgresError, toPostgresError } from "./postgres-error.js";
 // Config
 // ---------------------------------------------------------------------------
 
+interface PgQueueReadOptions {
+  group?: ConsumerGroup;
+  vtSeconds?: number;
+}
+
+export type PgQueueMetadata = {
+  readonly msgId: number;
+  readonly attemptCount: number;
+  readonly createdAt: Date;
+  readonly headers: unknown;
+};
+export interface PgQueueEnvelope<T> extends Envelope<T, Throws<PostgresError>> {
+  readonly metadata: PgQueueMetadata;
+}
+
 export interface PgQueueConfig<T> {
   /** Drizzle database instance. */
   db: DrizzleDb;
@@ -53,6 +76,7 @@ export interface PgQueueConfig<T> {
   queue: string;
   /** Codec for message serialization. Default: JsonCodec. */
   codec?: Codec<T>;
+  schema?: import("@spilne/perfect-core/stream").SchemaParser<T>;
   /** Default visibility timeout in seconds. Default: 30. */
   defaultVtSeconds?: number;
   /** Default batch size for reads. Default: 10. */
@@ -81,24 +105,9 @@ export interface PgQueueConfig<T> {
  *
  * const queue = await PgQueue.create<{ userId: string }>(db, "jobs");
  *
- * // Publish
- * await queue.publish({ userId: "u_42" });
- *
- * // Consume with manual ack
- * await run(
- *   queue
- *     .subscribeAck()
- *     .forEach((envelope) =>
- *       fromPromise(async () => {
- *         await processUser(envelope.value);
- *         await envelope.ack();
- *       }, (cause) => cause).orDie(),
- *     )
- *     .orDie(),
- * );
- *
- * // Or auto-consume (pop — read + delete in one step)
- * await run(queue.subscribe().take(10).toArray().orDie());
+ * await queue.publish({ userId: "u_42" }).orDie().run();
+ * const app = queue.worker({ concurrency: 4 }).handle(job => processUser(job.userId));
+ * await app.orDie().run();
  * ```
  */
 export class PgQueue<T>
@@ -124,11 +133,17 @@ export class PgQueue<T>
     this.queue = config.queue;
     this.tableName = `pgq_${config.queue}`;
     this.table = sql.identifier(this.tableName);
-    this.maxAttempts = config.maxAttempts ?? 3;
-    this.codec = config.codec ?? (JsonCodec as Codec<T>);
-    this.defaultVtSeconds = config.defaultVtSeconds ?? 30;
-    this.defaultBatchSize = config.defaultBatchSize ?? 10;
-    this.pollIntervalMs = config.pollIntervalMs ?? 1000;
+    this.maxAttempts = workerInteger("maxAttempts", config.maxAttempts ?? 3, { max: 2147483647 });
+    this.codec = config.schema
+      ? validatedCodec(config.schema, config.codec)
+      : (config.codec ?? (JsonCodec as Codec<T>));
+    this.defaultVtSeconds = workerInteger("defaultVtSeconds", config.defaultVtSeconds ?? 30, {
+      max: 2147483647,
+    });
+    this.defaultBatchSize = workerInteger("defaultBatchSize", config.defaultBatchSize ?? 10, {
+      max: 2147483647,
+    });
+    this.pollIntervalMs = workerInterval("pollIntervalMs", config.pollIntervalMs ?? 1000, 0);
     this.ackMode = config.ackMode ?? "delete";
   }
 
@@ -182,12 +197,35 @@ export class PgQueue<T>
     value: T,
     params?: { delay?: number; headers?: Record<string, string> },
   ): Eff<void, Throws<PostgresError>> {
-    return fromPromise(
+    return this.insert(this.db, value, params);
+  }
+
+  /** Use this queue as an outbox in the caller's transaction. */
+  publishIn<K extends string>(
+    pg: Transactor<K, PgTx, Throws<PostgresError>>,
+    value: T,
+  ): Eff<void, Tx<K, PgTx> | Throws<PostgresError>> {
+    return pg.withHandle(({ db }) => this.insert(db, value));
+  }
+
+  relayTo<S>(
+    sink: Pick<Sinkable<T, S>, "publish">,
+    options: { concurrency?: number; visibilityTimeoutSeconds?: number } = {},
+  ) {
+    return this.worker(options).handle((value) => sink.publish(value));
+  }
+
+  private insert(
+    db: DrizzleDb,
+    value: T,
+    params?: { delay?: number; headers?: Record<string, string> },
+  ): Eff<void, Throws<PostgresError>> {
+    return tryPromise(
       async () => {
         const payload = JSON.stringify(this.codec.encode(value));
         const headers = params?.headers ? JSON.stringify(params.headers) : null;
         const delaySeconds = params?.delay ?? 0;
-        await this.db.execute(sql`
+        await db.execute(sql`
           INSERT INTO ${this.table} (payload, headers, visible_at)
           VALUES (${payload}::jsonb, ${headers}::jsonb, NOW() + make_interval(secs => ${delaySeconds}))
         `);
@@ -224,36 +262,58 @@ export class PgQueue<T>
   // Acknowledgeable<T> — subscribe with manual ack/nack
   // ---------------------------------------------------------------------------
 
-  subscribeAck(params?: {
-    group?: ConsumerGroup;
-    vtSeconds?: number;
-  }): Stream<Envelope<T, Throws<PostgresError>>, Throws<PostgresError>> {
-    const vt = params?.vtSeconds ?? this.defaultVtSeconds;
+  worker(options: { concurrency?: number; visibilityTimeoutSeconds?: number } = {}) {
+    const vt = options.visibilityTimeoutSeconds ?? this.defaultVtSeconds;
+    workerInteger("visibilityTimeoutSeconds", vt, { max: 2147483647 });
+    return queueWorker({
+      depth: async () => {
+        const [row] = await execRaw(
+          this.db,
+          sql`SELECT count(*) AS backlog,
+          EXTRACT(EPOCH FROM (now() - min(created_at))) * 1000 AS age
+          FROM ${this.table} WHERE status IN ('pending','processing')`,
+        );
+        return {
+          backlog: Number(row?.backlog ?? 0),
+          oldestAgeMs: row?.age == null ? null : Number(row.age),
+        };
+      },
+      concurrency: options.concurrency,
+      source: (slots) => this.deliveries(vt, slots, true),
+      context: (delivery) => delivery.metadata,
+    });
+  }
 
-    return pollStream(
-      () => this.dequeue(this.defaultBatchSize, vt),
-      this.pollIntervalMs,
-      "queue.dequeue",
-    ).evalMap((row) =>
-      this.decode(row.payload).map((value): Envelope<T, Throws<PostgresError>> => ({
-        value,
-        ack: () =>
-          fromPromise(
-            () => this.ack(row.id, row.lockToken),
-            (cause) => toPostgresError("queue.ack", cause),
-          ),
-        nack: () =>
-          fromPromise(
-            () => this.nack(row.id, row.lockToken),
-            (cause) => toPostgresError("queue.nack", cause),
-          ),
-        metadata: {
-          msgId: row.id,
-          attemptCount: row.attemptCount,
-          createdAt: row.createdAt,
-          headers: row.headers,
-        },
-      })),
+  records(options?: PgQueueReadOptions) {
+    return this.subscribeAck(options);
+  }
+
+  subscribeAck(params?: PgQueueReadOptions): Stream<PgQueueEnvelope<T>, Throws<PostgresError>> {
+    return this.deliveries(params?.vtSeconds ?? this.defaultVtSeconds, this.defaultBatchSize);
+  }
+
+  private deliveries(vt: number, limit: number, requireOwner = false) {
+    return pollStream(() => this.dequeue(limit, vt), this.pollIntervalMs, "queue.dequeue").evalMap(
+      (row) =>
+        this.decode(row.payload).map((value): PgQueueEnvelope<T> => ({
+          value,
+          ack: () =>
+            tryPromise(
+              () => this.ack(row.id, row.lockToken, requireOwner),
+              (cause) => toPostgresError("queue.ack", cause),
+            ),
+          nack: () =>
+            tryPromise(
+              () => this.nack(row.id, row.lockToken),
+              (cause) => toPostgresError("queue.nack", cause),
+            ),
+          metadata: {
+            msgId: row.id,
+            attemptCount: row.attemptCount,
+            createdAt: row.createdAt,
+            headers: row.headers,
+          },
+        })),
     );
   }
 
@@ -349,18 +409,18 @@ export class PgQueue<T>
    * Acknowledge — delete or mark completed. Only if this delivery still
    * holds the message (see the note at the top of the file).
    */
-  private async ack(msgId: number, lockToken: string): Promise<void> {
-    if (this.ackMode === "delete") {
-      await this.db.execute(
-        sql`DELETE FROM ${this.table} WHERE id = ${msgId} AND locked_by = ${lockToken}`,
-      );
-    } else {
-      await this.db.execute(sql`
-        UPDATE ${this.table}
-        SET status = 'completed', completed_at = NOW(), locked_by = NULL
-        WHERE id = ${msgId} AND locked_by = ${lockToken}
-      `);
+  private async ack(msgId: number, lockToken: string, requireOwner: boolean): Promise<void> {
+    const statement =
+      this.ackMode === "delete"
+        ? sql`DELETE FROM ${this.table} WHERE id = ${msgId} AND locked_by = ${lockToken}`
+        : sql`UPDATE ${this.table} SET status = 'completed', completed_at = NOW(), locked_by = NULL
+        WHERE id = ${msgId} AND locked_by = ${lockToken}`;
+    if (!requireOwner) {
+      await this.db.execute(statement);
+      return;
     }
+    const rows = await execRaw(this.db, sql`${statement} RETURNING id`);
+    if (rows.length !== 1) throw new Error("Queue worker lost ownership of delivery " + msgId);
   }
 
   /**

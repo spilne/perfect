@@ -80,7 +80,10 @@ export function connectionOver<M>(
       inbox.push(message);
     }
   });
-  socket.on("end", () => inbox.end());
+  socket.on("end", () => {
+    if (reader.midFrame) inbox.fail(broken("the connection closed in the middle of a message"));
+    else inbox.end();
+  });
   socket.on("error", (error) => inbox.fail(broken(error.message, error)));
   socket.on("close", () => {
     closed = true;

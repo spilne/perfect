@@ -376,3 +376,63 @@ fn swc_only_fixture_corpus_fully_compiles() {
     }
     assert!(count >= 2, "expected the swc-only corpus, found {}", count);
 }
+
+// ── rewrites that used to change what the program does ─────────────
+
+#[test]
+#[should_panic(expected = "unsupported $ usage")]
+fn expression_body_with_nested_dollar_panics() {
+    transform("const p = eff(($) => foo($(a)));");
+}
+
+#[test]
+#[should_panic(expected = "unsupported $ usage")]
+fn dollar_inside_a_bind_argument_panics() {
+    transform("const p = eff(($) => { const x = $(foo($(a))); return x; });");
+}
+
+#[test]
+#[should_panic(expected = "`return` inside")]
+fn early_return_without_dollar_panics() {
+    transform("const p = eff(($) => { if (c) { return 1; } return 2; });");
+}
+
+#[test]
+#[should_panic(expected = "`return` inside")]
+fn return_inside_a_loop_panics() {
+    transform("const p = eff(($) => { for (const n of xs) { return n; } return 0; });");
+}
+
+#[test]
+fn final_if_returning_without_dollar_keeps_its_values() {
+    let src = "const p = eff(($) => { if (c) { return 1; } else { return 2; } });";
+    assert_contains(src, "succeed(1)");
+    assert_contains(src, "succeed(2)");
+}
+
+#[test]
+fn bare_return_skips_the_statements_after_it() {
+    let out = transform("const p = eff(($) => { a(); return; b(); });");
+    assert!(!out.contains("b()"), "code after return survived:\n{}", out);
+}
+
+#[test]
+fn function_declaration_stays_visible() {
+    assert_contains(
+        "const p = eff(($) => { function f() { return 1; } return f(); });",
+        "flatMap((f)",
+    );
+}
+
+#[test]
+fn return_inside_a_callback_is_allowed() {
+    assert_contains(
+        "const p = eff(($) => { xs.forEach((n) => { return; }); return 1; });",
+        "succeed(1)",
+    );
+}
+
+#[test]
+fn async_arrow_is_left_alone() {
+    assert_contains("const p = eff(async ($) => { await a; });", "eff(async");
+}

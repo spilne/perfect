@@ -110,7 +110,6 @@ describe("signed checkpoints", () => {
       RangeError,
     );
     expect(() => parseSignedCheckpoint(good.slice(0, -1))).toThrow(RangeError);
-    expect(() => parseSignedCheckpoint(good.replace(/\n\n/, "\nextra\n\n"))).toThrow(RangeError);
     expect(() =>
       signCheckpoint({
         checkpoint: { ...checkpoint, origin: "a\nb" },

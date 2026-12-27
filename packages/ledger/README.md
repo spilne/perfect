@@ -7,6 +7,7 @@ import {
   MerkleLog,
   signCheckpoint,
   ed25519Signer,
+  leafHash,
   verifyCheckpoint,
   verifyInclusion,
 } from "@spilne/perfect-ledger";
@@ -41,7 +42,7 @@ verifyInclusion({
 
 - **`MerkleLog`**: RFC 6962 / RFC 9162 tree over SHA-256, in memory. `rootHash`, `inclusionProof`, `consistencyProof`. Tested against the Certificate Transparency reference roots, the textbook definition for sizes up to 70, and every index and size pair up to 40.
 - **`verifyInclusion`, `verifyConsistency`**: need only hashes, not the log. Consistency proves a newer root extends an older one, so an operator cannot rewrite history without detection.
-- **`encodeCanonical`, `decodeCanonical`**: one byte string per value (integers, strings, bytes, arrays, records), with sorted keys. Floats are refused. The decoder accepts only canonical input. Hash entries through this so equal data always hashes equal.
+- **`encodeCanonical`, `decodeCanonical`**: one byte string per value (integers, strings, bytes, arrays, records), with sorted keys. Floats and strings with unpaired surrogates are refused. The decoder accepts only canonical input. Hash entries through this so equal data always hashes equal.
 - **Signed checkpoints**: the C2SP signed-note text format (`origin`, `size`, base64 `root`, then `— name signature` lines), so existing transparency-log tools can read them. `verifyCheckpoint` takes a threshold of distinct trusted keys, which is how witness cosigning (k of n) works.
 
 ## Things to know

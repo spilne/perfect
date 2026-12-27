@@ -3,6 +3,8 @@ import { async, succeed, sync } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import {
   InMemoryPartitionedState,
+  Partition,
+  type PartitionLifecycle,
   type Acknowledgeable,
   type Envelope,
   type Sinkable,
@@ -166,6 +168,56 @@ describe("batched commits (ackBatchSize)", () => {
     expect(events).toEqual(["ack 0"]);
   });
 
+  for (const failClose of [false, true])
+    test(
+      failClose
+        ? "managed shutdown reports a failed final commit"
+        : "managed shutdown saves the batch before the consumer releases the partition",
+      async () => {
+        const { state, events } = countingState();
+        const published = Promise.withResolvers<void>();
+        const assignment = { partitions: [Partition(0)] };
+        let hooks: PartitionLifecycle;
+        const source = {
+          ...listSource([]),
+          subscribeAckManaged: () => ({
+            setPartitionLifecycle: (value: PartitionLifecycle) => {
+              hooks = value;
+            },
+            stream: Stream.fromAsyncIterable(
+              (async function* () {
+                await hooks.assigned(assignment);
+                yield envelope({ customer: "c1" }, 0, events);
+              })(),
+              String,
+            ).concat(Stream.fromEffect(async<Envelope<Order>>(() => {}))),
+            async close() {
+              await hooks.revoking(assignment);
+              events.push("release");
+              if (failClose) throw new Error("final commit failed");
+            },
+          }),
+        };
+        const sink = listSink<number>();
+        const runner = await TopologyRunner.run(
+          countPerCustomer(source, {
+            ...sink,
+            publish: () => sync(() => published.resolve()),
+          }),
+          {
+            group: ConsumerGroup("orders"),
+            partitionedStateBackend: state,
+            ackMaxWaitMs: 60_000,
+          },
+        );
+        await published.promise;
+        if (failClose) await expect(runner.shutdown()).rejects.toThrow("final commit failed");
+        else await runner.shutdown();
+        expect(events).toEqual(["commit 1", "ack 0", "release"]);
+        expect(runner.metrics().itemsProcessed).toBe(1);
+      },
+    );
+
   test("with a slow store, batches are much faster", async () => {
     const timed = async (ackBatchSize: number) => {
       const { state } = countingState(2); // 2 ms per commit
@@ -180,4 +232,160 @@ describe("batched commits (ackBatchSize)", () => {
     const batched = await timed(50);
     expect(batched * 4).toBeLessThan(oneByOne);
   });
+});
+
+test("scoped topology releases managed sources on interruption and propagates close errors", async () => {
+  const started = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  let closed = 0;
+  const source = {
+    ...listSource([]),
+    subscribeAckManaged: () => ({
+      setPartitionLifecycle: () => {},
+      stream: Stream.fromEffect(async<Envelope<Order>>(() => {})),
+      async close() {
+        closed++;
+        throw new Error("close failed");
+      },
+    }),
+  };
+  const app = TopologyRunner.scoped(countPerCustomer(source, listSink()), {
+    group: ConsumerGroup("scoped"),
+    partitionedStateBackend: countingState().state,
+  }).use(() =>
+    async<void>(() => {
+      started.resolve();
+    }),
+  );
+  const result = app.runExit({ signal: stop.signal });
+  await started.promise;
+  stop.abort();
+  expect((await result)._tag).toBe("Failure");
+  expect(closed).toBe(1);
+  const failure = await TopologyRunner.scoped(countPerCustomer(source, listSink()), {
+    group: ConsumerGroup("scoped"),
+    partitionedStateBackend: countingState().state,
+  })
+    .use(() => succeed(undefined))
+    .either()
+    .run();
+  expect(failure).toMatchObject({
+    _tag: "Left",
+    left: { _tag: "TopologyLifecycleError", operation: "shutdown" },
+  });
+  expect(closed).toBe(2);
+});
+
+test("branching shares a source and only acknowledges after every emitted output", async () => {
+  const events: string[] = [];
+  const input = listSource([
+    envelope({ customer: "x" }, 0, events),
+    envelope({ customer: "x" }, 1, events),
+  ]);
+  const left = listSink<number>();
+  const right = listSink<number>();
+  const plan = StreamTopology.source(input)
+    .keyBy((order) => order.customer)
+    .process(
+      { init: () => 0, process: (n: number) => ({ state: n + 1, emitMany: [n, n + 1] }) },
+      { name: "pairs" },
+    )
+    .branch({ sink: left }, { when: (n) => n > 0, sink: right });
+  const { state } = countingState();
+  await runToEnd(plan, state, {});
+  expect(left.items).toEqual([0, 1, 1, 2]);
+  expect(right.items).toEqual([1, 1, 2]);
+  expect(events).toEqual(["ack 0", "ack 1"]);
+});
+
+test("a failing second sink prevents acknowledgement", async () => {
+  const events: string[] = [];
+  const first = listSink<Order>();
+  const second = listSink<Order>();
+  second.publish = () =>
+    sync(() => {
+      throw new Error("offline");
+    });
+  const plan = StreamTopology.source(listSource([envelope({ customer: "x" }, 0, events)])).to(
+    first,
+    second,
+  );
+  const runner = await TopologyRunner.run(plan, { group: ConsumerGroup("outputs") });
+  try {
+    expect((await runner.awaitExit())[0]?._tag).toBe("Failure");
+    expect(first.items.length).toBe(1);
+    expect(events).toEqual([]);
+  } finally {
+    await runner.shutdown();
+  }
+});
+
+test("restart after a partial fan-out replays only the uncommitted state transition", async () => {
+  const { state, events } = countingState();
+  const audit = listSink<number>();
+  const mirror = listSink<number>();
+  const publish = mirror.publish;
+  const deliveries = [0, 1].map((i) => envelope({ customer: "a" }, i, events));
+  const build = () =>
+    StreamTopology.source(listSource(deliveries))
+      .keyBy((order) => order.customer)
+      .process(
+        { init: () => 0, process: (n: number) => ({ state: n + 1, emit: n + 1 }) },
+        { name: "count" },
+      )
+      .to(audit, mirror);
+  mirror.publish = (n) => {
+    if (n === 2)
+      return sync(() => {
+        throw new Error("mirror offline");
+      });
+    return publish(n);
+  };
+  const first = await TopologyRunner.run(build(), {
+    group: ConsumerGroup("orders"),
+    partitionedStateBackend: state,
+    instanceId: TopologyInstanceId("first"),
+    ackBatchSize: 1,
+  });
+  try {
+    expect((await first.awaitExit())[0]?._tag).toBe("Failure");
+    expect(events).toEqual(["commit 1", "ack 0"]);
+  } finally {
+    await first.shutdown();
+  }
+  mirror.publish = publish;
+  await runToEnd(build(), state, { ackBatchSize: 1 });
+  expect(audit.items).toEqual([1, 2, 2]);
+  expect(mirror.items).toEqual([1, 2]);
+  expect(events.filter((e) => e === "ack 1")).toHaveLength(1);
+});
+
+test("source timestamps drive windows, allowed lateness and watermark lag", async () => {
+  for (const override of [false, true]) {
+    const events: string[] = [];
+    const input = listSource(
+      [100, 350, 105].map((time, index) => {
+        const e = envelope({ customer: "x" }, index, events);
+        return { ...e, metadata: { ...e.metadata, timestamp: String(time) } };
+      }),
+    );
+    const out = listSink<{ key: string; window: { start: number; end: number }; count: number }>();
+    const source = StreamTopology.source(input);
+    const plan = (override ? source.eventTime(() => 123) : source)
+      .keyBy((o) => o.customer)
+      .tumbling(100, { allowedLatenessMs: 10 })
+      .count()
+      .to(out);
+    const runner = await TopologyRunner.run(plan, { group: ConsumerGroup("times") });
+    try {
+      expect((await runner.awaitExit())[0]?._tag).toBe("Success");
+      expect(runner.metrics().watermarkMs).toBe(override ? 113 : 340);
+      expect(runner.metrics().watermarkLagMs).toBeGreaterThan(0);
+      expect(runner.metrics().lateRecords).toBe(override ? 0 : 1);
+      expect(out.items.map((o) => o.count)).toEqual(override ? [3] : [1, 1]);
+      expect(events.length).toBe(3);
+    } finally {
+      await runner.shutdown();
+    }
+  }
 });

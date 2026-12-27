@@ -10,6 +10,15 @@ describe("utf8Encode / utf8Decode", () => {
     expect(parts.join("")).toBe(original);
   });
 
+  test("an interrupted decode leaves no partial codepoint in the next run", async () => {
+    const bytes = new TextEncoder().encode("🚀");
+    const stream = Stream.of(bytes.slice(0, 2), bytes.slice(2))
+      .rechunk(1)
+      .through(Pipes.utf8Decode);
+    expect(await stream.take(1).toArray().run()).toEqual([""]);
+    expect((await stream.toArray().run()).join("")).toBe("🚀");
+  });
+
   test("utf8Encode produces the expected UTF-8 bytes per chunk", async () => {
     const chunks: Uint8Array[] = await run(
       Stream.of("hi", "é").through(Pipes.utf8Encode).toArray(),

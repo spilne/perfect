@@ -46,7 +46,13 @@ function splitPoint(n: number): number {
 
 const isOdd = (n: number): boolean => n % 2 === 1;
 const half = (n: number): number => Math.floor(n / 2);
-const isPowerOfTwo = (n: number): boolean => n > 0 && (n & (n - 1)) === 0 && n < 2 ** 30;
+
+// Bitwise operators only see 32 bits, and sizes can be larger.
+function isPowerOfTwo(n: number): boolean {
+  let rest = n;
+  while (rest > 1 && !isOdd(rest)) rest = half(rest);
+  return rest === 1;
+}
 
 export class MerkleLog {
   private readonly leaves: Hash[] = [];

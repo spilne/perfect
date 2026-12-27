@@ -1,6 +1,6 @@
 {
   "name": "@spilne/perfect-ledger",
-  "version": "0.6.1",
+  "version": "0.12.0",
   "description": "Pure, dependency-free building blocks for tamper-evident ledgers: canonical encoding, an RFC 9162 Merkle log with proofs, and signed checkpoints.",
   "keywords": [
     "audit-log",

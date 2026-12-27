@@ -1,4 +1,4 @@
-import { fromPromise, run } from "@spilne/perfect-core";
+import { tryPromise, run } from "@spilne/perfect-core";
 import { KafkaTopic } from "./src/kafka-topic";
 import type { KafkaClient, KafkaConsumer, KafkaMessage } from "./src/kafka-types";
 
@@ -49,7 +49,7 @@ const values = await run(
   topic
     .subscribeAck()
     .evalMap((env) =>
-      fromPromise(
+      tryPromise(
         async () => {
           console.log("ack", env.metadata.offset);
           await env.ack();

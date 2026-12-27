@@ -5,7 +5,9 @@
 // Ported from promin's kafka-topic.test.ts.
 
 import { describe, it, expect } from "bun:test";
-import { Chunk, fromPromise, run } from "@spilne/perfect-core";
+import { Chunk, fail, tryPromise, run, succeed } from "@spilne/perfect-core";
+import { ChannelName, JsonCodec } from "@spilne/perfect-core/connect";
+import { KafkaShuffleTransport } from "../src/kafka-shuffle-transport";
 import { KafkaTopic } from "../src/kafka-topic";
 import type {
   KafkaAdmin,
@@ -37,6 +39,7 @@ function makeFakeKafka(opts: {
 }): {
   client: KafkaClient;
   consumer: KafkaConsumer;
+  revoke(partition: PartitionId): Promise<void>;
   dispatchedVia: { current: "eachMessage" | "eachBatch" | null };
   committed: KafkaOffsetCommit[][];
   subscriptions: Array<{ topic: TopicName; fromBeginning?: boolean }>;
@@ -160,7 +163,17 @@ function makeFakeKafka(opts: {
     admin: () => admin,
   };
 
-  return { client, consumer, dispatchedVia, committed, subscriptions, sought };
+  return {
+    client,
+    consumer,
+    dispatchedVia,
+    committed,
+    subscriptions,
+    sought,
+    async revoke(partition) {
+      await revoked?.({ topic: opts.topic, partitions: [partition] });
+    },
+  };
 }
 
 describe("KafkaTopic — subscribe", () => {
@@ -428,10 +441,10 @@ describe("KafkaTopic — subscribeAck", () => {
 
     const envelopes = await run(topic.subscribeAck().take(2).toArray().orDie());
     expect(envelopes.map((e) => e.value.n)).toEqual([1, 2]);
-    expect(envelopes[0]!.metadata.offset).toBe("0");
-    expect(envelopes[1]!.metadata.offset).toBe("1");
-    expect(envelopes[0]!.metadata.topic).toBe("orders");
-    expect(envelopes[0]!.metadata.partition).toBe(0);
+    expect(envelopes[0]!.metadata.offset).toBe(KafkaOffset("0"));
+    expect(envelopes[1]!.metadata.offset).toBe(KafkaOffset("1"));
+    expect(envelopes[0]!.metadata.topic).toBe(TopicName("orders"));
+    expect(envelopes[0]!.metadata.partition).toBe(PartitionId(0));
     expect(dispatchedVia.current).toBe("eachMessage");
   });
 
@@ -458,7 +471,7 @@ describe("KafkaTopic — subscribeAck", () => {
       topic
         .subscribeAck()
         .evalMap((env) =>
-          fromPromise(
+          tryPromise(
             async () => {
               await env.ack();
               return env.value;
@@ -548,4 +561,338 @@ describe("KafkaTopic — stream-mode driver", () => {
     const values = await run(topic.subscribe().take(3).toArray().orDie());
     expect(values.map((v) => v.n)).toEqual([1, 2, 3]);
   });
+});
+
+it("releases the shuffle admin when creating the topic fails", async () => {
+  const { client } = makeFakeKafka({ topic: TopicName("orders"), batches: [] });
+  let closed = 0;
+  const admin = client.admin();
+  admin.createTopics = async () => {
+    throw new Error("denied");
+  };
+  admin.disconnect = async () => {
+    closed++;
+  };
+  const shuffle = new KafkaShuffleTransport({ kafka: { ...client, admin: () => admin } });
+  await expect(
+    shuffle.getOrCreateRepartitionChannel({
+      name: ChannelName("shuffle"),
+      group: GroupId("projector"),
+      codec: JsonCodec,
+    }),
+  ).rejects.toThrow("denied");
+  expect(closed).toBe(1);
+});
+
+describe("partition processing", () => {
+  const topic = TopicName("events");
+  const groupId = GroupId("projector");
+  const batches = [
+    [
+      { value: 1, offset: "0" },
+      { value: 2, offset: "4" },
+    ],
+    [{ value: 3, offset: "8" }],
+  ];
+
+  it("allows another partition to progress while the first is blocked", async () => {
+    const { client, committed } = makeFakeKafka({ topic, batches });
+    const events = new KafkaTopic<number>({ kafka: client, topic, groupId, batchEmit: true });
+    const gate = Promise.withResolvers<void>();
+    const starts: number[] = [];
+    const results = await run(
+      events
+        .processPartitioned({ concurrency: 2 }, (value, { partition }) =>
+          tryPromise(async () => {
+            starts.push(value);
+            if (value === 1) await gate.promise;
+            if (partition === 1) gate.resolve();
+            return value * 10;
+          }, String),
+        )
+        .take(3)
+        .toArray()
+        .orDie(),
+    );
+    expect(starts).toEqual([1, 3, 2]);
+    expect(results.sort()).toEqual([10, 20, 30]);
+    expect(committed).toEqual([
+      [
+        { topic, partition: PartitionId(0), offset: KafkaOffset("5") },
+        { topic, partition: PartitionId(1), offset: KafkaOffset("9") },
+      ],
+    ]);
+  });
+
+  it("stops the failed partition before later work and commits only successes", async () => {
+    const { client, committed } = makeFakeKafka({
+      topic,
+      batches: [[...batches[0]!, { value: 3, offset: "5" }]],
+    });
+    const events = new KafkaTopic<number>({ kafka: client, topic, groupId });
+    const starts: number[] = [];
+    const effect = events
+      .processPartitioned({ concurrency: 2 }, (value) =>
+        tryPromise(async () => {
+          starts.push(value);
+          if (value === 2) throw new Error("handler failed");
+        }, String),
+      )
+      .drain()
+      .orDie();
+    await expect(run(effect)).rejects.toBe("Error: handler failed");
+    expect(starts).toEqual([1, 2]);
+    expect(committed).toEqual([[{ topic, partition: PartitionId(0), offset: KafkaOffset("1") }]]);
+  });
+
+  for (const batchEmit of [true, false]) {
+    it("filters unselected partitions with batchEmit=" + batchEmit, async () => {
+      const { client } = makeFakeKafka({ topic, batches });
+      const events = new KafkaTopic<number>({ kafka: client, topic, groupId, batchEmit });
+      expect(
+        await run(
+          events
+            .subscribe({ partitions: [PartitionId(1)] })
+            .take(1)
+            .toArray()
+            .orDie(),
+        ),
+      ).toEqual([3]);
+    });
+  }
+});
+
+it("allocates a fresh consumer for each sequential run of subscribeAck", async () => {
+  const topic = TopicName("work");
+  let opened = 0;
+  let closed = 0;
+  const { client } = makeFakeKafka({ topic, batches: [] });
+  client.consumer = () => {
+    const { consumer } = makeFakeKafka({ topic, batches: [[{ value: ++opened, offset: "0" }]] });
+    consumer.disconnect = async () => {
+      closed++;
+    };
+    return consumer;
+  };
+  const stream = new KafkaTopic<number>({
+    kafka: client,
+    topic,
+    groupId: GroupId("g"),
+  }).subscribeAck();
+  expect(opened).toBe(0);
+  for (const expected of [1, 2]) {
+    expect(
+      await run(
+        stream
+          .take(1)
+          .map((e) => e.value)
+          .toArray()
+          .orDie(),
+      ),
+    ).toEqual([expected]);
+    expect(closed).toBe(expected);
+  }
+});
+
+it("closing during connect prevents a late group join", async () => {
+  const { client, consumer, subscriptions } = makeFakeKafka({
+    topic: TopicName("orders"),
+    batches: [],
+  });
+  const connected = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  consumer.connect = () => {
+    started.resolve();
+    return connected.promise;
+  };
+  const topic = new KafkaTopic<number>({
+    kafka: client,
+    topic: TopicName("orders"),
+    groupId: GroupId("g"),
+  });
+  const handle = topic.subscribeAckWithHandle({ autoCommit: false });
+  const stop = new AbortController();
+  const read = run(handle.stream.drain().orDie(), { signal: stop.signal }).catch(() => {});
+  await started.promise;
+  await handle.close();
+  connected.resolve();
+  await Promise.resolve();
+  stop.abort();
+  await read;
+  expect(subscriptions).toHaveLength(0);
+});
+
+it("a terminal driver crash after startup fails message and batch consumers", async () => {
+  for (const batchEmit of [false, true]) {
+    const topic = TopicName("crashed");
+    const { client, consumer } = makeFakeKafka({ topic, batches: [] });
+    const cause = new Error("unsupported compression");
+    consumer.run = async (params) => {
+      setTimeout(() => params.onCrash?.(cause), 1);
+    };
+    const source = new KafkaTopic<number>({
+      kafka: client,
+      topic,
+      groupId: GroupId("reader"),
+      batchEmit,
+    });
+    for (const stream of [source.subscribe(), source.subscribeAck()]) {
+      const exit = await stream.drain().runExit({ signal: AbortSignal.timeout(1000) });
+      expect(exit).toMatchObject({
+        _tag: "Failure",
+        cause: { error: { _tag: "KafkaError", cause } },
+      });
+    }
+  }
+});
+
+it("reads early shuffle publications without seeking past a saved group position", async () => {
+  const { client, subscriptions, sought } = makeFakeKafka({
+    topic: TopicName("shuffle"),
+    batches: [[{ value: 42, offset: "9" }]],
+  });
+  const shuffle = new KafkaShuffleTransport({ kafka: client });
+  const { source } = await shuffle.getOrCreateRepartitionChannel({
+    name: ChannelName("shuffle"),
+    group: GroupId("orders"),
+    codec: JsonCodec,
+  });
+  try {
+    expect(
+      await source
+        .subscribeAck()
+        .take(1)
+        .map((item) => item.value)
+        .toArray()
+        .orDie()
+        .run(),
+    ).toEqual([42]);
+    expect(subscriptions[0]?.fromBeginning).toBe(true);
+    expect(sought).toEqual([]);
+  } finally {
+    await shuffle.disconnect();
+  }
+});
+
+it("exposes real partition streams with bounded queues, ordered writes and one consumer", async () => {
+  const topic = TopicName("records");
+  const { client, subscriptions, committed } = makeFakeKafka({
+    topic,
+    batches: [
+      [
+        { value: 1, offset: "4" },
+        { value: 2, offset: "7" },
+      ],
+      [{ value: 3, offset: "0" }],
+    ],
+  });
+  const source = new KafkaTopic<number>({ kafka: client, topic, groupId: GroupId("orders") });
+  const release = Promise.withResolvers<void>();
+  const starts: number[] = [];
+  const result = await source
+    .partitionedRecords({ bufferPerPartition: 1 })
+    .map((lane) =>
+      lane.evalMap((record) =>
+        tryPromise(async () => {
+          starts.push(record.value);
+          if (record.value === 1) await release.promise;
+          if (record.value === 3) release.resolve();
+        }, String)
+          .flatMap(() => record.ack())
+          .map(() => record.value),
+      ),
+    )
+    .parJoinUnbounded()
+    .take(3)
+    .toArray()
+    .orDie()
+    .run({ signal: AbortSignal.timeout(2000) });
+  expect(result.sort()).toEqual([1, 2, 3]);
+  expect(starts.indexOf(3)).toBeLessThan(starts.indexOf(2));
+  expect(subscriptions).toHaveLength(1);
+  expect(
+    committed
+      .flat()
+      .map((item) => item.offset)
+      .sort(),
+  ).toEqual([KafkaOffset("1"), KafkaOffset("8")]);
+});
+
+it("closes the shared consumer on a failed partition without committing past failure", async () => {
+  const topic = TopicName("failed");
+  const { client, consumer, committed } = makeFakeKafka({
+    topic,
+    batches: [Array.from({ length: 12 }, (_, value) => ({ value, offset: String(value) }))],
+  });
+  const disconnect = consumer.disconnect.bind(consumer);
+  let closes = 0;
+  consumer.disconnect = async () => {
+    closes++;
+    await disconnect();
+  };
+  const source = new KafkaTopic<number>({ kafka: client, topic, groupId: GroupId("orders") });
+  const result = await source
+    .partitionedRecords({ bufferPerPartition: 1 })
+    .map((lane) =>
+      lane.evalMap((record) =>
+        (record.value === 1 ? fail("write failed") : succeed(undefined)).flatMap(() =>
+          record.ack(),
+        ),
+      ),
+    )
+    .parJoinUnbounded()
+    .drain()
+    .runExit({ signal: AbortSignal.timeout(2000) });
+  expect(result).toMatchObject({ _tag: "Failure", cause: { error: "write failed" } });
+  expect(closes).toBe(1);
+  expect(committed.flat().map((item) => item.offset)).toEqual([KafkaOffset("1")]);
+});
+
+it("drops buffered records from a revoked partition and isolates its late acknowledgements", async () => {
+  const topic = TopicName("handoff");
+  const records = [
+    { value: 1, offset: "10" },
+    { value: 2, offset: "11" },
+  ];
+  const { client, consumer, revoke, committed } = makeFakeKafka({ topic, batches: [records] });
+  const dispatch = consumer.run!;
+  let reassign!: () => void;
+  consumer.run = (options) => {
+    reassign = () => {
+      void dispatch(options);
+    };
+    return dispatch(options);
+  };
+  const source = new KafkaTopic<number>({
+    kafka: client,
+    topic,
+    groupId: GroupId("orders"),
+    batchEmit: true,
+  });
+  let opened = 0;
+  const values = await source
+    .partitionedRecords()
+    .map((partition) => {
+      opened++;
+      return partition.evalMap((record) =>
+        tryPromise(async () => {
+          if (record.value === 1) {
+            await revoke(PartitionId(0));
+            expect(record.isCurrent()).toBe(false);
+            records.splice(0, 2, { value: 3, offset: "4" });
+            reassign();
+          }
+        }, String)
+          .flatMap(() => record.ack())
+          .map(() => record.value),
+      );
+    })
+    .parJoinUnbounded()
+    .take(2)
+    .toArray()
+    .orDie()
+    .run({ signal: AbortSignal.timeout(2000) });
+  expect(values.sort()).toEqual([1, 3]);
+  expect(opened).toBe(2);
+  expect(committed.flat().map((item) => item.offset)).toEqual([KafkaOffset("5")]);
 });

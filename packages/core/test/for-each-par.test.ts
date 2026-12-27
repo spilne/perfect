@@ -14,6 +14,7 @@ import {
   ensuring,
   fail,
   forEachPar,
+  forEachParDiscard,
   provide,
   run,
   runExit,
@@ -913,5 +914,59 @@ describe("forEachPar — iterables", () => {
     const fromGenerator = forEachPar(once(), (n) => succeed(n * 10));
     expect(runSync(fromGenerator)).toEqual([10, 20]);
     expect(runSync(fromGenerator)).toEqual([]);
+  });
+});
+
+describe("forEachParDiscard", () => {
+  test("returns void for empty, synchronous and asynchronous traversals", async () => {
+    expect(runSync(forEachParDiscard([], succeed))).toBeUndefined();
+    expect(runSync(forEachParDiscard(new Set(), succeed))).toBeUndefined();
+    let count = 0;
+    const task = forEachParDiscard(range(100_000), () => succeed(++count), { concurrency: 4 });
+    expect(runSync(task)).toBeUndefined();
+    expect(count).toBe(100_000);
+    const tracker = inFlightTracker();
+    const work = forEachParDiscard(
+      new Set(range(12)),
+      (n, i) =>
+        tracker.track(
+          yields(2).map(() => {
+            count += n + i;
+            return { n };
+          }),
+        ),
+      { concurrency: 3 },
+    );
+    expect(await run(work)).toBeUndefined();
+    expect(tracker.max).toBe(3);
+    expect(count).toBe(100_132);
+  });
+
+  test("stops pulling and waits for the interrupted sibling's cleanup on failure", async () => {
+    const events: string[] = [];
+    function* items() {
+      try {
+        yield 1;
+        yield 2;
+        yield 3;
+      } finally {
+        events.push("closed");
+      }
+    }
+    const task = forEachParDiscard(
+      items(),
+      (n) => {
+        events.push("start " + n);
+        return n === 2
+          ? fail("stop")
+          : ensuring(
+              sleep(60_000),
+              microtask.map(() => events.push("released")),
+            );
+      },
+      { concurrency: 2 },
+    );
+    expect(await runExit(task)).toEqual(Exit.fail("stop"));
+    expect(events).toEqual(["start 1", "start 2", "closed", "released"]);
   });
 });

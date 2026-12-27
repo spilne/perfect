@@ -11,7 +11,7 @@
 // distinct trusted keys to have done so.
 // ---------------------------------------------------------------------------
 import { createHash } from "node:crypto";
-import { bytesEqual, concatBytes } from "./bytes.js";
+import { bytesEqual, concatBytes, toHex } from "./bytes.js";
 import { ed25519Verify, type Signer } from "./ed25519.js";
 import type { Hash } from "./merkle.js";
 
@@ -19,6 +19,8 @@ export interface Checkpoint {
   readonly origin: string;
   readonly size: number;
   readonly rootHash: Hash;
+  /** Extra lines after the root that some logs add. They are signed too. */
+  readonly extensions?: ReadonlyArray<string>;
 }
 
 export interface CheckpointSignature {
@@ -39,7 +41,7 @@ export interface TrustedKey {
 }
 
 const enc = new TextEncoder();
-const dec = new TextDecoder("utf-8", { fatal: true });
+const dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const DASH = "—";
 
 export function keyId(params: {
@@ -59,13 +61,19 @@ function assertCheckpoint(c: Checkpoint): void {
   if (!Number.isSafeInteger(c.size) || c.size < 0)
     throw new RangeError("size must be a non-negative integer");
   if (c.rootHash.length !== 32) throw new RangeError("rootHash must be 32 bytes");
+  for (const line of c.extensions ?? []) {
+    if (line.length === 0 || /[\n\r]/.test(line)) {
+      throw new RangeError("an extension must be a non-empty single line");
+    }
+  }
 }
 
 /** The signed text of a checkpoint, ending in a newline. */
 export function checkpointText(checkpoint: Checkpoint): Uint8Array {
   assertCheckpoint(checkpoint);
   const root = Buffer.from(checkpoint.rootHash).toString("base64");
-  return enc.encode(`${checkpoint.origin}\n${checkpoint.size}\n${root}\n`);
+  const lines = [checkpoint.origin, String(checkpoint.size), root];
+  return enc.encode([...lines, ...(checkpoint.extensions ?? [])].map((l) => `${l}\n`).join(""));
 }
 
 /** Signs `checkpoint` as `name`, adding to any signatures already collected. */
@@ -92,7 +100,7 @@ export function signCheckpoint(params: {
 }
 
 function sameCheckpoint(a: Checkpoint, b: Checkpoint): boolean {
-  return a.origin === b.origin && a.size === b.size && bytesEqual(a.rootHash, b.rootHash);
+  return bytesEqual(checkpointText(a), checkpointText(b));
 }
 
 /** Serializes to the signed-note text form. */
@@ -108,14 +116,17 @@ export function formatSignedCheckpoint(signed: SignedCheckpoint): string {
 export function parseSignedCheckpoint(text: string): SignedCheckpoint {
   const split = text.indexOf("\n\n");
   if (split < 0) throw new RangeError("missing signature block");
-  const body = text.slice(0, split + 1);
-  const bodyLines = body.split("\n");
-  if (bodyLines.length !== 4 || bodyLines[3] !== "")
-    throw new RangeError("checkpoint must have three lines");
-  const [origin, sizeText, rootText] = bodyLines as [string, string, string, string];
+  const [origin, sizeText, rootText, ...extensions] = text.slice(0, split).split("\n");
+  if (origin === undefined || sizeText === undefined || rootText === undefined)
+    throw new RangeError("checkpoint must have at least three lines");
   if (!/^(0|[1-9][0-9]*)$/.test(sizeText)) throw new RangeError("invalid size");
   const rootHash = new Uint8Array(Buffer.from(rootText, "base64"));
-  const checkpoint: Checkpoint = { origin, size: Number(sizeText), rootHash };
+  const checkpoint: Checkpoint = {
+    origin,
+    size: Number(sizeText),
+    rootHash,
+    ...(extensions.length > 0 ? { extensions } : {}),
+  };
   if (Buffer.from(rootHash).toString("base64") !== rootText)
     throw new RangeError("invalid root encoding");
   assertCheckpoint(checkpoint);
@@ -130,7 +141,10 @@ export function parseSignedCheckpoint(text: string): SignedCheckpoint {
       const match = new RegExp(`^${DASH} (\\S+) (\\S+)$`).exec(line);
       if (!match) throw new RangeError("malformed signature line");
       const raw = new Uint8Array(Buffer.from(match[2]!, "base64"));
-      if (raw.length !== 4 + 64) throw new RangeError("malformed signature");
+      // Other kinds of witness signatures have other lengths. They are kept, and
+      // simply never verify, so one of them can't make the whole note unreadable.
+      if (raw.length <= 4 || Buffer.from(raw).toString("base64") !== match[2])
+        throw new RangeError("malformed signature");
       return { name: match[1]!, keyId: raw.slice(0, 4), signature: raw.slice(4) };
     });
   return { checkpoint, signatures };
@@ -150,14 +164,16 @@ export function verifyCheckpoint(params: {
     throw new RangeError("threshold must be a positive integer");
   }
   const text = checkpointText(params.signed.checkpoint);
-  const counted = new Set<number>();
+  const counted = new Set<string>();
   for (const sig of params.signed.signatures) {
-    params.trusted.forEach((key, i) => {
-      if (counted.has(i) || key.name !== sig.name) return;
-      if (!bytesEqual(keyId(key), sig.keyId)) return;
+    for (const key of params.trusted) {
+      // Counted by the key itself, so a key listed twice is still one signer.
+      const signer = toHex(key.publicKey);
+      if (counted.has(signer) || key.name !== sig.name) continue;
+      if (!bytesEqual(keyId(key), sig.keyId)) continue;
       if (ed25519Verify({ publicKey: key.publicKey, message: text, signature: sig.signature }))
-        counted.add(i);
-    });
+        counted.add(signer);
+    }
   }
   return counted.size >= params.threshold;
 }

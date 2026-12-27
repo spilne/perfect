@@ -1,4 +1,4 @@
-import { async, fail, fromPromise, succeed } from "@spilne/perfect-core";
+import { async, fail, tryPromise, succeed } from "@spilne/perfect-core";
 import type { Codec } from "@spilne/perfect-core/connect";
 import type { Eff, Throws } from "@spilne/perfect-core";
 import { closeRedisClient, type RedisClient } from "./redis-client.js";
@@ -8,7 +8,7 @@ export function redisEff<A>(
   operation: string,
   thunk: () => Promise<A>,
 ): Eff<A, Throws<RedisError>> {
-  return fromPromise(thunk, (cause) => toRedisError(operation, cause));
+  return tryPromise(thunk, (cause) => toRedisError(operation, cause));
 }
 
 // ── Connections for blocking commands ──────────────────────────────
@@ -32,6 +32,16 @@ interface IdleConnection {
 }
 
 const idleConnections = new WeakMap<RedisClient, IdleConnection[]>();
+
+export function closeIdleConnections(redis: RedisClient): void {
+  const idle = idleConnections.get(redis);
+  if (!idle) return;
+  idleConnections.delete(redis);
+  for (const { client, closeTimer } of idle) {
+    clearTimeout(closeTimer);
+    closeRedisClient(client);
+  }
+}
 
 async function borrowConnection(redis: RedisClient): Promise<RedisClient> {
   const idle = idleConnections.get(redis)?.pop();
@@ -80,19 +90,27 @@ export function redisBlocking<A>(
 
     void borrowConnection(redis).then(
       async (borrowed) => {
+        if (canceled) {
+          closeRedisClient(borrowed);
+          return;
+        }
         client = borrowed;
         let reusable = false;
         try {
           const value = await run(borrowed);
           // The command finished normally, so the connection is free again.
-          reusable = !canceled;
+          reusable = true;
           if (canceled) giveBack?.(value);
           else resume(succeed(value), giveBack && (() => giveBack(value)));
         } catch (cause) {
           if (!canceled) resume(fail(toRedisError(operation, cause)));
         } finally {
-          if (reusable) returnConnection(redis, borrowed);
-          else closeRedisClient(borrowed);
+          // An interruption already closed the in-flight client.
+          client = null;
+          if (!canceled) {
+            if (reusable) returnConnection(redis, borrowed);
+            else closeRedisClient(borrowed);
+          }
         }
       },
       (cause) => {

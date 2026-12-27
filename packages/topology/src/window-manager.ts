@@ -75,8 +75,11 @@ export class WindowManager<S, T, U> {
     }
   }
 
-  /** Add an item to the window(s) it belongs to. */
-  add(key: string, value: T, eventTimeMs: number): void {
+  /**
+   * Add an item to the window(s) it belongs to. A sliding item skips the
+   * windows that already closed at `watermarkMs`.
+   */
+  add(key: string, value: T, eventTimeMs: number, watermarkMs = -Infinity): void {
     this.changed.add(key);
     switch (this.windowType.type) {
       case "tumbling": {
@@ -91,7 +94,7 @@ export class WindowManager<S, T, U> {
         // The item belongs to every window that contains its time.
         const earliestStart = Math.floor((eventTimeMs - windowMs) / slideMs + 1) * slideMs;
         for (let start = earliestStart; start <= eventTimeMs; start += slideMs) {
-          if (start < 0) continue;
+          if (start < 0 || start + windowMs <= watermarkMs) continue;
           this.addTo(this.getOrCreate(key, start, start + windowMs), value, eventTimeMs);
         }
         break;

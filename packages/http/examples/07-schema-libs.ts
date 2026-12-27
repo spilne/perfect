@@ -14,7 +14,6 @@ import {
   type HttpTransport,
   type ResponseParser,
   DefaultHttpClient,
-  HttpStatusError,
 } from "../src";
 import { assertEq } from "./_assert";
 
@@ -34,8 +33,6 @@ const json = (body: unknown, status = 200): Response =>
   });
 
 // >>> example: zod-direct
-// Zod schemas have .safeParse natively — they ARE ResponseParser<T> with no
-// adapter. Pass the schema directly to client.get / httpRequest / etc.
 const ZodUser = z.object({ id: z.number(), name: z.string() });
 type ZodUser = z.infer<typeof ZodUser>;
 
@@ -48,8 +45,6 @@ assertEq(zodUser, { id: 1, name: "alice" });
 // <<< example
 
 // >>> example: valibot-adapter
-// Valibot uses safeParse(schema, input) — wrap it once with a tiny adapter
-// so the result shape matches ResponseParser. Reusable for any valibot schema.
 function valibotParser<S extends v.GenericSchema>(schema: S): ResponseParser<v.InferOutput<S>> {
   return {
     safeParse: (data: unknown) => {
@@ -73,15 +68,10 @@ const valibotUser: ValibotUser = await valibotClient
 assertEq(valibotUser, { id: 2, name: "bob" });
 // <<< example
 
-// >>> example: zod-error-schema
-// Same adapter-free integration works for errorSchema. Define your error
-// envelope as a Zod schema, pass it as errorSchema, and HttpStatusError<B>
-// carries the typed shape.
 const ApiError = z.object({
   code: z.enum(["NOT_FOUND", "FORBIDDEN", "RATE_LIMITED"]),
   detail: z.string(),
 });
-type ApiError = z.infer<typeof ApiError>;
 
 const errClient = new DefaultHttpClient({
   transport: new StubTransport(
@@ -94,15 +84,9 @@ const errClient = new DefaultHttpClient({
   errorSchema: ApiError,
 });
 
-let caught: unknown;
-try {
-  await errClient.get<ZodUser, ApiError>("/u/1", ZodUser).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-const parsedError = ApiError.safeParse(caught.body);
-if (!parsedError.success) throw new Error("Expected ApiError body");
-assertEq(parsedError.data.code, "FORBIDDEN");
-assertEq(parsedError.data.detail, "no access");
-// <<< example
+const denied = await errClient
+  .get("/u/1", ZodUser)
+  .catchTag("HttpStatusError", (error) => succeed(error.body))
+  .orDie()
+  .run();
+assertEq<unknown>(denied, { code: "FORBIDDEN", detail: "no access" });

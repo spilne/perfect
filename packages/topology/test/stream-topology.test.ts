@@ -1,16 +1,16 @@
 import { describe, test, expect } from "bun:test";
-import { fail, fromPromise, succeed, sync, type Throws } from "@spilne/perfect-core";
+import { Exit, fail, tryPromise, succeed, sync, type Throws } from "@spilne/perfect-core";
 import { Stream } from "@spilne/perfect-core/stream";
 import type { Streamable, Acknowledgeable, Sinkable, Codec } from "@spilne/perfect-core/connect";
 import {
   InMemoryPartitionedState,
   Partition,
-  type PartitionStateCommit,
   type TransactionalPartitionedStateBackend,
 } from "@spilne/perfect-core/connect";
 import {
   StreamTopology,
   TopologyRunner,
+  type TopologyHandle,
   WindowManager,
   JoinBuffer,
   ConsumerGroup,
@@ -60,7 +60,7 @@ function createTestSink<T>(): Sinkable<T> & { items: T[] } {
 // ---------------------------------------------------------------------------
 
 describe("StreamTopology builder — declarative processing DAG", () => {
-  test("accepts a sink with typed backend errors", () => {
+  test("preserves typed sink errors in awaitExit", async () => {
     interface RemoteError {
       readonly _tag: "RemoteError";
     }
@@ -72,7 +72,12 @@ describe("StreamTopology builder — declarative processing DAG", () => {
     };
 
     const topology = StreamTopology.source(createTestSource([1])).to(sink);
-    expect(topology.compiled.sinks).toHaveLength(1);
+    const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("typed-failure") });
+    try {
+      expect(await handle.awaitExit()).toEqual([Exit.fail(error)]);
+    } finally {
+      await handle.shutdown();
+    }
   });
 
   test("builds a source → map → filter → sink topology", () => {
@@ -97,7 +102,7 @@ describe("StreamTopology builder — declarative processing DAG", () => {
 
     const topology = StreamTopology.source(source)
       .keyBy((e) => e.userId)
-      .tumbling(60_000)
+      .tumbling("1m")
       .aggregate({
         init: () => ({ count: 0 }),
         add: (state) => ({ count: state.count + 1 }),
@@ -113,7 +118,7 @@ describe("StreamTopology builder — declarative processing DAG", () => {
 
     const topology = StreamTopology.source(source)
       .keyBy((e) => e.cardId)
-      .sliding({ windowMs: 600_000, slideMs: 60_000 })
+      .sliding({ windowMs: "10m", slideMs: "1m" })
       .count()
       .build();
 
@@ -125,7 +130,7 @@ describe("StreamTopology builder — declarative processing DAG", () => {
 
     const topology = StreamTopology.source(source)
       .keyBy((e) => e.userId)
-      .session(30_000)
+      .session("30s")
       .aggregate({
         init: () => ({ pages: [] as string[] }),
         add: (state, pv) => ({ pages: [...state.pages, pv.page] }),
@@ -226,6 +231,12 @@ describe("StreamTopology builder — declarative processing DAG", () => {
 // TopologyRunner — end-to-end execution tests
 // ---------------------------------------------------------------------------
 
+async function finish(handle: TopologyHandle) {
+  const exits = await handle.awaitExit();
+  await handle.shutdown();
+  expect(exits.map((exit) => exit._tag)).toEqual(["Success"]);
+}
+
 describe("TopologyRunner — compiles and runs a topology", () => {
   test("restores an assigned partition before delivery and releases it after revocation", async () => {
     const events: string[] = [];
@@ -263,7 +274,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       subscribeAck: () => Stream.fromIterable([envelope]),
       subscribeAckManaged: () => ({
         stream: Stream.fromEffect(
-          fromPromise(
+          tryPromise(
             async () => {
               await lifecycle!.assigned({ partitions: [Partition(0)] });
               return envelope;
@@ -397,62 +408,86 @@ describe("TopologyRunner — compiles and runs a topology", () => {
     await handle.shutdown();
   });
 
-  test("runs publication, state, and acknowledgement in one transaction domain", async () => {
-    const events: string[] = [];
-    const domain = {};
-    const memory = new InMemoryPartitionedState();
-    const state: TransactionalPartitionedStateBackend<unknown, object> = {
-      transactionDomain: domain,
-      acquire: (params) => memory.acquire(params),
-      renew: (params) => memory.renew(params),
-      load: (lease) => memory.load(lease),
-      isProcessed: (params) => memory.isProcessed(params),
-      commit: (change) => memory.commit(change),
-      release: (lease) => memory.release(lease),
-      transaction: async (work) => {
-        events.push("begin");
-        const value = await work(domain);
-        events.push("commit");
-        return value;
-      },
-      commitInTransaction: async (_transaction, change: PartitionStateCommit<unknown>) => {
-        events.push("state");
-        return memory.commit(change);
-      },
-    };
-    // The non-transactional ack fails, so the source's type has to admit an error.
-    const source: Acknowledgeable<number, Throws<Error>> & Streamable<number, Throws<Error>> =
-      createTestSource([1]);
-    source.subscribeAck = () =>
-      Stream.fromIterable([
-        {
-          value: 1,
+  for (const rejectAudit of [false, true])
+    test(
+      rejectAudit
+        ? "rolls back a failed secondary publication before acknowledgement"
+        : "runs both publications, state, and acknowledgement in one transaction domain",
+      async () => {
+        const events: string[] = [];
+        const domain = {};
+        const memory = new InMemoryPartitionedState();
+        const state: TransactionalPartitionedStateBackend<unknown, object> = {
           transactionDomain: domain,
-          ack: () => fail(new Error("non-transactional ack must not run")),
-          ackInTransaction: async () => void events.push("ack"),
-          nack: () => succeed(undefined),
-          metadata: { topic: "input", partition: 0, offset: "1" },
-        },
-      ]);
-    const sink = {
-      ...createTestSink<number>(),
-      transactionDomain: domain,
-      publish: () => fail(new Error("non-transactional publish must not run")),
-      publishInTransaction: async (_transaction: object, value: number) => {
-        events.push(`publish:${value}`);
+          acquire: (params) => memory.acquire(params),
+          renew: (params) => memory.renew(params),
+          load: (lease) => memory.load(lease),
+          isProcessed: (params) => memory.isProcessed(params),
+          commit: (change) => memory.commit(change),
+          release: (lease) => memory.release(lease),
+          transaction: async (work) => {
+            events.push("begin");
+            const value = await work(domain).catch((error) => {
+              events.push("rollback");
+              throw error;
+            });
+            events.push("commit");
+            return value;
+          },
+          commitInTransaction: async () => {
+            events.push("state");
+            return "committed";
+          },
+        };
+        // The non-transactional ack fails, so the source's type has to admit an error.
+        const source: Acknowledgeable<number, Throws<Error>> & Streamable<number, Throws<Error>> =
+          createTestSource([1]);
+        source.subscribeAck = () =>
+          Stream.fromIterable([
+            {
+              value: 1,
+              transactionDomain: domain,
+              ack: () => fail(new Error("non-transactional ack must not run")),
+              ackInTransaction: async () => void events.push("ack"),
+              nack: () => succeed(undefined),
+              metadata: { topic: "input", partition: 0, offset: "1" },
+            },
+          ]);
+        const sink = {
+          ...createTestSink<number>(),
+          transactionDomain: domain,
+          publish: () => fail(new Error("non-transactional publish must not run")),
+          publishInTransaction: async (_transaction: object, value: number) => {
+            events.push(`publish:${value}`);
+          },
+        };
+
+        const audit = {
+          ...sink,
+          publishInTransaction: async (tx: object, value: number) => {
+            expect(tx).toBe(domain);
+            events.push(`audit:${value}`);
+            if (rejectAudit) throw new Error("unavailable");
+          },
+        };
+        const handle = await TopologyRunner.run(StreamTopology.source(source).to(sink, audit), {
+          group: ConsumerGroup("test-exactly-once"),
+          partitionedStateBackend: state,
+          deliveryGuarantee: "exactly-once",
+        });
+        const exits = await handle.awaitExit();
+        expect(exits[0]?._tag).toBe(rejectAudit ? "Failure" : "Success");
+
+        expect(events).toEqual([
+          "begin",
+          "state",
+          "publish:1",
+          "audit:1",
+          ...(rejectAudit ? ["rollback"] : ["ack", "commit"]),
+        ]);
+        await handle.shutdown();
       },
-    };
-
-    const handle = await TopologyRunner.run(StreamTopology.source(source).to(sink), {
-      group: ConsumerGroup("test-exactly-once"),
-      partitionedStateBackend: state,
-      deliveryGuarantee: "exactly-once",
-    });
-    await handle.awaitExit();
-
-    expect(events).toEqual(["begin", "state", "publish:1", "ack", "commit"]);
-    await handle.shutdown();
-  });
+    );
 
   test("does not republish a known duplicate in exactly-once mode", async () => {
     const events: string[] = [];
@@ -549,6 +584,71 @@ describe("TopologyRunner — compiles and runs a topology", () => {
     await handle.shutdown();
   });
 
+  test("process refreshes TTL, evicts cold keys across restarts and deletes explicitly", async () => {
+    const state = new InMemoryState<string, unknown>();
+    const group = ConsumerGroup("sessions");
+    const visit = async (now: number, key: string, remove = false) => {
+      const sink = createTestSink<number>();
+      const topology = StreamTopology.source(createTestSource([{ key, remove }]))
+        .keyBy((item) => item.key)
+        .process(
+          {
+            ttlMs: 10,
+            init: () => 0,
+            process: (count: number, item) =>
+              item.remove ? { delete: true, emit: count } : { state: count + 1, emit: count + 1 },
+          },
+          { name: "sessions" },
+        )
+        .to(sink);
+      await finish(
+        await TopologyRunner.run(topology, { group, stateBackend: state, stateClock: () => now }),
+      );
+      return sink.items;
+    };
+    expect(await visit(0, "a")).toEqual([1]);
+    expect(await visit(1, "b")).toEqual([1]);
+    expect(await visit(9, "a")).toEqual([2]);
+    expect(await visit(11, "a")).toEqual([3]);
+    expect((await state.keys()).filter((key) => key.endsWith(":b"))).toEqual([]);
+    expect(await visit(21, "a")).toEqual([1]);
+    expect(await visit(22, "a", true)).toEqual([1]);
+    expect((await state.keys()).filter((key) => key.endsWith(":a"))).toEqual([]);
+    expect(await visit(23, "a")).toEqual([1]);
+  });
+
+  test("deleting a migrated key does not resurrect it from the old checkpoint", async () => {
+    const group = ConsumerGroup("legacy-delete");
+    const state = new InMemoryState<string, unknown>();
+    await state.put("process-map:0", [
+      ["x", 10],
+      ["y", 20],
+    ]);
+    await state.checkpoint({ name: CheckpointName("topology:" + group) });
+    for (const keys of [["x"], ["x", "y"]]) {
+      const sink = createTestSink<number>();
+      const topology = StreamTopology.source(createTestSource(keys))
+        .keyBy((key) => key)
+        .process(
+          { init: () => 0, process: (n: number) => ({ delete: true, emit: n }) },
+          { name: "0" },
+        )
+        .to(sink);
+      await finish(await TopologyRunner.run(topology, { group, stateBackend: state }));
+      expect(sink.items).toEqual(keys.length === 1 ? [10] : [0, 20]);
+    }
+  });
+
+  test("rejects invalid state lifetimes before starting a runner", () => {
+    for (const ttlMs of [NaN, 0, -1, Infinity]) {
+      expect(() =>
+        StreamTopology.source(createTestSource([1]))
+          .keyBy(String)
+          .process({ ttlMs, init: () => 0, process: (state: number) => ({ state }) }),
+      ).toThrow(RangeError);
+    }
+  });
+
   test("restores keyed process state before consuming the first item", async () => {
     const group = ConsumerGroup("test-restore-before-run");
     const state = new InMemoryState<string, unknown>();
@@ -584,8 +684,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-map") });
 
     // Give the stream time to process
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([10, 20, 30, 40, 50]);
   });
@@ -599,8 +698,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-filter") });
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([2, 4, 6]);
   });
@@ -614,8 +712,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-async") });
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual(["item-1", "item-2", "item-3"]);
   });
@@ -641,8 +738,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-process") });
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([
       { sensorId: "s1", count: 1 },
@@ -668,8 +764,7 @@ describe("TopologyRunner — compiles and runs a topology", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-dedup") });
-    await new Promise((r) => setTimeout(r, 200));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([
       { id: "a", v: 1 },
@@ -956,13 +1051,14 @@ describe("TopologyRunner — metrics and backpressure", () => {
       .to(sink);
 
     const handle = await TopologyRunner.run(topology, { group: ConsumerGroup("test-metrics") });
-    await new Promise((r) => setTimeout(r, 200));
+    await finish(handle);
+    // A sub-millisecond run has no measurable rate until the wall clock ticks.
+    if (handle.metrics().itemsPerSecond === 0)
+      await new Promise((resolve) => setTimeout(resolve, 1));
 
     const metrics = handle.metrics();
     expect(metrics.itemsProcessed).toBe(5);
     expect(metrics.itemsPerSecond).toBeGreaterThan(0);
-
-    await handle.shutdown();
   });
 
   test("runs with maxBufferSize without errors", async () => {
@@ -978,8 +1074,7 @@ describe("TopologyRunner — metrics and backpressure", () => {
       maxBufferSize: 2,
     });
 
-    await new Promise((r) => setTimeout(r, 300));
-    await handle.shutdown();
+    await finish(handle);
 
     expect(sink.items).toEqual([10, 20, 30, 40, 50]);
   });
@@ -1002,11 +1097,26 @@ describe("TopologyRunner — metrics and backpressure", () => {
       maxDedupeSize: 5, // Only keep last 5 keys
     });
 
-    await new Promise((r) => setTimeout(r, 300));
-    await handle.shutdown();
+    await finish(handle);
 
     // First 20 items should all pass (unique)
     // item-0 and item-1 should pass again because they were evicted from the LRU (size 5)
-    expect(sink.items.length).toBe(22);
+    expect(sink.items).toEqual(repeated);
+  });
+});
+
+test("topology application preserves branch failure and final counters", async () => {
+  const graph = StreamTopology.source(createTestSource([1, 2])).to({
+    codec: createTestSink<number>().codec,
+    publish: (n) => (n === 2 ? fail("sink offline") : succeed(undefined)),
+  });
+  const handle = TopologyRunner.app(graph, {
+    group: ConsumerGroup("observed"),
+    ackBatchSize: 1,
+  }).start();
+  expect(await handle.exit).toMatchObject({ _tag: "Failure", cause: { error: "sink offline" } });
+  expect(handle.diagnostics()).toMatchObject({
+    state: "failed",
+    metrics: { kind: "topology", itemsProcessed: 1 },
   });
 });

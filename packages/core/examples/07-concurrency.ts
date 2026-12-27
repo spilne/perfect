@@ -8,6 +8,8 @@ import {
   join,
   race,
   all,
+  allSettled,
+  forEachParDiscard,
   forEachPar,
   eff,
   fail,
@@ -20,46 +22,31 @@ import {
 import { assertEq } from "./_assert";
 
 // >>> example: fork-join
-// .fork() spawns a fiber. join() awaits its result.
-const forkExample = sleep(10)
-  .flatMap(() => succeed(42))
-  .fork()
-  .flatMap((fiber) => join(fiber));
+const label = sleep(20).map(() => "Label ready");
+const pack = sleep(10).map(() => "Parcel packed");
 
-assertEq(await forkExample.orDie().run(), 42);
+const shipment = label.fork().flatMap((printing) => pack.zip(join(printing)));
+assertEq(await shipment.orDie().run(), ["Parcel packed", "Label ready"]);
 // <<< example
 
 // >>> example: race-method
-// .race(other) — fluent two-way race. The first to settle wins.
-const fast = sleep(10).flatMap(() => succeed("fast"));
-const slow = sleep(50).flatMap(() => succeed("slow"));
-
-assertEq(await fast.race(slow).orDie().run(), "fast");
+const inventory = sleep(50).map(() => "In stock");
+const deadline = sleep(10).map(() => "Check availability at checkout");
+assertEq(await inventory.race(deadline).run(), "Check availability at checkout");
 // <<< example
 
 // >>> example: race-variadic
-// race([...]) — variadic form for 3+ effects.
-const winner = await race([
-  sleep(30).flatMap(() => succeed("a")),
-  sleep(10).flatMap(() => succeed("b")),
-  sleep(20).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-assertEq(winner, "b");
+const mirror = (region: string, latency: number) => sleep(latency).map(() => region);
+const winner = await race([mirror("east", 30), mirror("west", 10), mirror("central", 20)]).run();
+assertEq(winner, "west");
 // <<< example
 
 // >>> example: all-parallel
-// all() runs effects in parallel and collects their results.
-const results = await all([
-  sleep(10).flatMap(() => succeed("a")),
-  sleep(20).flatMap(() => succeed("b")),
-  sleep(30).flatMap(() => succeed("c")),
-])
-  .orDie()
-  .run();
-
-assertEq(results, ["a", "b", "c"]);
+const shipping = sleep(20).map(() => 800);
+const subtotal = sleep(5).map(() => 2400);
+const [delivery, items] = await all([shipping, subtotal]).run();
+assertEq(delivery, 800);
+assertEq(items, 2400);
 // <<< example
 
 // >>> example: all-object
@@ -78,13 +65,21 @@ assertEq(friends, ["bob", "carol"]);
 // <<< example
 
 // >>> example: for-each-par
-// forEachPar() maps items to effects with at most `concurrency` in flight.
-const fetchUser = (id: number) => sleep(10).flatMap(() => succeed({ id, name: `user-${id}` }));
+let active = 0;
+let peak = 0;
+function upload(file: string) {
+  active++;
+  peak = Math.max(peak, active);
+  return sleep(10).map(() => {
+    active--;
+    return file;
+  });
+}
 
-const users = await forEachPar([1, 2, 3, 4, 5], (id) => fetchUser(id), { concurrency: 2 }).run();
-
-const names = users.map((u) => u.name);
-assertEq(names, ["user-1", "user-2", "user-3", "user-4", "user-5"]);
+const photos = ["cover.jpg", "front.jpg", "back.jpg"];
+const uploaded = await forEachPar(photos, upload, { concurrency: 2 }).run();
+assertEq(peak, 2);
+assertEq(uploaded, ["cover.jpg", "front.jpg", "back.jpg"]);
 // <<< example
 
 // >>> example: actor
@@ -142,4 +137,23 @@ const balances = await eff(function* () {
   .orDie()
   .run();
 assertEq(balances, { ann: 50, bob: 20 });
+// <<< example
+
+// >>> example: partial-dashboard
+const dashboard = await allSettled({
+  profile: succeed({ name: "Ada" }),
+  alerts: fail({ _tag: "Offline" as const }),
+}).run();
+
+const heading = dashboard.profile._tag === "Success" ? dashboard.profile.value.name : "Guest";
+assertEq(heading, "Ada");
+assertEq(dashboard.alerts._tag, "Failure");
+// <<< example
+
+// >>> example: discard-results
+const cache = new Map<number, string>();
+const refresh = (id: number) => sleep(1).map(() => cache.set(id, `user-${id}`));
+
+await forEachParDiscard([1, 2, 3, 4], refresh, { concurrency: 2 }).run();
+assertEq(cache.size, 4);
 // <<< example

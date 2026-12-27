@@ -113,7 +113,7 @@ describe("Stream constructors", () => {
         .offer(1)
         .flatMap(() => q.offer(2))
         .flatMap(() => q.offer(3))
-        .flatMap(() => q.shutdown())
+        .flatMap(() => q.close())
         .flatMap(() => Stream.fromQueue(q).toArray()),
     );
     expect(await runUnchecked(program)).toEqual([1, 2, 3]);
@@ -226,6 +226,8 @@ describe("Stream transforms", () => {
   test("collect", async () => {
     const s = Stream.of(1, 2, 3, 4, 5).collect((x) => (x % 2 === 0 ? `even:${x}` : undefined));
     expect(await run(s.toArray())).toEqual(["even:2", "even:4"]);
+    const present = Stream.of(0, 1, 2).collect((n) => (n === 1 ? undefined : n === 2 ? null : n));
+    expect(await run(present.toArray())).toEqual([0, null]);
   });
 
   test("tap", async () => {

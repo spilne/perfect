@@ -10,6 +10,10 @@ export interface Needs<D, Name extends string = string> {
   readonly _needs: D;
   readonly _service: Name;
 }
+/** The effect commits a transaction on resource K. run() ignores it. */
+export interface Commits<K extends string = string> {
+  readonly _commits: K;
+}
 
 // ── Op codes ───────────────────────────────────────────────────────
 export const enum Op {
@@ -33,6 +37,9 @@ export const enum Op {
   YieldNow = 17,
   ForkDaemon = 18,
   ForEachPar = 19,
+  AllSettled = 22,
+  Retry = 23,
+  Generator = 24,
   // Continuation frames (only ever appear on the Cont stack, not as Suspend nodes):
   EnsuringFrame = 20,
   ScopeFrame = 21,
@@ -46,6 +53,8 @@ export class Cont {
       | Op.Catch
       | Op.Provide
       | Op.CatchAll
+      | Op.Retry
+      | Op.Generator
       | Op.SetInterruptible
       | Op.EnsuringFrame
       | Op.ScopeFrame,
@@ -99,6 +108,8 @@ export type InferEffects<T> = T extends Eff<unknown, infer S> ? S : never;
 
 /** Union of typed error payloads in S. */
 export type ErrorsOf<S> = S extends Throws<infer E> ? E : never;
+// Preserve unknown when a caller has already erased the effect union.
+export type ExitErrors<S> = unknown extends S ? unknown : ErrorsOf<S>;
 
 /** S plus a typed failure E, leaving S untouched when E is never. */
 export type WithError<S, E> = [E] extends [never] ? S : S | Throws<E>;
@@ -117,8 +128,9 @@ export type ExcludeTags<S, Tags extends string> =
 // ── Compile-time effect diagnostics ────────────────────────────────
 // Extract specific effect categories from the union
 type ExtractErrors<S> = ErrorsOf<S>;
-type ExtractServices<S> = S extends Needs<infer D> ? D : never;
-type ExtractOther<S> = Exclude<S, Throws<unknown> | Needs<unknown>>;
+type ExtractServices<S> =
+  S extends Needs<infer D, infer Name> ? (string extends Name ? D : Name) : never;
+type ExtractOther<S> = Exclude<S, Throws<unknown> | Needs<unknown> | Commits>;
 
 // Produce a readable error object when effects aren't fully handled
 export type EffectCheck<S> = [S] extends [never]
@@ -130,11 +142,13 @@ export type EffectCheck<S> = [S] extends [never]
         : { "Unhandled effects — resolve before calling run()": ExtractOther<S> }
       : { "Missing services — use provide() to supply": ExtractServices<S> }
     : [ExtractServices<S>] extends [never]
-      ? { "Unhandled errors — use .catch() or .catchTag()": ExtractErrors<S> }
+      ? { "Unhandled errors — use .catch(), .catchTag() or .runExit()": ExtractErrors<S> }
       : {
-          "Unhandled errors — use .catch() or .catchTag()": ExtractErrors<S>;
+          "Unhandled errors — use .catch(), .catchTag() or .runExit()": ExtractErrors<S>;
           "Missing services — use provide() to supply": ExtractServices<S>;
         };
+
+export type ExitCheck<S> = EffectCheck<Exclude<S, Throws<unknown>>>;
 
 // ── Runtime check ──────────────────────────────────────────────────
 export function isSuspend(v: unknown): v is Suspend {

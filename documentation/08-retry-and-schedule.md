@@ -1,8 +1,58 @@
 # Retry and Schedule
 
-Retry transient failures with controlled backoff and jitter. Use the fluent
-`.retry(policy)` method on any effect; pass either an inline config or a
-`RetryPolicy` builder for richer behavior.
+Retry a catalog lookup when the service is temporarily unavailable.
+A missing product usually needs a different response, so separate that
+case before applying a retry policy. Each attempt runs the effect again.
+Create the request inside the effect so a retry starts a fresh request.
+
+Use `.retry({ times, delay })` for a small fixed budget. For a shared
+service, use exponential backoff with jitter to spread out retries.
+Before retrying a write, decide how the server will recognize a duplicate.
+A lost response can hide a successful commit.
+
+## Fluent retry policies
+
+The warehouse returns 503 twice before the stock check succeeds. Retry
+only that status so a permanent error such as 403 surfaces immediately.
+
+<!-- @embed packages/core/examples/09-retry-schedule.ts#retry-policy-fluent -->
+
+```ts
+import { succeed, fail, sync, Retry } from "@spilne/perfect-core";
+
+const policy = Retry.exponential(5)
+  .limit(4)
+  .withFullJitter()
+  .whenError((status: number) => status === 503);
+
+let attempts = 0;
+const loadStock = sync(() => ++attempts).flatMap((n) => (n < 3 ? fail(503) : succeed("In stock")));
+console.log(await loadStock.retry(policy).orDie().run()); // → "In stock"
+console.log(attempts); // → 3
+```
+
+<!-- @end -->
+
+Change `fail(503)` to `fail(403)`. The first attempt now rejects the
+promise because the policy excludes 403. Use `.runExit()` in place of
+`.orDie().run()` to inspect the failure and see that `attempts` stayed at 1.
+[Run a retry test without waiting](./10-testing.md#testruntime).
+
+## Share a retry budget
+
+```ts
+import { Retry } from "@spilne/perfect-core";
+
+const retryReads = Retry.exponential("100ms").limit(3).withMaxDelay("1s");
+```
+
+Pass `retryReads` to `.retry(retryReads)` on an effect or worker. The first
+attempt runs immediately. The next three wait 100, 200 and 400 milliseconds.
+`Retry` accepts milliseconds, a
+`Duration` value or a string with units such as `"250ms"`, `"1.5s"` or `"2m"`.
+Use the same notation for sleep, effect and stream timers, HTTP client
+timeouts and topology windows. Driver settings with explicit units such as
+PGMQ's `visibilityTimeoutSeconds` still take numbers.
 
 ## Inline config
 
@@ -12,13 +62,12 @@ Retry transient failures with controlled backoff and jitter. Use the fluent
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-config -->
 
 ```ts
-import { eff, fail, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, fail } from "@spilne/perfect-core";
 
-// Inline config form — quickest setup. Fluent .retry() method.
 let calls = 0;
-const flaky: Eff<string, Throws<string>> = eff(function* () {
+const flaky = eff(function* () {
   calls++;
-  if (calls < 3) yield* fail("still failing") as Eff<never, Throws<string>>;
+  if (calls < 3) yield* fail("still failing");
   return "ok";
 });
 
@@ -34,12 +83,12 @@ console.log(calls); // → 3
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-config-flat -->
 
 ```ts
-import { succeed, fail, sync, type Eff, type Throws } from "@spilne/perfect-core";
+import { succeed, fail, sync } from "@spilne/perfect-core";
 
 // Same retry, chainable form — sync() + .flatMap, no generator.
 let callsFlat = 0;
-const flakyFlat: Eff<string, Throws<string>> = sync(() => ++callsFlat).flatMap((c) =>
-  c < 3 ? (fail("still failing") as Eff<never, Throws<string>>) : succeed("ok"),
+const flakyFlat = sync(() => ++callsFlat).flatMap((c) =>
+  c < 3 ? fail("still failing") : succeed("ok"),
 );
 
 console.log(await flakyFlat.retry({ times: 5, delay: 5 }).orDie().run()); // → "ok"
@@ -63,51 +112,25 @@ The config form takes:
 | `jitter` | `false` | make each wait a random 0.5x–1.5x of its delay, so many clients don't retry at the same moment |
 | `timeBudgetMs` | none | give up once this much wall-clock time has passed in total (waiting plus the attempts themselves) |
 
-## Fluent RetryPolicy
-
-For anything beyond trivial:
-
-<!-- @embed packages/core/examples/09-retry-schedule.ts#retry-policy-fluent -->
-
-```ts
-import { eff, fail, RetryPolicy, type Eff, type Throws } from "@spilne/perfect-core";
-
-// Fluent builder — composable, expressive.
-calls = 0;
-const policy = RetryPolicy.exponential({ initial: 5, factor: 2 })
-  .withMaxRetries(4)
-  .withFullJitter()
-  .whenError((e: string) => e !== "fatal");
-
-const flaky2: Eff<string, Throws<string>> = eff(function* () {
-  calls++;
-  if (calls < 3) yield* fail("transient") as Eff<never, Throws<string>>;
-  return "recovered";
-});
-
-console.log(await flaky2.retry(policy).orDie().run()); // → "recovered"
-console.log(calls); // → 3
-```
-
-<!-- @end -->
+## Build a policy
 
 ### Builders
 
 | API / concept | Behavior |
 |---|---|
-| `RetryPolicy.recurs(n)` | retry up to n times, no delay |
-| `RetryPolicy.spaced(ms)` / `.constant(ms)` | fixed delay between retries |
-| `RetryPolicy.exponential({ initial, factor? })` / `.exponential(initial, factor?)` | exponential backoff (`factor` defaults to 2) |
-| `RetryPolicy.fibonacci(initial)` | fibonacci sequence delays |
-| `RetryPolicy.linear(initial)` | linearly increasing delays |
-| `RetryPolicy.forever` / `.none` | retry without a limit / never retry |
-| `RetryPolicy.fromSchedule(schedule)` | adapt a custom `Schedule` |
+| `Retry.recurs(n)` | retry up to n times, no delay |
+| `Retry.spaced(ms)` | fixed delay between retries |
+| `Retry.exponential({ initial, factor? })` / `.exponential(initial, factor?)` | exponential backoff (`factor` defaults to 2) |
+| `Retry.fibonacci(initial)` | fibonacci sequence delays |
+| `Retry.linear(initial)` | linearly increasing delays |
+| `Retry.forever` / `.none` | retry without a limit / never retry |
+| `Retry.fromSchedule(schedule)` | adapt a custom `Schedule` |
 
 ### Modifiers (chainable)
 
 | API / concept | Behavior |
 |---|---|
-| `.withMaxRetries(n)` | cap retry count |
+| `.limit(n)` | cap retry count |
 | `.withMaxDelay(ms)` | cap per-retry delay |
 | `.withTimeBudget(ms)` | stop once the waits between retries add up to `ms` (time spent in the attempts doesn't count) |
 | `.withWallClockBudget(ms)` | stop once `ms` of real time has passed since the first attempt, counting the attempts too. An attempt already running is not cut short; add `timeout()` for that |
@@ -127,7 +150,7 @@ aren't, so a real bug doesn't loop forever.
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-on-cause-only -->
 
 ```ts
-import { succeed, sync, RetryPolicy } from "@spilne/perfect-core";
+import { succeed, sync, Retry } from "@spilne/perfect-core";
 
 // Don't retry defects (real bugs) or interrupts — only typed failures.
 const probablyABug = sync(() => {
@@ -135,7 +158,7 @@ const probablyABug = sync(() => {
 });
 
 const failed = await probablyABug
-  .retry(RetryPolicy.recurs(3))
+  .retry(Retry.recurs(3))
   .catchAllCause((c) => succeed(`gave up: cause=${c._tag}`))
   .orDie()
   .run();
@@ -156,17 +179,17 @@ errors and defects from thrown exceptions.
 <!-- @embed packages/core/examples/09-retry-schedule.ts#retry-all-by -->
 
 ```ts
-import { eff, fail, RetryDecision, type Eff, type Throws } from "@spilne/perfect-core";
+import { eff, fail, RetryDecision } from "@spilne/perfect-core";
 
 // Retry typed failures and defects with per-outcome logic.
 let unstable = 0;
-const mayFail: Eff<string, Throws<string>> = eff(function* () {
+const mayFail = eff(function* () {
   unstable++;
   if (unstable < 2) {
     throw new Error("ephemeral network issue");
   }
   if (unstable < 4) {
-    yield* fail("transient typed bridge issue") as Eff<never, Throws<string>>;
+    yield* fail("transient typed bridge issue");
   }
   return "ok";
 });
@@ -189,15 +212,16 @@ console.log(recovered); // → "ok"
 
 ## Schedule (for repetition, not retry)
 
-`Schedule` is the underlying recurrence pattern. `RetryPolicy` is built on
+`Schedule` is the underlying recurrence pattern. `Retry` is built on
 it. You can also use it directly with `repeat(eff, schedule)` — useful for
 periodic jobs:
 
 ```ts
-import { repeat, run, Schedule, sync } from "@spilne/perfect-core";
+import { repeat, Schedule, sync } from "@spilne/perfect-core";
 
 const heartbeat = sync(() => console.log("alive"));
-await run(repeat(heartbeat, Schedule.spaced(1000)));
+const twiceMore = Schedule.intersect(Schedule.spaced(100), Schedule.recurs(2));
+await repeat(heartbeat, twiceMore).run(); // prints "alive" three times
 ```
 
 | Schedule | Delays |
@@ -228,7 +252,7 @@ use, so a `TestClock` drives them in tests.
 <!-- @embed packages/core/examples/09-retry-schedule.ts#cron -->
 
 ```ts
-import { sync, Clock, Cron, Schedule, TestClock, provide, repeat, runFiber } from "@spilne/perfect-core";
+import { sync, Clock, Cron, Schedule, TestClock, provide, repeat } from "@spilne/perfect-core";
 
 // A job on a cron expression: here every 15 minutes, in UTC. `repeat` runs
 // it once right away, then at each matching time. (A TestClock stands in
@@ -236,16 +260,14 @@ import { sync, Clock, Cron, Schedule, TestClock, provide, repeat, runFiber } fro
 const clock = new TestClock(Date.parse("2026-01-01T10:07:00Z"));
 const ranAt: string[] = [];
 const report = sync(() => void ranAt.push(new Date(clock.now()).toISOString().slice(11, 16)));
-const reports = runFiber(
-  provide(
-    repeat(
-      report,
-      Schedule.intersect(Schedule.cron("*/15 * * * *", { utc: true }), Schedule.recurs(3)),
-    ),
-    Clock,
-    clock,
+const reports = provide(
+  repeat(
+    report,
+    Schedule.intersect(Schedule.cron("*/15 * * * *", { utc: true }), Schedule.recurs(3)),
   ),
-);
+  Clock,
+  clock,
+).runFiber();
 // Move the clock to 10:15, 10:30 and 10:45.
 for (const minutes of [8, 15, 15]) {
   await new Promise((resolve) => setTimeout(resolve, 1));
@@ -289,13 +311,17 @@ It fails with a typed `RepeatTimeoutError` (with `reason`, `attempts`,
 `elapsedMs` and the `lastResult`) if it runs out of attempts or time:
 
 ```ts
-import { repeatUntil } from "@spilne/perfect-core";
+import { repeatUntil, sync } from "@spilne/perfect-core";
 
+let checks = 0;
+const checkJobStatus = sync(() => ++checks === 3 ? "done" : "waiting");
 const ready = repeatUntil(checkJobStatus, {
-  until: (status) => status === "done",
-  intervalMs: 500,        // wait between checks (default 1000)
-  maxDurationMs: 60_000,  // give up after a minute
+  until: status => status === "done",
+  intervalMs: 10,
+  maxDurationMs: 1_000,
 });
+console.log(await ready.orDie().run()); // "done"
+console.log(checks); // 3
 ```
 
 `repeatUntilWithBackoff` does the same, but the wait starts at
@@ -308,7 +334,7 @@ const ready = repeatUntil(checkJobStatus, {
   won't retry. Use `fail()` or `.retryAllBy(...)`.
 - **No jitter = thundering herd.** Always add `.withFullJitter()` for retries
   against shared infrastructure.
-- **Don't retry forever.** Cap with `.withMaxRetries(n)` or use a finite
+- **Don't retry forever.** Cap with `.limit(n)` or use a finite
   policy like `recurs`.
 
 ## Next

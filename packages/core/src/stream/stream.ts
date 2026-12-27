@@ -1,3 +1,5 @@
+import { independent, perRun, withStreamRun } from "./run-scope.js";
+import { resolveMs, type DurationInput } from "../duration.js";
 // Stream<A, S> — lazy, pull-based, chunked, resource-safe
 //
 // Internally: each step is an Eff that produces either:
@@ -7,6 +9,7 @@
 // Consumer drives: upstream only runs when downstream pulls.
 // Backpressure is structural — no buffering, no highWaterMark.
 
+import { debugStream, type StreamDebugOptions } from "./debug.js";
 import type { Sink } from "./sink.js";
 import {
   type Eff,
@@ -30,7 +33,7 @@ import {
   race,
   timeoutOption,
   timeoutFail,
-  fromPromise,
+  tryPromise,
   ensuring,
   onExit,
   awaitFiber,
@@ -42,7 +45,7 @@ import {
   type RetryConfig,
 } from "../constructors.js";
 import { TaggedError } from "../tagged-error.js";
-import type { RetryPolicy } from "../retry-policy.js";
+import type { Retry } from "../retry-policy.js";
 import { type Queue, Queue as QueueNS, QueueClosed } from "../queue.js";
 import { type Deferred, Deferred as DeferredNS } from "../deferred.js";
 import { InProcessSemaphore, Semaphore } from "../semaphore.js";
@@ -76,7 +79,14 @@ import {
 import { mergeStreams } from "./merge.js";
 import { streamToAsyncIterable } from "./async-iterable.js";
 import { parJoinStreams } from "./par-join.js";
-import { type EmitResult, type PushOptions, pushOptions, pushStream } from "./push-source.js";
+import {
+  type EmitResult,
+  type PushOptions,
+  pushOptions,
+  pushStream,
+  valuesMode,
+  chunksMode,
+} from "./push-source.js";
 import { Chunk } from "./chunk.js";
 import { type FusibleOp, compileFused, hasFilterOps, SKIP } from "./fusion.js";
 
@@ -113,10 +123,7 @@ const MAX_SOURCE_BATCH = 4096;
 
 // `retry` takes a policy or a config through separate overloads; the stream
 // operators accept either and pass it on as is.
-type RetryWith = <A, S>(
-  eff: Eff<A, S>,
-  policy: RetryPolicy | RetryConfig<ErrorsOf<S>>,
-) => Eff<A, S>;
+type RetryWith = <A, S>(eff: Eff<A, S>, policy: Retry | RetryConfig<ErrorsOf<S>>) => Eff<A, S>;
 
 // Waits until interrupted.
 const NEVER: Eff<never, never> = async<never>(() => {}) as Eff<never, never>;
@@ -207,7 +214,7 @@ export class Stream<A, S = never> {
 
   private _finalize<B, S2>(eff: Eff<B, S2>): Eff<B, S2> {
     if (this._finalizer === null) return eff;
-    return new Suspend(Op.Ensuring, eff, this._finalizer) as Eff<B, S2>;
+    return withStreamRun(new Suspend(Op.Ensuring, eff, this._finalizer) as Eff<B, S2>);
   }
 
   // ── Constructors ─────────────────────────────────────────────────
@@ -283,7 +290,8 @@ export class Stream<A, S = never> {
     iterable: AsyncIterable<A>,
     onError: (error: unknown) => E,
   ): Stream<A, Throws<E>> {
-    return Stream.suspend(() => Stream.fromAsyncIteratorOnce(iterable, onError));
+    // perRun, not suspend: a retried first pull must find the same iterator.
+    return perRun(() => Stream.fromAsyncIteratorOnce(iterable, onError));
   }
 
   private static fromAsyncIteratorOnce<A, E>(
@@ -292,23 +300,30 @@ export class Stream<A, S = never> {
   ): Stream<A, Throws<E>> {
     let iterator: AsyncIterator<A> | null = null;
     let completed = false;
+    // The next() call whose result no pull has taken yet. An interrupted pull
+    // leaves it here, so a retry gets that value instead of skipping it.
+    let pending: Promise<IteratorResult<A>> | null = null;
 
     // Ask the iterator for the next value. Errors thrown right away (when
     // getting the iterator, or by next() itself) and rejected promises both
     // go through onError. Calling next() directly here, instead of inside an
     // extra Promise.then, saves one promise hop per value.
     const pullOne = async<IteratorResult<A>, E>((resume) => {
-      let pending: Promise<IteratorResult<A>>;
       try {
         iterator ??= iterable[Symbol.asyncIterator]();
-        pending = Promise.resolve(iterator.next());
+        pending ??= Promise.resolve(iterator.next());
       } catch (error) {
         resume(fail(onError(error)));
         return;
       }
+      const taken = <S>(effect: Eff<IteratorResult<A>, S>) =>
+        suspend(() => {
+          pending = null;
+          return effect;
+        });
       pending.then(
-        (result) => resume(succeed(result)),
-        (error) => resume(fail(onError(error))),
+        (result) => resume(taken(succeed(result))),
+        (error) => resume(taken(fail(onError(error)))),
       );
     });
 
@@ -327,7 +342,7 @@ export class Stream<A, S = never> {
       suspend(() => {
         if (completed || iterator?.return === undefined) return succeed(undefined);
         completed = true;
-        return fromPromise(() => Promise.resolve().then(() => iterator!.return!()), onError).map(
+        return tryPromise(() => Promise.resolve().then(() => iterator!.return!()), onError).map(
           () => undefined,
         );
       }),
@@ -343,18 +358,20 @@ export class Stream<A, S = never> {
   }
 
   static suspend<A, S>(f: () => Stream<A, S>): Stream<A, S> {
-    let current: Stream<A, S> | null = null;
-    return new Stream(
-      suspend(() => {
-        current = f();
-        return current.step;
-      }),
-      suspend(() => {
-        const finalizer = current?._finalizer;
-        current = null;
-        return finalizer ?? succeed(undefined);
-      }),
-    );
+    return perRun(() => {
+      let current: Stream<A, S> | null = null;
+      return new Stream(
+        suspend(() => {
+          current = f();
+          return current.step;
+        }),
+        suspend(() => {
+          const finalizer = current?._finalizer;
+          current = null;
+          return finalizer ?? succeed(undefined);
+        }),
+      );
+    });
   }
 
   /**
@@ -429,13 +446,14 @@ export class Stream<A, S = never> {
   }
 
   static range(start: number, end: number, step = 1): Stream<number, never> {
+    if (step === 0) throw new RangeError("Stream.range: step must not be 0");
     // Emit in chunks of up to 4096 — avoids one Suspend per element and
     // stays memory-bounded on very large ranges.
     const CHUNK_SIZE = 4096;
     function chunkFrom(from: number): Stream<number, never> {
       return new Stream(
         sync(() => {
-          if (from >= end) return DONE;
+          if (step > 0 ? from >= end : from <= end) return DONE;
           const remaining = Math.max(0, Math.ceil((end - from) / step));
           const size = Math.min(remaining, CHUNK_SIZE);
           const arr = new Array<number>(size);
@@ -469,7 +487,7 @@ export class Stream<A, S = never> {
    * nothing left to replay. The factory re-creates a fresh stream (lazily,
    * via {@link Stream.suspend}) for each repetition.
    */
-  static repeatWith<A, S>(factory: () => Stream<A, S>, n: number): Stream<A, S> {
+  static repeatN<A, S>(factory: () => Stream<A, S>, n: number): Stream<A, S> {
     const count = Math.floor(n);
     if (count <= 0) return Stream.empty<A>();
     const go = (remaining: number): Stream<A, S> =>
@@ -477,12 +495,6 @@ export class Stream<A, S = never> {
         ? Stream.suspend(factory)
         : Stream.suspend(factory).concat(Stream.suspend(() => go(remaining - 1)));
     return go(count);
-  }
-
-  /** Alias for {@link Stream.repeatWith}. The factory is required so every
-   *  repetition reacquires single-shot sources safely. */
-  static repeatN<A, S>(factory: () => Stream<A, S>, n: number): Stream<A, S> {
-    return Stream.repeatWith(factory, n);
   }
 
   /** Repeatedly build and drain a fresh whole stream until downstream stops. */
@@ -512,70 +524,72 @@ export class Stream<A, S = never> {
    * failed attempt is finalized before the next source is acquired, and an
    * active attempt is finalized when downstream stops early.
    */
-  static retryFrom<A, S>(
+  static retryFrom<A = never, S = never>(
     factory: () => Stream<A, S>,
-    policy: RetryPolicy | RetryConfig,
+    policy: Retry | RetryConfig,
   ): Stream<A, S> {
-    let activeFinalizer: Eff<void, unknown> | null = null;
+    return perRun(() => {
+      let activeFinalizer: Eff<void, unknown> | null = null;
 
-    const releaseActive = (): Eff<void, unknown> =>
-      suspend(() => {
-        const finalizer = activeFinalizer;
-        activeFinalizer = null;
-        return finalizer ?? succeed(undefined);
-      });
+      const releaseActive = (): Eff<void, unknown> =>
+        suspend(() => {
+          const finalizer = activeFinalizer;
+          activeFinalizer = null;
+          return finalizer ?? succeed(undefined);
+        });
 
-    const acquire = (): Eff<Step<A>, S> =>
-      suspend(() => {
-        const source = factory();
-        activeFinalizer = source._finalizer;
-        return source.step
-          .flatMap((step: Step<A>) =>
-            step._tag === "Done" ? releaseActive().map((): Step<A> => DONE) : succeed(step),
-          )
-          .catchAllCause((cause: Cause) => releaseActive().flatMap(() => failCause(cause)));
-      }) as Eff<Step<A>, S>;
+      const acquire = (): Eff<Step<A>, S> =>
+        releaseActive().flatMap(() => {
+          const source = factory();
+          activeFinalizer = source._finalizer;
+          return source.step
+            .flatMap((step: Step<A>) =>
+              step._tag === "Done" ? releaseActive().map((): Step<A> => DONE) : succeed(step),
+            )
+            .catchAllCause((cause: Cause) => releaseActive().flatMap(() => failCause(cause)));
+        }) as Eff<Step<A>, S>;
 
-    const wrapStep = (stepEffect: Eff<Step<A>, S>): Eff<Step<A>, S> =>
-      stepEffect.map((step: Step<A>) =>
-        step._tag === "Done" ? DONE : emit(step.chunk, follow(step.next as Stream<A, S>)),
-      );
+      const wrapStep = (stepEffect: Eff<Step<A>, S>): Eff<Step<A>, S> =>
+        stepEffect.map((step: Step<A>) =>
+          step._tag === "Done" ? DONE : emit(step.chunk, follow(step.next as Stream<A, S>)),
+        );
 
-    const retryAfter = (cause: Cause): Eff<Step<A>, S> => {
-      let first = true;
-      const attempt: Eff<Step<A>, S> = suspend((): Eff<Step<A>, unknown> => {
-        if (first) {
-          first = false;
-          return failCause(cause);
-        }
-        return acquire();
-      }) as Eff<Step<A>, S>;
-      return wrapStep((effRetry as RetryWith)(attempt, policy));
-    };
+      const retryAfter = (cause: Cause): Eff<Step<A>, S> => {
+        let first = true;
+        const attempt: Eff<Step<A>, S> = suspend((): Eff<Step<A>, unknown> => {
+          if (first) {
+            first = false;
+            return failCause(cause);
+          }
+          return acquire();
+        }) as Eff<Step<A>, S>;
+        return wrapStep((effRetry as RetryWith)(attempt, policy));
+      };
 
-    function follow(current: Stream<A, S>): Stream<A, S> {
-      return new Stream(
-        current.step
-          .flatMap((step: Step<A>) => {
-            if (step._tag === "Done") {
-              return releaseActive().map((): Step<A> => DONE);
-            }
-            return succeed(emit(step.chunk, follow(step.next as Stream<A, S>)));
-          })
-          .catchAllCause((cause: Cause) => releaseActive().flatMap(() => retryAfter(cause))) as Eff<
-          Step<A>,
-          S
-        >,
-      );
-    }
+      function follow(current: Stream<A, S>): Stream<A, S> {
+        return new Stream(
+          current.step
+            .flatMap((step: Step<A>) => {
+              if (step._tag === "Done") {
+                return releaseActive().map((): Step<A> => DONE);
+              }
+              return succeed(emit(step.chunk, follow(step.next as Stream<A, S>)));
+            })
+            .catchAllCause((cause: Cause) =>
+              releaseActive().flatMap(() => retryAfter(cause)),
+            ) as Eff<Step<A>, S>,
+        );
+      }
 
-    const initial = suspend(() => wrapStep((effRetry as RetryWith)(acquire(), policy)));
-    return new Stream(initial, suspend(releaseActive));
+      const initial = suspend(() => wrapStep((effRetry as RetryWith)(acquire(), policy)));
+      return new Stream(initial, suspend(releaseActive));
+    });
   }
 
   /** Emit `undefined` every `intervalMs`. The interval must be a finite,
    *  non-negative number; anything else throws `RangeError`. */
-  static tick(intervalMs: number): Stream<void, never> {
+  static tick(input: DurationInput): Stream<void, never> {
+    const intervalMs = resolveMs(input);
     requireFiniteMs({ operator: "Stream.tick", name: "intervalMs", value: intervalMs });
     function go(): Stream<void, never> {
       return new Stream(sleep(intervalMs).map(() => emit(Chunk.single(undefined as void), go())));
@@ -622,7 +636,7 @@ export class Stream<A, S = never> {
     options?: number | PushOptions,
   ): Stream<A, never> {
     return pushStream<A, A, never>({
-      chunked: false,
+      mode: valuesMode,
       options: pushOptions(options),
       register: (emit, close) => sync(() => register(emit, close)),
     });
@@ -681,7 +695,7 @@ export class Stream<A, S = never> {
     ) => Eff<(() => void) | void, S>,
     options?: number | PushOptions,
   ): Stream<A, S> {
-    return pushStream<A, A, S>({ chunked: false, options: pushOptions(options), register });
+    return pushStream<A, A, S>({ mode: valuesMode, options: pushOptions(options), register });
   }
 
   /**
@@ -697,23 +711,32 @@ export class Stream<A, S = never> {
     ) => Eff<(() => void) | void, S>,
     options?: number | PushOptions,
   ): Stream<A, S> {
-    return pushStream<A, Chunk<A>, S>({ chunked: true, options: pushOptions(options), register });
+    return pushStream<A, Chunk<A>, S>({
+      mode: chunksMode,
+      options: pushOptions(options),
+      register,
+    });
   }
 
   static bracket<A, S>(acquire: Eff<A, S>, release: (a: A) => Eff<unknown, never>): Stream<A, S> {
-    let activeFinalizer: Eff<unknown, never> | null = null;
-    return new Stream(
-      acquire.map((resource: A) => {
-        activeFinalizer = release(resource);
-        return emit(Chunk.single(resource), Stream.empty());
-      }),
-      suspend(() => {
+    return perRun(() => {
+      let activeFinalizer: Eff<unknown, never> | null = null;
+      const releaseActive: Eff<void, never> = suspend(() => {
         const finalizer = activeFinalizer;
         activeFinalizer = null;
         // The release's value is never used, so it is fine to treat it as void.
         return (finalizer ?? succeed(undefined)) as Eff<void, never>;
-      }),
-    );
+      });
+      const open = acquire.map((resource: A) => {
+        activeFinalizer = release(resource);
+        return emit(Chunk.single(resource), Stream.empty<A>());
+      });
+      return new Stream(
+        // A retried pull acquires again, so release the earlier resource first.
+        suspend(() => (activeFinalizer === null ? open : releaseActive.flatMap(() => open))),
+        releaseActive,
+      );
+    });
   }
 
   // ── Transform operators ──────────────────────────────────────────
@@ -759,62 +782,69 @@ export class Stream<A, S = never> {
   }
 
   collect<B>(f: (a: A) => B | undefined): Stream<B, S> {
-    return this.map(f).filter((b): b is B => b !== undefined);
+    return this.filterMap(f);
   }
 
   flatMap<B, S2>(f: (a: A) => Stream<B, S2>): Stream<B, S | S2> {
-    // Pull one element at a time, drain its inner stream, then move on.
-    // Avoids the O(N²) concat-reduce the previous implementation used.
-    type OuterS = S;
-    const self = this;
-    let activeInnerFinalizer: Eff<void, unknown> | null = null;
+    return perRun(() => {
+      // Pull one element at a time, drain its inner stream, then move on.
+      // Avoids the O(N²) concat-reduce the previous implementation used.
+      type OuterS = S;
+      const self = this;
+      let activeInnerFinalizer: Eff<void, unknown> | null = null;
 
-    const releaseInner = (): Eff<void, unknown> => {
-      const finalizer = activeInnerFinalizer;
-      activeInnerFinalizer = null;
-      return finalizer ?? succeed(undefined);
-    };
+      const releaseInner = (): Eff<void, unknown> => {
+        const finalizer = activeInnerFinalizer;
+        activeInnerFinalizer = null;
+        return finalizer ?? succeed(undefined);
+      };
 
-    const drainInner = (
-      inner: Stream<B, S2>,
-      outer: Stream<A, OuterS>,
-      pending: Chunk<A>,
-      idx: number,
-    ): Stream<B, OuterS | S2> =>
-      new Stream(
-        inner.step.flatMap((s: Step<B>) => {
-          if (s._tag === "Emit") {
-            return succeed(
-              emit(s.chunk, drainInner(s.next as Stream<B, S2>, outer, pending, idx + 0)),
-            );
+      const drainInner = (
+        inner: Stream<B, S2>,
+        outer: Stream<A, OuterS>,
+        pending: Chunk<A>,
+        idx: number,
+      ): Stream<B, OuterS | S2> =>
+        new Stream(
+          inner.step.flatMap((s: Step<B>) => {
+            if (s._tag === "Emit") {
+              return succeed(
+                emit(s.chunk, drainInner(s.next as Stream<B, S2>, outer, pending, idx + 0)),
+              );
+            }
+            return releaseInner().flatMap(() => nextElement(outer, pending, idx + 1).step);
+          }) as Eff<Step<B>, OuterS | S2>,
+        );
+
+      const nextElement = (
+        outer: Stream<A, OuterS>,
+        pending: Chunk<A>,
+        idx: number,
+      ): Stream<B, OuterS | S2> => {
+        if (idx < pending.length) {
+          // Still open only when a retried pull is starting this element again.
+          if (activeInnerFinalizer !== null) {
+            const again = releaseInner().flatMap(() => nextElement(outer, pending, idx).step);
+            return new Stream(again as Eff<Step<B>, OuterS | S2>);
           }
-          return releaseInner().flatMap(() => nextElement(outer, pending, idx + 1).step);
-        }) as Eff<Step<B>, OuterS | S2>,
-      );
+          const inner = independent(f(pending.get(idx)));
+          activeInnerFinalizer = inner._finalizer;
+          return drainInner(inner, outer, pending, idx);
+        }
+        return new Stream(
+          outer.step.flatMap((s: Step<A>) => {
+            if (s._tag === "Done") return succeed(DONE);
+            return nextElement(s.next as Stream<A, OuterS>, s.chunk, 0).step;
+          }),
+        );
+      };
 
-    const nextElement = (
-      outer: Stream<A, OuterS>,
-      pending: Chunk<A>,
-      idx: number,
-    ): Stream<B, OuterS | S2> => {
-      if (idx < pending.length) {
-        const inner = f(pending.get(idx));
-        activeInnerFinalizer = inner._finalizer;
-        return drainInner(inner, outer, pending, idx);
-      }
+      const source = nextElement(self, Chunk.empty(), 0);
       return new Stream(
-        outer.step.flatMap((s: Step<A>) => {
-          if (s._tag === "Done") return succeed(DONE);
-          return nextElement(s.next as Stream<A, OuterS>, s.chunk, 0).step;
-        }),
-      );
-    };
-
-    const source = nextElement(self, Chunk.empty(), 0);
-    return new Stream(
-      source.step,
-      combineFinalizers(suspend(releaseInner), self._finalizer),
-    ) as Stream<B, S | S2>;
+        source.step,
+        combineFinalizers(suspend(releaseInner), self._finalizer),
+      ) as Stream<B, S | S2>;
+    });
   }
 
   switchMap<B, S2>(f: (value: A) => Stream<B, S2>): Stream<B, S | S2> {
@@ -956,11 +986,13 @@ export class Stream<A, S = never> {
                       teardown: null,
                       delivered: false,
                     };
-                    return run.fork(runInner(f(pending.value), handle)).flatMap((fiber) => {
-                      handle.fiber = fiber;
-                      current = handle;
-                      return pending.ready.succeed(undefined);
-                    });
+                    return run
+                      .fork(withStreamRun(runInner(f(pending.value), handle)))
+                      .flatMap((fiber) => {
+                        handle.fiber = fiber;
+                        current = handle;
+                        return pending.ready.succeed(undefined);
+                      });
                   }),
                 ),
               )
@@ -1095,6 +1127,7 @@ export class Stream<A, S = never> {
    * finalizers are awaited when either side wins or downstream stops.
    */
   takeUntil<S2>(signal: Stream<unknown, S2>): Stream<A, S | S2> {
+    signal = independent(signal);
     type SignalEvent =
       | { readonly _tag: "stop" }
       | { readonly _tag: "empty" }
@@ -1289,6 +1322,10 @@ export class Stream<A, S = never> {
     );
   }
 
+  debug(options: StreamDebugOptions): Stream<A, S> {
+    return debugStream(this, options);
+  }
+
   tap(f: (a: A) => void): Stream<A, S> {
     return this._withOp({ _tag: "tap", fn: f }) as Stream<A, S>;
   }
@@ -1355,12 +1392,6 @@ export class Stream<A, S = never> {
         return true;
       });
     });
-  }
-
-  /** Alias of {@link dedupe} with a required key function — keeps the first
-   *  occurrence of each key. */
-  distinctBy(keyFn: (a: A) => unknown): Stream<A, S> {
-    return this.dedupe(keyFn);
   }
 
   // ── Batching ─────────────────────────────────────────────────────
@@ -1481,6 +1512,7 @@ export class Stream<A, S = never> {
   }
 
   zipWith<B, C, S2>(that: Stream<B, S2>, f: (a: A, b: B) => C): Stream<C, S | S2> {
+    that = independent(that);
     function go(
       left: Stream<A, unknown>,
       right: Stream<B, unknown>,
@@ -1527,6 +1559,7 @@ export class Stream<A, S = never> {
   }
 
   combineLatest<B, S2>(that: Stream<B, S2>): Stream<[A, B], S | S2> {
+    that = independent(that);
     const self = this;
     type Event =
       | { readonly _tag: "left"; readonly chunk: Chunk<A> }
@@ -1616,6 +1649,7 @@ export class Stream<A, S = never> {
   }
 
   withLatest<B, S2>(that: Stream<B, S2>): Stream<[A, B], S | S2> {
+    that = independent(that);
     const self = this;
     type Event =
       | { readonly _tag: "main"; readonly chunk: Chunk<A> }
@@ -1697,7 +1731,7 @@ export class Stream<A, S = never> {
   }
 
   merge<S2>(that: Stream<A, S2>): Stream<A, S | S2> {
-    return mergeStreams({ left: this, right: that });
+    return mergeStreams({ left: this, right: independent(that) });
   }
 
   /**
@@ -2100,7 +2134,8 @@ export class Stream<A, S = never> {
    *  `timeoutMs` has passed since its first element. `maxSize` must be a
    *  positive integer or `Infinity` and `timeoutMs` a finite, non-negative
    *  number; anything else throws `RangeError`. */
-  groupWithin(maxSize: number, timeoutMs: number): Stream<Chunk<A>, S> {
+  groupWithin(maxSize: number, input: DurationInput): Stream<Chunk<A>, S> {
+    const timeoutMs = resolveMs(input);
     requireFiniteMs({ operator: "groupWithin", name: "timeoutMs", value: timeoutMs });
     const self = this;
     const cap = requireCount({
@@ -2196,7 +2231,8 @@ export class Stream<A, S = never> {
 
   /** Emit a value once `ms` passes without a newer one. `ms` must be a
    *  finite, non-negative number; anything else throws `RangeError`. */
-  debounce(ms: number): Stream<A, S> {
+  debounce(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     // emit the latest value once `ms` elapses with no newer one.
     requireFiniteMs({ operator: "debounce", name: "ms", value: ms });
     const self = this;
@@ -2260,7 +2296,8 @@ export class Stream<A, S = never> {
   /** Emit the latest new value once per `intervalMs`. The interval must be a
    *  finite, non-negative number (shorter than 1 ms rounds up to 1 ms);
    *  anything else throws `RangeError`. */
-  sample(intervalMs: number): Stream<A, S> {
+  sample(input: DurationInput): Stream<A, S> {
+    const intervalMs = resolveMs(input);
     const self = this;
     const interval = requireWindowMs({ operator: "sample", name: "intervalMs", value: intervalMs });
     type Event = { readonly _tag: "end" } | { readonly _tag: "fail"; readonly cause: Cause };
@@ -2307,7 +2344,8 @@ export class Stream<A, S = never> {
   /** Emit the latest value when a window of `ms` opened by the first value
    *  closes. `ms` must be a finite, non-negative number (shorter than 1 ms
    *  rounds up to 1 ms); anything else throws `RangeError`. */
-  audit(ms: number): Stream<A, S> {
+  audit(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     const self = this;
     const duration = requireWindowMs({ operator: "audit", name: "ms", value: ms });
     type Event =
@@ -2478,7 +2516,8 @@ export class Stream<A, S = never> {
 
   /** Pace delivery to at most one element per `ms`. `ms` must be a finite,
    *  non-negative number; anything else throws `RangeError`. */
-  throttle(ms: number): Stream<A, S> {
+  throttle(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "throttle", name: "ms", value: ms });
     // Created per run: a second run of the same stream must not inherit the
     // first run's schedule (it delayed the first value of the next run).
@@ -2499,13 +2538,15 @@ export class Stream<A, S = never> {
   }
 
   /** Pace delivery to at most one element per interval. */
-  metered(ms: number): Stream<A, S> {
+  metered(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     return this.throttle(ms);
   }
 
   /** Delay every element, including the first, by the given interval, which
    *  must be a finite, non-negative number; anything else throws `RangeError`. */
-  spaced(ms: number): Stream<A, S> {
+  spaced(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "spaced", name: "ms", value: ms });
     return this.rechunk(1).evalMap((a) => sleep(ms).map(() => a));
   }
@@ -2520,7 +2561,8 @@ export class Stream<A, S = never> {
    * fires. `ms` must be a finite, non-negative number; anything else throws
    * `RangeError`.
    */
-  timeout(ms: number): Stream<A, S | Throws<StreamTimeoutError>> {
+  timeout(input: DurationInput): Stream<A, S | Throws<StreamTimeoutError>> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "timeout", name: "ms", value: ms });
     const wrap = (s: Stream<A, unknown>): Stream<A, unknown> =>
       new Stream(
@@ -2538,7 +2580,8 @@ export class Stream<A, S = never> {
    *  Unlike {@link Stream.timeout}, successful intermediate pulls do not reset
    *  this deadline. `ms` must be a finite, non-negative number; anything else
    *  throws `RangeError`. */
-  deadline(ms: number): Stream<A, S | Throws<StreamDeadlineError>> {
+  deadline(input: DurationInput): Stream<A, S | Throws<StreamDeadlineError>> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "deadline", name: "ms", value: ms });
     const self = this;
     const wrap = (expiresAt: number, source: Stream<A, unknown>): Stream<A, unknown> =>
@@ -2558,11 +2601,6 @@ export class Stream<A, S = never> {
       clockNow.flatMap((now: number) => wrap(now + ms, self).step),
       self._finalizer,
     ) as Stream<A, S | Throws<StreamDeadlineError>>;
-  }
-
-  /** Alias emphasizing that this is a total-stream timeout. */
-  timeoutTotal(ms: number): Stream<A, S | Throws<StreamDeadlineError>> {
-    return this.deadline(ms);
   }
 
   /**
@@ -2608,7 +2646,8 @@ export class Stream<A, S = never> {
    * drives it deterministically. `ms` must be a finite, non-negative number;
    * anything else throws `RangeError`.
    */
-  interruptAfter(ms: number): Stream<A, S> {
+  interruptAfter(input: DurationInput): Stream<A, S> {
+    const ms = resolveMs(input);
     requireFiniteMs({ operator: "interruptAfter", name: "ms", value: ms });
     const self = this;
     const wrap = (deadline: number, s: Stream<A, unknown>): Stream<A, unknown> =>
@@ -2662,33 +2701,37 @@ export class Stream<A, S = never> {
   catch<B, S2>(
     handler: (error: ErrorsOf<S>) => Stream<B, S2>,
   ): Stream<A | B, Exclude<S, Throws<unknown>> | S2> {
-    const self = this;
-    let recoveryFinalizer: Eff<void, unknown> | null = null;
+    return perRun(() => {
+      const self = this;
+      let recoveryFinalizer: Eff<void, unknown> | null = null;
 
-    const releaseRecovery = (): Eff<void, unknown> =>
-      suspend(() => {
-        const finalizer = recoveryFinalizer;
-        recoveryFinalizer = null;
-        return finalizer ?? succeed(undefined);
-      });
+      const releaseRecovery = (): Eff<void, unknown> =>
+        suspend(() => {
+          const finalizer = recoveryFinalizer;
+          recoveryFinalizer = null;
+          return finalizer ?? succeed(undefined);
+        });
 
-    const wrap = (source: Stream<A, unknown>): Stream<A | B, unknown> =>
-      new Stream(
-        source.step
-          .map((step: Step<A>): Step<A | B> =>
-            step._tag === "Done" ? DONE : emit(step.chunk, wrap(step.next as Stream<A, unknown>)),
-          )
-          .catch((error) => {
-            const recovery = handler(error as ErrorsOf<S>);
-            recoveryFinalizer = recovery._finalizer;
-            return recovery.step;
-          }),
-      );
+      const wrap = (source: Stream<A, unknown>): Stream<A | B, unknown> =>
+        new Stream(
+          source.step
+            .map((step: Step<A>): Step<A | B> =>
+              step._tag === "Done" ? DONE : emit(step.chunk, wrap(step.next as Stream<A, unknown>)),
+            )
+            .catch((error) =>
+              releaseRecovery().flatMap(() => {
+                const recovery = independent(handler(error as ErrorsOf<S>));
+                recoveryFinalizer = recovery._finalizer;
+                return recovery.step;
+              }),
+            ),
+        );
 
-    return new Stream(
-      wrap(self).step,
-      combineFinalizers(self._finalizer, suspend(releaseRecovery)),
-    ) as Stream<A | B, Exclude<S, Throws<unknown>> | S2>;
+      return new Stream(
+        wrap(self).step,
+        combineFinalizers(self._finalizer, suspend(releaseRecovery)),
+      ) as Stream<A | B, Exclude<S, Throws<unknown>> | S2>;
+    });
   }
 
   catchTag<Tag extends string, B, S2>(
@@ -2719,33 +2762,37 @@ export class Stream<A, S = never> {
   catchAllCause<B, S2>(
     handler: (cause: Cause<ErrorsOf<S>>) => Stream<B, S2>,
   ): Stream<A | B, Exclude<S, Throws<unknown>> | S2> {
-    const self = this;
-    let recoveryFinalizer: Eff<void, unknown> | null = null;
+    return perRun(() => {
+      const self = this;
+      let recoveryFinalizer: Eff<void, unknown> | null = null;
 
-    const releaseRecovery = (): Eff<void, unknown> =>
-      suspend(() => {
-        const finalizer = recoveryFinalizer;
-        recoveryFinalizer = null;
-        return finalizer ?? succeed(undefined);
-      });
+      const releaseRecovery = (): Eff<void, unknown> =>
+        suspend(() => {
+          const finalizer = recoveryFinalizer;
+          recoveryFinalizer = null;
+          return finalizer ?? succeed(undefined);
+        });
 
-    const wrap = (source: Stream<A, unknown>): Stream<A | B, unknown> =>
-      new Stream(
-        source.step
-          .map((step: Step<A>): Step<A | B> =>
-            step._tag === "Done" ? DONE : emit(step.chunk, wrap(step.next as Stream<A, unknown>)),
-          )
-          .catchAllCause((cause: Cause) => {
-            const recovery = handler(cause as Cause<ErrorsOf<S>>);
-            recoveryFinalizer = recovery._finalizer;
-            return recovery.step;
-          }),
-      );
+      const wrap = (source: Stream<A, unknown>): Stream<A | B, unknown> =>
+        new Stream(
+          source.step
+            .map((step: Step<A>): Step<A | B> =>
+              step._tag === "Done" ? DONE : emit(step.chunk, wrap(step.next as Stream<A, unknown>)),
+            )
+            .catchAllCause((cause: Cause) =>
+              releaseRecovery().flatMap(() => {
+                const recovery = independent(handler(cause as Cause<ErrorsOf<S>>));
+                recoveryFinalizer = recovery._finalizer;
+                return recovery.step;
+              }),
+            ),
+        );
 
-    return new Stream(
-      wrap(self).step,
-      combineFinalizers(self._finalizer, suspend(releaseRecovery)),
-    ) as Stream<A | B, Exclude<S, Throws<unknown>> | S2>;
+      return new Stream(
+        wrap(self).step,
+        combineFinalizers(self._finalizer, suspend(releaseRecovery)),
+      ) as Stream<A | B, Exclude<S, Throws<unknown>> | S2>;
+    });
   }
 
   mapError<E2>(f: (error: ErrorsOf<S>) => E2): Stream<A, Exclude<S, Throws<unknown>> | Throws<E2>> {
@@ -2889,7 +2936,7 @@ export class Stream<A, S = never> {
    * Use {@link Stream.retryFrom} when failure must reacquire and restart the
    * whole source rather than retrying only its current pull.
    */
-  retry(policy: RetryPolicy | RetryConfig): Stream<A, S> {
+  retry(policy: Retry | RetryConfig): Stream<A, S> {
     const wrap = (s: Stream<A, S>): Stream<A, S> =>
       new Stream(
         withPullAttempts((attempt) => (effRetry as RetryWith)(attempt(s.step), policy)).map(
@@ -2928,16 +2975,36 @@ export class Stream<A, S = never> {
     return this._finalize(go(zero, this) as Eff<B, S>);
   }
 
+  // Only internal reducers may interleave with tap. User folds still see a
+  // complete transformed chunk before the first reducer callback runs.
+  private consumeFused<B>(zero: B, reduce: (acc: B, value: A) => B): Eff<B, S> {
+    const transform = compileFused(this._pending);
+    function go(acc: B, step: Eff<Step<A>, unknown>): Eff<B, unknown> {
+      return step.flatMap((s) => {
+        if (s._tag === "Done") return succeed(acc);
+        let next = acc;
+        for (let i = 0; i < s.chunk.length; i++) {
+          const value = transform(s.chunk.get(i));
+          if (value !== SKIP) next = reduce(next, value as A);
+        }
+        return go(next, s.next.step);
+      });
+    }
+    return this._finalize(go(zero, this._rawStep) as Eff<B, S>);
+  }
+
   toArray(): Eff<A[], S> {
+    const append = (acc: A[], value: A) => {
+      acc.push(value);
+      return acc;
+    };
     return suspend(() =>
-      this.fold<A[]>([], (acc, a) => {
-        acc.push(a);
-        return acc;
-      }),
+      this._pending.length ? this.consumeFused([], append) : this.fold([], append),
     );
   }
 
   drain(): Eff<void, S> {
+    if (this._pending.length) return this.consumeFused(undefined, () => undefined);
     function go(stream: Stream<unknown, unknown>): Eff<void, unknown> {
       return stream.step.flatMap((s: Step<unknown>) => {
         if (s._tag === "Done") return succeed(undefined);
@@ -2945,6 +3012,18 @@ export class Stream<A, S = never> {
       });
     }
     return this._finalize(go(this) as Eff<void, S>);
+  }
+
+  /** Run one effect per nonempty source chunk, waiting before pulling again. */
+  forEachChunk<S2>(f: (chunk: Chunk<A>) => Eff<void, S2>): Eff<void, S | S2> {
+    function go(stream: Stream<A, unknown>): Eff<void, unknown> {
+      return stream.step.flatMap((step: Step<A>) => {
+        if (step._tag === "Done") return succeed(undefined);
+        if (step.chunk.isEmpty) return go(step.next);
+        return f(step.chunk).flatMap(() => go(step.next));
+      });
+    }
+    return this._finalize(go(this) as Eff<void, S | S2>);
   }
 
   forEach<S2>(f: (a: A) => Eff<void, S2>): Eff<void, S | S2> {
@@ -2995,6 +3074,8 @@ export class Stream<A, S = never> {
   }
 
   last(): Eff<A | undefined, S> {
+    if (this._pending.length)
+      return this.consumeFused<A | undefined>(undefined, (_, value) => value);
     function go(lastSeen: A | undefined, stream: Stream<A, unknown>): Eff<A | undefined, unknown> {
       return stream.step.flatMap((s: Step<A>) => {
         if (s._tag === "Done") return succeed(lastSeen);
@@ -3005,6 +3086,7 @@ export class Stream<A, S = never> {
   }
 
   count(): Eff<number, S> {
+    if (this._pending.length) return this.consumeFused(0, (n) => n + 1);
     return this.fold(0, (n, _) => n + 1);
   }
 
@@ -3203,7 +3285,7 @@ function evalMapChunk<A, B, S>(chunk: Chunk<A>, f: (a: A) => Eff<B, S>): Eff<Chu
   const items = chunk.toArray() as unknown[];
   const loop = (from: number): Eff<Chunk<B>, S> => {
     for (let i = from; i < length; i++) {
-      const eff = f(items[i] as A) as unknown as Suspend;
+      const eff = f(items[i] as A);
       if (eff.op === Op.Succeed) {
         items[i] = eff.a;
         continue;
@@ -3227,7 +3309,7 @@ function runChunkForEach<A, S>(
   const items = chunk.toArray();
   const loop = (from: number): Eff<void, unknown> => {
     for (let i = from; i < length; i++) {
-      const eff = f(items[i]!) as unknown as Suspend;
+      const eff = f(items[i]!);
       if (eff.op === Op.Succeed) continue;
       return new Suspend(Op.FlatMap, eff, () => loop(i + 1)) as Eff<void, unknown>;
     }
@@ -3245,7 +3327,7 @@ function runChunkWhile<A, S>(
   const items = chunk.toArray();
   const loop = (from: number): Eff<void, unknown> => {
     for (let i = from; i < length; i++) {
-      const eff = f(items[i]!) as unknown as Suspend;
+      const eff = f(items[i]!);
       if (eff.op === Op.Succeed) {
         if (eff.a === false) return succeed(undefined);
         continue;

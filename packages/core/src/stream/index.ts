@@ -10,3 +10,4 @@ export type { CsvOptions, SchemaParser } from "./pipes.js";
 export { Sink } from "./sink.js";
 export * as Sinks from "./sink.js";
 export * as Pipes from "./pipes.js";
+export type { StreamDebugEvent, StreamDebugOptions } from "./debug.js";

@@ -1,9 +1,27 @@
 import { describe, expect, test } from "bun:test";
-import { RetryPolicy, eff, fork, scoped, sleep } from "@spilne/perfect-core";
-import { BinaryCodec, Resilient, SimulatedNetwork, Tcp, type Connection } from "../src";
+import {
+  Retry,
+  eff,
+  fork,
+  join,
+  scoped,
+  sleep,
+  fail,
+  succeed,
+  suspend,
+  Stream,
+} from "@spilne/perfect-core";
+import {
+  BinaryCodec,
+  ConnectionError,
+  Resilient,
+  SimulatedNetwork,
+  Tcp,
+  type Connection,
+} from "../src";
 
 const codec = BinaryCodec.json<number>();
-const quickRetry = RetryPolicy.exponential({ initial: 1 }).withMaxRetries(3);
+const quickRetry = Retry.exponential({ initial: 1 }).limit(3);
 
 describe("Resilient.connect", () => {
   test("opens a new connection after the server hangs up", async () => {
@@ -136,7 +154,7 @@ describe("Resilient.connect", () => {
             .flatMap(() => sleep(1_000)),
         );
         const resilient = yield* Resilient.connect(Tcp.connect(address, { codec }), {
-          retry: RetryPolicy.exponential({ initial: 5 }).withMaxRetries(20),
+          retry: Retry.exponential({ initial: 5 }).limit(20),
         });
         yield* resilient.send(41);
         const [reply] = yield* resilient.messages.take(1).toArray();
@@ -147,4 +165,45 @@ describe("Resilient.connect", () => {
       .run();
     expect(answer).toBe(42);
   });
+});
+
+test("concurrent sends wait on one reconnect", async () => {
+  let opens = 0;
+  const open = suspend(() => {
+    const first = ++opens === 1;
+    return sleep(5).map((): Connection<number> => ({
+      remote: "test",
+      messages: Stream.empty(),
+      close: succeed(undefined),
+      send: () =>
+        first
+          ? fail(new ConnectionError({ address: "test", message: "dropped" }))
+          : succeed(undefined),
+    }));
+  });
+  await Resilient.connect(open)
+    .use((c) =>
+      eff(function* () {
+        const first = yield* fork(c.send(1));
+        yield* c.send(2);
+        yield* join(first);
+      }),
+    )
+    .orDie()
+    .run();
+  expect(opens).toBe(2);
+});
+
+test("each execution owns its connection lifetime", async () => {
+  const open = succeed<Connection<number>>({
+    remote: "test",
+    messages: Stream.empty(),
+    send: () => succeed(undefined),
+    close: succeed(undefined),
+  });
+  const program = Resilient.connect(open)
+    .use((c) => c.send(1))
+    .orDie();
+  await program.run();
+  await program.run();
 });
