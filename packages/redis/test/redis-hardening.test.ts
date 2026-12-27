@@ -77,6 +77,10 @@ describe("Redis production hardening", () => {
         additions.push(args);
         return "8-0";
       },
+      async eval(_script, _keys, _stream, _group, id) {
+        acknowledgements.push([String(id)]);
+        return 1;
+      },
       async xack(_stream, _group, ...ids) {
         acknowledgements.push(ids);
         return ids.length;

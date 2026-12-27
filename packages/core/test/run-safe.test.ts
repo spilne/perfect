@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { succeed, fail, sync, runSafe, runExit, Exit, Cause } from "../src";
+import { succeed, fail, failCause, sync, runSafe, runExit, Exit, Cause } from "../src";
 
 describe("runExit", () => {
   test("success → Exit.Success", async () => {
@@ -31,14 +31,8 @@ describe("runExit", () => {
   });
 
   test("never throws — multiple failures composed", async () => {
-    const exit = await runExit(fail("a"));
-    expect(
-      Exit.match(
-        exit,
-        () => "impossible",
-        (cause) => Cause.squash(cause),
-      ),
-    ).toBe("a");
+    const cause = Cause.both(Cause.fail("a"), Cause.fail("b"));
+    expect(await runExit(failCause(cause))).toEqual(Exit.failure(cause));
   });
 });
 

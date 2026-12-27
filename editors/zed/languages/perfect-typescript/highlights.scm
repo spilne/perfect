@@ -14,7 +14,7 @@
 ; ── Effect constructors ─────────────────────────────────────────────
 ((call_expression
   function: (identifier) @support.function.effect
-  (#match? @support.function.effect "^(succeed|fail|die|sync|suspend|async|tryPromise|sleep|delay|fork|forkDaemon|join|interrupt|awaitFiber|uninterruptible|interruptible|yieldNow|race|raceFirst|raceEither|raceAll|timeout|timeoutFail|timeoutOption|all|provide|ensuring|onExit|acquireRelease|scoped|retry)$")))
+  (#match? @support.function.effect "^(succeed|fail|die|sync|suspend|async|tryPromise|sleep|delay|fork|forkDaemon|join|interrupt|awaitFiber|uninterruptible|interruptible|yieldNow|race|race|raceEither|allSettled|timeout|timeoutFail|timeoutOption|all|provide|ensuring|onExit|acquireRelease|scoped|retry)$")))
 
 ; ── Stream constructors ─────────────────────────────────────────────
 ((member_expression

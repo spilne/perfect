@@ -1,3 +1,4 @@
+import { StepScheduler } from "./step-scheduler";
 import { describe, test, expect } from "bun:test";
 import {
   type Eff,
@@ -27,6 +28,9 @@ import {
   provide,
   race,
   retry,
+  retryWith,
+  retryAllCause,
+  Schedule,
   run,
   runFiber,
   scoped,
@@ -40,29 +44,8 @@ import {
   withSpan,
   yieldNow,
 } from "../src";
-import { DEFAULT_BUDGET, type Scheduler } from "../src/scheduler";
+import { DEFAULT_BUDGET } from "../src/scheduler";
 import { runFiberUnchecked } from "./run-unchecked";
-
-// Runs queued loop slices one at a time so a test can act between them.
-class StepScheduler implements Scheduler {
-  private readonly queue: Array<() => void> = [];
-
-  schedule(task: () => void): void {
-    this.queue.push(task);
-  }
-
-  step(): void {
-    this.queue.shift()?.();
-  }
-
-  flush(): void {
-    while (this.queue.length > 0) this.queue.shift()!();
-  }
-
-  shutdown(): void {
-    this.queue.length = 0;
-  }
-}
 
 function gate(): { wait: Eff<void, never>; open: () => void } {
   let resume: ((value: Eff<void, never>) => void) | undefined;
@@ -321,25 +304,29 @@ describe("an interrupted fiber does not recover", () => {
     expect(fiber.interrupted).toBe(true);
   });
 
-  test("retry does not run an interrupted effect again", () => {
-    const scheduler = new StepScheduler();
+  test("retry preserves cleanup failures without rerunning an interrupted attempt", () => {
     let attempts = 0;
-    const fiber = runFiberUnchecked(
-      retry(
-        ensuring(
-          sync(() => void attempts++).flatMap(() => waitForever),
-          fail("close failed"),
-        ),
-        { times: 3 },
-      ),
-      scheduler,
+    const work = ensuring(
+      sync(() => void attempts++).flatMap(() => waitForever),
+      fail("close failed"),
     );
-    scheduler.flush();
-    fiber.interrupt();
-    scheduler.flush();
-
-    expect(attempts).toBe(1);
-    expect(fiber.result).toEqual(interrupted);
+    for (const program of [
+      retry(work, { times: 3 }),
+      retryWith(work, Schedule.recurs(3)),
+      retryAllCause(work, { times: 3, shouldRetry: () => true }),
+    ]) {
+      attempts = 0;
+      const scheduler = new StepScheduler();
+      const fiber = runFiberUnchecked(program, scheduler);
+      scheduler.flush();
+      fiber.interrupt();
+      scheduler.flush();
+      expect(attempts).toBe(1);
+      expect<unknown>(fiber.result).toEqual({
+        ok: false,
+        cause: Cause.then(Cause.interrupt(), Cause.fail("close failed")),
+      });
+    }
   });
 
   test("a typed failure stays in the cause when no handler was bypassed", () => {

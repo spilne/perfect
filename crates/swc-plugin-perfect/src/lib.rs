@@ -31,15 +31,28 @@ fn contains_dollar_deep<N: VisitWith<DollarFinder>>(node: &N) -> bool {
     finder.found
 }
 
-fn contains_return(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Return(_) => true,
-        Stmt::Block(b) => b.stmts.iter().any(contains_return),
-        Stmt::If(i) => {
-            contains_return(&i.cons) || i.alt.as_deref().map_or(false, contains_return)
-        }
-        _ => false,
+// Finds a `return` that would leave the eff block. Returns inside nested
+// functions and class members belong to those, so they are not visited.
+struct ReturnFinder {
+    found: bool,
+}
+
+impl Visit for ReturnFinder {
+    fn visit_return_stmt(&mut self, _: &ReturnStmt) {
+        self.found = true;
     }
+    fn visit_function(&mut self, _: &Function) {}
+    fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+    fn visit_class(&mut self, _: &Class) {}
+    fn visit_constructor(&mut self, _: &Constructor) {}
+    fn visit_getter_prop(&mut self, _: &GetterProp) {}
+    fn visit_setter_prop(&mut self, _: &SetterProp) {}
+}
+
+fn contains_return(stmt: &Stmt) -> bool {
+    let mut finder = ReturnFinder { found: false };
+    stmt.visit_with(&mut finder);
+    finder.found
 }
 
 pub struct PerfectTransformVisitor;
@@ -60,7 +73,7 @@ impl PerfectTransformVisitor {
 
     fn is_dollar_arrow_fn(&self, expr: &Expr) -> bool {
         if let Expr::Arrow(arrow) = expr {
-            if arrow.params.len() == 1 {
+            if arrow.params.len() == 1 && !arrow.is_async && !arrow.is_generator {
                 if let Pat::Ident(param) = &arrow.params[0] {
                     return &*param.id.sym == "$";
                 }
@@ -75,6 +88,12 @@ impl PerfectTransformVisitor {
             ArrowFunctionBody::Expr(e) => {
                 if let Some(inner) = self.extract_dollar_from_expr(e) {
                     return Some(inner);
+                }
+                if contains_dollar_deep(&**e) {
+                    panic!(
+                        "@spilne/perfect-swc-plugin: unsupported $ usage in an expression body — \
+                         only `($) => $(expr)` or an expression without $ compile"
+                    );
                 }
                 return Some(self.make_succeed((**e).clone(), e.span()));
             }
@@ -118,8 +137,50 @@ impl PerfectTransformVisitor {
             return Some(self.make_succeed(ret_expr, span));
         }
 
+        if matches!(stmt, Stmt::Return(_)) {
+            return Some(self.make_succeed_undefined(stmt_span));
+        }
+
         if let Some(expr) = self.try_desugar_if(stmt, stmts, index) {
             return Some(expr);
+        }
+
+        if contains_return(stmt) {
+            panic!(
+                "@spilne/perfect-swc-plugin: `return` inside a statement is not supported (it \
+                 would not leave the block) — only an if/else as the last statement may return"
+            );
+        }
+
+        // A named function or class has to stay visible to the statements
+        // after it, so bind it like any other declaration.
+        let named = match stmt {
+            Stmt::Decl(Decl::Fn(f)) => Some((
+                f.ident.clone(),
+                Expr::Fn(FnExpr {
+                    ident: Some(f.ident.clone()),
+                    function: f.function.clone(),
+                }),
+            )),
+            Stmt::Decl(Decl::Class(c)) => Some((
+                c.ident.clone(),
+                Expr::Class(ClassExpr {
+                    ident: Some(c.ident.clone()),
+                    class: c.class.clone(),
+                }),
+            )),
+            _ => None,
+        };
+        if let Some((name, value)) = named {
+            if !contains_dollar_deep(stmt) {
+                let rest = self.desugar_stmts(stmts, index + 1)?;
+                let sync_call = self.make_sync_expr(value, stmt_span);
+                let pat = Pat::Ident(BindingIdent {
+                    id: name,
+                    type_ann: None,
+                });
+                return Some(self.make_flat_map_pat(sync_call, pat, rest, stmt_span));
+            }
         }
 
         // Pure declaration (no $) — must NOT be sync-wrapped as a statement:
@@ -195,7 +256,14 @@ impl PerfectTransformVisitor {
             if let Callee::Expr(callee) = &call.callee {
                 if let Expr::Ident(ident) = callee.as_ref() {
                     if &*ident.sym == "$" && call.args.len() == 1 {
-                        return Some((*call.args[0].expr).clone());
+                        let inner = &call.args[0].expr;
+                        if contains_dollar_deep(&**inner) {
+                            panic!(
+                                "@spilne/perfect-swc-plugin: unsupported $ usage inside the \
+                                 argument of $(…) — bind first: `const x = $(e)`"
+                            );
+                        }
+                        return Some((**inner).clone());
                     }
                 }
             }
@@ -217,14 +285,16 @@ impl PerfectTransformVisitor {
             return None;
         };
 
-        if !self.block_contains_dollar(&if_stmt.cons) {
-            if let Some(alt) = &if_stmt.alt {
-                if !self.block_contains_dollar(alt) {
-                    return None;
-                }
-            } else {
-                return None;
-            }
+        let has_dollar = self.block_contains_dollar(&if_stmt.cons)
+            || if_stmt
+                .alt
+                .as_deref()
+                .map_or(false, |a| self.block_contains_dollar(a));
+        // A final if that returns has to be compiled to effects too, or the
+        // returned values would be lost inside sync(() => …).
+        let returns_last = index + 1 == all_stmts.len() && contains_return(stmt);
+        if !has_dollar && !returns_last {
+            return None;
         }
 
         if contains_dollar_deep(&*if_stmt.test) {

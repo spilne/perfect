@@ -207,10 +207,10 @@ async function startPostgres(): Promise<{ container: StartedTestContainer; ctx: 
 
 type TestFn<T> = (ctx: T) => void;
 
-export function withKafka(name: string, fn: TestFn<KafkaCtx>) {
+export function withKafka(name: string, fn: TestFn<KafkaCtx & { restart(): Promise<void> }>) {
   describeInfra(name, () => {
     let container: StartedTestContainer;
-    const ctx: KafkaCtx = { broker: "" };
+    const ctx = { broker: "", restart: () => container.restart({ timeout: 5 }) };
 
     beforeAll(async () => {
       const result = await startKafka();

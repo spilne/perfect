@@ -1,7 +1,10 @@
 # HTTP — OpenTelemetry
 
-`@spilne/perfect-http-otel` provides drop-in OpenTelemetry tracing for
-`@spilne/perfect-http`. Two integration points compose independently:
+When checkout slows down, a client span tells you how long the payment
+request took. Trace propagation lets you follow that request into the
+payment service. Install the middleware for timing, the transport for
+propagation, or both for an end-to-end trace. Review redaction before
+exporting URLs that can contain customer identifiers.
 
 | Piece | What it does |
 |---|---|
@@ -22,8 +25,45 @@ exported spans and outgoing trace headers. The excerpts below use shared
 in-memory fixtures from the [full tracing example](../packages/http-otel/examples/01-tracing.ts).
 
 ```bash
-bun add @spilne/perfect-http-otel @opentelemetry/api
+bun add @spilne/perfect-http @spilne/perfect-http-otel @opentelemetry/api
 ```
+
+For a quick check without a collector, run
+`bun packages/http-otel/examples/01-tracing.ts` from an installed checkout.
+It simulates a successful request and a 503. Both spans should end, and
+the second should record the error.
+
+## Redaction
+
+The default span name and URL attributes omit URL credentials and fragments.
+Only `includeQuery: true` adds queries to URL attributes. Errors use their tag
+in span status and exception messages so a failed request cannot copy its raw
+URL back into those fields. Paths, route tags and custom span names are still
+visible. Use `disable` for sensitive requests.
+
+The middleware currently does not record headers. `redactHeaders` is an
+explicit helper for custom instrumentation; passing the `redaction` option
+does not sanitize arbitrary attributes or error messages.
+
+<!-- @embed packages/http-otel/examples/01-tracing.ts#tracing-redaction -->
+
+```ts
+import { makeRedaction, redactHeaders } from "@spilne/perfect-http-otel";
+
+// Query stripping does not sanitize paths or error messages. For custom
+// header attributes, apply redactHeaders explicitly; the middleware itself
+// does not record headers.
+const r = makeRedaction({ extra: ["x-secret"] });
+const out = redactHeaders(
+  { Authorization: "Bearer xyz", "X-Secret": "shh", "Content-Type": "application/json" },
+  r,
+);
+console.log(out.Authorization); // → "<redacted>"
+console.log(out["X-Secret"]); // → "<redacted>"
+console.log(out["Content-Type"]); // → "application/json"
+```
+
+<!-- @end -->
 
 ## Spans on every request
 
@@ -44,7 +84,7 @@ const client = new DefaultHttpClient({
   middleware: [tracingMiddleware({ tracer })],
 });
 
-await client.get("/users/1", UserSchema, { tag: "user.lookup" }).orDie().run();
+await client.getJson("/users/1", { tag: "user.lookup" }).orDie().run();
 
 console.log(spans.length); // → 1
 console.log(spans[0]!.name); // → "GET https://api.example.com/users/1"
@@ -66,7 +106,7 @@ The request `tag` (when provided to `client.get`/`post`/etc.) becomes
 
 ```ts
 import { SpanStatusCode } from "@opentelemetry/api";
-import { DefaultHttpClient, HttpStatusError } from "@spilne/perfect-http";
+import { DefaultHttpClient } from "@spilne/perfect-http";
 import { tracingMiddleware } from "@spilne/perfect-http-otel";
 
 // On error, the span status flips to ERROR, http.response.status_code is
@@ -77,14 +117,7 @@ const failing = new DefaultHttpClient({
   middleware: [tracingMiddleware({ tracer: t2 })],
 });
 
-let caught: unknown;
-try {
-  await failing.get("/u", UserSchema).orDie().run();
-} catch (e) {
-  caught = e;
-}
-if (!(caught instanceof HttpStatusError)) throw new Error("Expected HttpStatusError");
-console.log(caught._tag); // → "HttpStatusError"
+await failing.getJson("/u").runExit();
 console.log(errSpans[0]!.status.code); // → SpanStatusCode.ERROR
 console.log(errSpans[0]!.attributes["http.response.status_code"]); // → 503
 console.log(errSpans[0]!.attributes["error.type"]); // → "HttpStatusError"
@@ -119,37 +152,6 @@ const client = new DefaultHttpClient({
 The injection uses `@opentelemetry/api`'s `propagation.inject` against the
 active context, so it respects whatever propagator your runtime registers
 (`W3CTraceContextPropagator` is conventional).
-
-## Redaction
-
-URL queries are stripped from `url.full` by default. This is not a general
-privacy guarantee: URL paths, fragments, error messages, and custom span names
-may still contain sensitive data. Use `disable` or a safe `spanName` where
-appropriate, and avoid placing secrets in URLs.
-
-The middleware currently does not record headers. `redactHeaders` is an
-explicit helper for custom instrumentation; passing the `redaction` option
-does not sanitize arbitrary attributes or error messages.
-
-<!-- @embed packages/http-otel/examples/01-tracing.ts#tracing-redaction -->
-
-```ts
-import { makeRedaction, redactHeaders } from "@spilne/perfect-http-otel";
-
-// Query stripping does not sanitize paths or error messages. For custom
-// header attributes, apply redactHeaders explicitly; the middleware itself
-// does not record headers.
-const r = makeRedaction({ extra: ["x-secret"] });
-const out = redactHeaders(
-  { Authorization: "Bearer xyz", "X-Secret": "shh", "Content-Type": "application/json" },
-  r,
-);
-console.log(out.Authorization); // → "<redacted>"
-console.log(out["X-Secret"]); // → "<redacted>"
-console.log(out["Content-Type"]); // → "application/json"
-```
-
-<!-- @end -->
 
 ## Options
 

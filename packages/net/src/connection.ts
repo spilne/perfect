@@ -35,7 +35,6 @@ export interface Connection<M> {
   readonly close: Eff<void, never>;
 }
 
-/** Options shared by everything that opens connections. */
 /** How a connection reads and writes messages. */
 export interface ConnectionOptions<M> {
   /** How messages become bytes and back. */
@@ -75,9 +74,7 @@ export function connectionOver<M>(
   const ended = () => {
     if (reader.pendingBytes > 0 && !reader.failure) {
       const truncated = new FrameTruncated(reader.pendingBytes);
-      inbox.fail(
-        new MessageError({ address: remote, message: truncated.message, cause: truncated }),
-      );
+      inbox.fail(broken(truncated.message, truncated));
     }
     inbox.end();
   };

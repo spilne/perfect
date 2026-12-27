@@ -1,3 +1,4 @@
+import type { DurationInput } from "@spilne/perfect-core";
 // ---------------------------------------------------------------------------
 // StreamTopology types — stateful stream processing with windows, joins, checkpointing
 // ---------------------------------------------------------------------------
@@ -10,7 +11,7 @@ import type {
   TopologyId,
   TopologyInstanceId,
 } from "@spilne/perfect-core/connect";
-import type { ExitT } from "@spilne/perfect-core";
+import type { Exit } from "@spilne/perfect-core";
 import type { StateBackend } from "./state-backend.js";
 import type { PartitionedStateBackend } from "@spilne/perfect-core/connect";
 
@@ -44,12 +45,18 @@ export interface WindowOptions extends StepOptions {
    * Records for windows that already closed are dropped (and counted in
    * `metrics().lateRecords`). Default: 0.
    */
-  allowedLatenessMs?: number;
+  allowedLatenessMs?: DurationInput;
 }
 
 export interface ProcessSpec<S, T, U> {
   init: () => S;
-  process: (state: S, value: T) => { state: S; emit?: U };
+  /** Expire idle keys on the next processed record in this partition. */
+  readonly ttlMs?: number;
+  process: (
+    state: S,
+    value: T,
+  ) => ({ state: S; delete?: never } | { delete: true; state?: never }) &
+    ({ emit?: U; emitMany?: never } | { emitMany: readonly U[]; emit?: never });
 }
 
 export interface JoinConfig {
@@ -91,6 +98,8 @@ export interface DeadLetter {
 }
 
 export interface TopologyConfig {
+  /** Epoch milliseconds for process TTL. Defaults to Date.now. */
+  stateClock?: (metadata?: Readonly<Record<string, unknown>>) => number;
   group: ConsumerGroup;
   /** Requires source, sink, and partition state to share one transaction domain. */
   deliveryGuarantee?: "at-least-once" | "exactly-once";
@@ -135,8 +144,6 @@ export interface TopologyConfig {
    * delivery the sink must share the transaction domain.
    */
   deadLetter?: Sinkable<DeadLetter, unknown>;
-  /** @deprecated Not called yet; it has no effect. */
-  onBackpressure?: (stats: BackpressureStats) => void;
   /**
    * Commit and ack up to this many records of a partition together: one
    * state commit (one round trip to Redis or Postgres) for the whole batch,
@@ -150,21 +157,10 @@ export interface TopologyConfig {
   ackMaxWaitMs?: number;
 }
 
-export interface BackpressureStats {
-  /** Current buffer fill level (0-1). */
-  fillRatio: number;
-  /** Number of items in the buffer. */
-  bufferedItems: number;
-  /** Max buffer capacity. */
-  maxBuffer: number;
-  /** Timestamp of the event. */
-  timestamp: number;
-}
-
 export interface TopologyHandle {
   shutdown(): Promise<void>;
   /** Wait for every branch and inspect typed failures, defects, or interruption. */
-  awaitExit(): Promise<readonly ExitT<unknown, void>[]>;
+  awaitExit(): Promise<readonly Exit<unknown, void>[]>;
   isRunning(): boolean;
   /** Get current topology metrics. */
   metrics(): TopologyMetrics;
@@ -178,8 +174,6 @@ export interface TopologyMetrics {
   itemsProcessed: number;
   /** itemsProcessed divided by the seconds since start (not a recent rate). */
   itemsPerSecond: number;
-  /** @deprecated Always empty for now. */
-  bufferStats: { operator: string; buffered: number; capacity: number }[];
   /** Number of keys in dedup set. */
   dedupeSize: number;
   /** Number of active windows. */
@@ -188,6 +182,9 @@ export interface TopologyMetrics {
   joinBufferSize: number;
   /** Records dropped because the windows they belong to had already closed. */
   lateRecords: number;
+  /** Oldest active window watermark across partitions, or null before any input. */
+  watermarkMs: number | null;
+  watermarkLagMs: number | null;
   /** Records sent to the dead-letter sink because a step failed on them. */
   deadLetters: number;
 }
@@ -219,7 +216,8 @@ export interface SourceNode<_T> {
 export interface MapNode<T> {
   type: "map";
   parent: TopologyNode;
-  fn: (value: unknown) => T;
+  timed?: boolean;
+  fn: (value: unknown, timestamp?: number) => T;
 }
 
 // Nodes are what a topology compiles to, with the element types erased: a
@@ -288,6 +286,8 @@ export interface DedupeNode<_T> {
 
 export interface JoinNode<_T> {
   type: "join";
+  /** Internal single subscription to both keyed inputs. */
+  routed?: TopologyNode;
   left: TopologyNode;
   right: TopologyNode;
   config: JoinConfig;
@@ -297,6 +297,7 @@ export interface SinkNode<_T> {
   type: "sink";
   parent: TopologyNode;
   sink: unknown; // Sinkable
+  routes?: readonly { when?: (value: unknown) => boolean; sink: Sinkable<unknown, unknown> }[];
 }
 
 export interface CompiledTopology {

@@ -1,3 +1,4 @@
+import { runExitUnchecked } from "../src/runtime";
 import { describe, test, expect } from "bun:test";
 import {
   provide,
@@ -7,6 +8,8 @@ import {
   Log,
   Logger,
   TestLogger,
+  defaultLogger,
+  Exit,
   levelEnabled,
   type Eff,
 } from "../src";
@@ -76,8 +79,6 @@ describe("Log annotations + timestamps", () => {
   });
 
   test("default logger context works without provide", async () => {
-    // just proves the seeded default doesn't blow up (writes to console)
-    await run(Log.debug("dropped by default info level"));
-    expect(true).toBe(true);
+    expect(await runExitUnchecked(Logger.get)).toEqual(Exit.succeed(defaultLogger));
   });
 });

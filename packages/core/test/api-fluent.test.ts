@@ -1,6 +1,6 @@
 // Audit-driven coverage for the fluent methods added in the API consistency
 // pass: .provide / .retry / .timeout / .scoped / .acquireRelease /
-// .raceFirst / .raceEither / .repeat / .retryWith.
+// .race / .raceEither / .repeat / .retryWith.
 
 import { describe, test, expect } from "bun:test";
 import {
@@ -9,11 +9,10 @@ import {
   sync,
   sleep,
   service,
-  fromPromise,
   RetryAttempt,
   RetryDecision,
   raceEither,
-  RetryPolicy,
+  Retry,
   run,
   runSync,
   type Eff,
@@ -42,7 +41,7 @@ describe("fluent API additions", () => {
       n < 3 ? (fail("transient") as Eff<never, Throws<string>>) : succeed("ok"),
     );
     calls = 0;
-    const result = await runUnchecked(flakyTyped.retry(RetryPolicy.recurs(5)));
+    const result = await runUnchecked(flakyTyped.retry(Retry.recurs(5)));
     expect(result).toBe("ok");
     expect(calls).toBe(3);
   });
@@ -92,10 +91,10 @@ describe("fluent API additions", () => {
     expect(events).toEqual(["body", "released"]);
   });
 
-  test(".raceFirst(other) — first to finish wins (success or failure)", async () => {
+  test(".race(other) — first to finish wins (success or failure)", async () => {
     const winner = sleep(10).flatMap(() => succeed("done"));
     const slow = sleep(50).flatMap(() => succeed("late"));
-    expect(await run(winner.raceFirst(slow))).toBe("done");
+    expect(await run(winner.race(slow))).toBe("done");
   });
 
   test(".raceEither(other) — wraps winner in tagged Either", async () => {
@@ -110,13 +109,5 @@ describe("fluent API additions", () => {
     const slow = sleep(50).flatMap(() => succeed("hi"));
     const result = await run(raceEither([fast, slow]));
     expect(result).toEqual({ _tag: "Left", left: 1 });
-  });
-
-  test("fromPromise alias works the same as tryPromise", async () => {
-    const p = fromPromise(
-      () => Promise.resolve(42),
-      (e) => `err: ${e}`,
-    );
-    expect(await runUnchecked(p)).toBe(42);
   });
 });

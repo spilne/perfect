@@ -23,6 +23,7 @@ import type {
 type Labels = Record<string, string>;
 
 export class OtelMetricsExporter {
+  private generation = 0;
   private readonly lastCounters = new Map<string, number>();
   // OpenTelemetry instruments, created once per metric name.
   private readonly counters = new Map<string, Counter>();
@@ -43,6 +44,11 @@ export class OtelMetricsExporter {
 
   /** Export counters and gauges. Safe to call repeatedly. */
   export(): MetricsSnapshot {
+    if (this.generation !== this.registry.generation) {
+      this.lastCounters.clear();
+      this.parsedKeys.clear();
+      this.generation = this.registry.generation;
+    }
     const snap = this.registry.snapshot();
 
     for (const [key, value] of Object.entries(snap.counters)) {

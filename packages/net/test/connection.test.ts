@@ -37,7 +37,7 @@ describe("connectionOver", () => {
       .either()
       .run();
     expect(seen).toEqual(["whole"]);
-    expect(result._tag === "Left" && result.left._tag).toBe("MessageError");
+    expect(result._tag === "Left" && result.left._tag).toBe("ConnectionError");
   });
 
   test("a connection that ends between messages ends cleanly", async () => {

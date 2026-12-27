@@ -11,8 +11,17 @@ export { createPostgresDb, execRaw } from "./lib/drizzle-db.js";
 export { ensureTable } from "./lib/schema-utils.js";
 export { PostgresError } from "./lib/postgres-error.js";
 
+// Transactions
+export { PgTransactor, type PgTx } from "./lib/pg-transactor.js";
+export { PgInbox } from "./lib/pg-inbox.js";
+
 // Queues
-export { PgQueue, type PgQueueConfig } from "./lib/pg-queue.js";
+export {
+  PgQueue,
+  type PgQueueConfig,
+  type PgQueueEnvelope,
+  type PgQueueMetadata,
+} from "./lib/pg-queue.js";
 export { createQueueTable, type QueueTable } from "./lib/pg-queue-schema.js";
 
 // Change streams (LISTEN/NOTIFY CDC)
@@ -40,3 +49,9 @@ export {
   type PgPartitionedStateBackendConfig,
 } from "./lib/pg-partitioned-state-backend.js";
 export { createTopologyStateTable, topologyState } from "./lib/pg-state-schema.js";
+export {
+  PgLeasePool,
+  LeaseLost,
+  type PgLease,
+  type PgLeasePoolConfig,
+} from "./lib/pg-lease-pool.js";

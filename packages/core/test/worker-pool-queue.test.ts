@@ -11,17 +11,23 @@ describe("WorkerPool queue", () => {
   test("fast tasks don't wait behind a slow one", async () => {
     const pool = await run(WorkerPool.make(2, { tasksPerWorker: 1 }));
     try {
-      const started = Date.now();
-      const finished: number[] = [];
-      const task = (ms: number) =>
-        pool.execute(busyFor, ms).map(() => finished.push(Date.now() - started));
-      // One slow task, then fast ones. With round-robin, every other fast
-      // task would land behind the slow one.
-      await run(all([task(300), task(5), task(5), task(5), task(5)]).orDie());
-      // A fast task stuck behind the slow one would finish after it (300 ms
-      // or more). Finishing earlier is the proof, however busy the machine.
-      const fast = finished.slice(0, 4);
-      expect(Math.max(...fast)).toBeLessThan(300);
+      const gate = new Int32Array(new SharedArrayBuffer(4));
+      const slow = pool.execute((flag: Int32Array) => Atomics.wait(flag, 0, 0, 2500), gate);
+      const fast = (n: number) => pool.execute((x: number) => x, n);
+      const work = all([
+        slow,
+        fast(1),
+        fast(2),
+        fast(3),
+        fast(4).map((n) => {
+          Atomics.store(gate, 0, 1);
+          Atomics.notify(gate, 0);
+          return n;
+        }),
+      ]);
+      const [status, ...values] = await run(work.orDie());
+      expect(status).not.toBe("timed-out");
+      expect(values).toEqual([1, 2, 3, 4]);
     } finally {
       await run(pool.shutdown());
     }

@@ -3,6 +3,15 @@ import { eff, succeed, sleep, fork, join, run, runSync, PubSub, SubscriptionRef 
 import { runUnchecked } from "./run-unchecked";
 
 describe("PubSub", () => {
+  test("a subscription executed after shutdown ends without registering a reader", () => {
+    const bus = runSync(PubSub.bounded<number>(1));
+    const subscribe = bus.subscribe;
+    runSync(bus.shutdown());
+    const stream = runSync(subscribe);
+    expect(runSync(bus.subscriberCount)).toBe(0);
+    expect(runSync(stream.toArray())).toEqual([]);
+  });
+
   test("reusable publish effects use subscribers present at execution", () => {
     const pubsub = runSync(PubSub.unbounded<number>());
     const publish = pubsub.publish(42);
@@ -93,7 +102,8 @@ describe("PubSub", () => {
   });
 
   test("validates capacity >= 1 for bounded", async () => {
-    expect(() => run(PubSub.bounded<number>(0))).toThrow(/capacity must be >= 1/);
+    for (const capacity of [0, -1, NaN, 1.5, Infinity])
+      expect(() => PubSub.bounded<number>(capacity)).toThrow(RangeError);
   });
 });
 

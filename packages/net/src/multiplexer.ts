@@ -25,6 +25,7 @@
 
 import {
   acquireRelease,
+  all,
   async,
   awaitFiber,
   fail,
@@ -83,7 +84,7 @@ export interface MultiplexerOptions<M> {
   readonly maxChannels?: number;
   /**
    * Channels the other side opened that nobody has taken from `incoming`
-   * yet. More are refused. Default: 128.
+   * yet. More are refused. Default: the same as `maxChannels`.
    */
   readonly maxPendingIncoming?: number;
 }
@@ -142,7 +143,7 @@ export const Multiplexer = {
     const { codec } = options;
     const window = options.window ?? 256;
     const maxChannels = options.maxChannels ?? 1024;
-    const maxPendingIncoming = options.maxPendingIncoming ?? 128;
+    const maxPendingIncoming = options.maxPendingIncoming ?? maxChannels;
     for (const [name, value] of Object.entries({ window, maxChannels, maxPendingIncoming })) {
       if (!Number.isInteger(value) || value < 1) {
         throw new RangeError(`${name} must be a positive integer, got ${value}`);
@@ -150,6 +151,11 @@ export const Multiplexer = {
     }
     const channels = new Map<number, Channel<M>>();
     const incoming = new Inbox<Connection<M>, NetError>();
+    // Answers to the other side's frames, sent by their own fiber. If the
+    // reader waited for room to send them, two busy sides could each stop
+    // reading until the other one reads.
+    const answers = new Inbox<Uint8Array, never>();
+    const maxAnswers = Math.max(1024, maxChannels * 4);
     let nextId = options.side === "client" ? 1 : 2;
     // The other side numbers its channels with the other parity, upwards.
     const peerParity = options.side === "client" ? 0 : 1;
@@ -168,7 +174,6 @@ export const Multiplexer = {
             return fail(broken(`channel ${channel.id} is closed`));
           }
           const sendNow = () => {
-            channel.credit -= 1;
             let payload: Uint8Array;
             try {
               payload = codec.encode(message);
@@ -177,6 +182,7 @@ export const Multiplexer = {
                 new MessageError({ address: remote, message: String(error), cause: error }),
               );
             }
+            channel.credit -= 1;
             return connection.send(frame(DATA, channel.id, payload));
           };
           if (channel.credit > 0) return sendNow();
@@ -205,8 +211,11 @@ export const Multiplexer = {
       const close: Eff<void, never> = suspend(() => {
         if (channel.closedHere) return succeed(undefined);
         channel.closedHere = true;
-        // Frames still on their way for it are dropped as for any unknown id.
+        // Frames still on their way for it are dropped as for any unknown id,
+        // so nothing else will end its messages.
         channels.delete(channel.id);
+        channel.inbox.end();
+        wakeSenders(channel);
         return connection.send(frame(CLOSE, channel.id)).catch(() => succeed(undefined));
       });
 
@@ -228,6 +237,13 @@ export const Multiplexer = {
       return connection.close;
     };
 
+    /** Send a frame without waiting; hang up on a peer that never reads its answers. */
+    const answer = (bytes: Uint8Array): Eff<void, never> => {
+      if (answers.size >= maxAnswers) return violation("too many unread answers");
+      answers.push(bytes);
+      return ignore;
+    };
+
     /** End one channel with an error, and tell the other side. */
     const failChannel = (channel: Channel<M>, error: MessageError): Eff<void, never> => {
       channel.inbox.fail(error);
@@ -235,7 +251,7 @@ export const Multiplexer = {
       channel.closedHere = true;
       channels.delete(channel.id);
       wakeSenders(channel);
-      return connection.send(frame(CLOSE, channel.id)).catch(() => ignore);
+      return answer(frame(CLOSE, channel.id));
     };
 
     const onFrame = (bytes: Uint8Array): Eff<void, never> => {
@@ -254,12 +270,12 @@ export const Multiplexer = {
         const peerWindow = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0);
         if (channels.size >= maxChannels || incoming.size >= maxPendingIncoming) {
           rejectedChannels += 1;
-          return connection.send(frame(CLOSE, id)).catch(() => ignore);
+          return answer(frame(CLOSE, id));
         }
         const channel = new Channel<M>({ id, credit: peerWindow });
         channels.set(id, channel);
         incoming.push(asConnection(channel));
-        return connection.send(creditFrame(id, window)).catch(() => ignore);
+        return answer(creditFrame(id, window));
       }
       if (kind !== DATA && kind !== CREDIT && kind !== CLOSE) {
         return violation(`unknown frame kind ${kind}`);
@@ -310,6 +326,7 @@ export const Multiplexer = {
       if (stopped) return;
       stopped = error;
       incoming.end();
+      answers.end();
       for (const channel of channels.values()) {
         channel.inbox.end();
         wakeSenders(channel);
@@ -330,6 +347,13 @@ export const Multiplexer = {
           ),
         ),
       );
+
+    // If sending fails the connection is broken, and the reader notices that.
+    const answerer: Eff<void, never> = Stream.unfoldChunkEffect(undefined, () =>
+      answers.take.map((batch) => (batch === undefined ? null : ([batch, undefined] as const))),
+    )
+      .forEach((bytes) => connection.send(bytes))
+      .catch(() => ignore);
 
     const open: Eff<Connection<M>, Throws<NetError>> = suspend(() => {
       if (stopped) return fail(stopped);
@@ -355,24 +379,24 @@ export const Multiplexer = {
       channels.set(channel.id, channel);
       return connection
         .send(frame(OPEN, channel.id, windowBytes))
-        .catch((error) => {
+        .map(() => asConnection(channel))
+        .onExit((exit) => {
+          if (exit._tag === "Success") return ignore;
+          // Failed, or the caller gave up: nobody has the channel to close it.
           channels.delete(channel.id);
-          return fail(error);
-        })
-        .map(() => asConnection(channel));
+          return stopped ? ignore : answer(frame(CLOSE, channel.id));
+        });
     });
 
     const incomingStream = Stream.unfoldChunkEffect(undefined, () =>
       incoming.take.map((batch) => (batch === undefined ? null : ([batch, undefined] as const))),
     );
 
-    return acquireRelease(
-      forkDaemon(reader).map((fiber) => ({ fiber })),
-      ({ fiber }) =>
-        sync(() => {
-          stop(broken("the multiplexer stopped"));
-          fiber.interrupt();
-        }).flatMap(() => awaitFiber(fiber)),
+    return acquireRelease(all([forkDaemon(reader), forkDaemon(answerer)]), (fibers) =>
+      sync(() => {
+        stop(broken("the multiplexer stopped"));
+        for (const fiber of fibers) fiber.interrupt();
+      }).flatMap(() => all(fibers.map((fiber) => awaitFiber(fiber))).map(() => undefined)),
     ).map(() => ({
       open,
       incoming: incomingStream,

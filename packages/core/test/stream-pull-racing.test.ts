@@ -3,7 +3,7 @@ import {
   Cause,
   Chunk,
   Clock,
-  RetryPolicy,
+  Retry,
   Stream,
   SyncScheduler,
   TestClock,
@@ -425,7 +425,7 @@ describe.each(Object.entries(scenarios))("%s", (_name, scenario) => {
     const timeoutMs = scenario.resume?.timeoutMs ?? tieFreeTimeout(ref);
     const probe = makeProbe();
     let retries = 0;
-    const policy = RetryPolicy.recurs(1_000).onRetry(() =>
+    const policy = Retry.recurs(1_000).onRetry(() =>
       sync(() => {
         retries++;
       }),

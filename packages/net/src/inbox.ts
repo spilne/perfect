@@ -33,7 +33,7 @@ export interface InboxOptions<E> {
 export class Inbox<T, E> {
   private items: T[] = [];
   private state: State<E> = { _tag: "Open" };
-  private waiting: ((batch: Eff<T[] | undefined, Throws<E>>) => void) | undefined;
+  private readonly waiting = new Set<(batch: Eff<T[] | undefined, Throws<E>>) => void>();
   private paused = false;
   private dropped = 0;
   private readonly highWaterMark: number;
@@ -94,9 +94,9 @@ export class Inbox<T, E> {
   readonly take: Eff<T[] | undefined, Throws<E>> = async<T[] | undefined, E>((resume) => {
     const ready = this.ready();
     if (ready) return resume(ready);
-    this.waiting = resume;
+    this.waiting.add(resume);
     return () => {
-      if (this.waiting === resume) this.waiting = undefined;
+      this.waiting.delete(resume);
     };
   });
 
@@ -116,11 +116,12 @@ export class Inbox<T, E> {
   }
 
   private wakeReader(): void {
-    const resume = this.waiting;
-    if (!resume) return;
-    const ready = this.ready();
-    if (!ready) return;
-    this.waiting = undefined;
-    resume(ready);
+    if (!this.waiting.size) return;
+    for (const resume of this.waiting) {
+      const ready = this.ready();
+      if (!ready) break;
+      this.waiting.delete(resume);
+      resume(ready);
+    }
   }
 }

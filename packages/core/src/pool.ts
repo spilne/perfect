@@ -110,19 +110,20 @@ class InProcessPool<R, S> implements Pool<R, S> {
   }
 
   shutdown(): Eff<void, S> {
-    return sync(() => {
-      if (this.closed) return [];
-      this.closed = true;
-      const closedToken = new PoolClosed();
-      for (const w of this.waiters.drain()) w.close(closedToken);
-      return this.idleList.drain();
-    }).flatMap((toRelease: R[]): Eff<void, S> => {
-      if (toRelease.length === 0) return sync(() => undefined);
-      return toRelease.reduce<Eff<void, S>>(
-        (acc, r) => acc.flatMap(() => this.opts.release(r)),
-        sync(() => undefined),
-      );
-    });
+    return uninterruptible(
+      suspend(() => {
+        if (this.closed) return succeed(undefined);
+        this.closed = true;
+        const closedToken = new PoolClosed();
+        for (const waiter of this.waiters.drain()) waiter.close(closedToken);
+        return this.idleList
+          .drain()
+          .reduce<Eff<void, S>>(
+            (rest, resource) => rest.ensuring(suspend(() => this.opts.release(resource))),
+            succeed(undefined),
+          );
+      }),
+    );
   }
 
   // ── internals ──────────────────────────────────────────────────────
@@ -162,7 +163,7 @@ class InProcessPool<R, S> implements Pool<R, S> {
         ),
       );
       return () => this.waiters.remove(node);
-    });
+    }, "Pool.acquire");
   }
 
   // Creates a resource in the lease's slot. A create that fails or is
@@ -261,7 +262,8 @@ class InProcessPool<R, S> implements Pool<R, S> {
 
 export const Pool = {
   make<R, S = never>(opts: PoolOptions<R, S>): Eff<Pool<R, S>, never> {
-    if (opts.size < 1) throw new Error("Pool.make: size must be >= 1");
+    if (!Number.isSafeInteger(opts.size) || opts.size < 1)
+      throw new Error("Pool.make: size must be >= 1");
     return sync(() => new InProcessPool<R, S>(opts) as Pool<R, S>);
   },
 } as const;

@@ -6,17 +6,17 @@
 // one skipped any file with "preload" anywhere in its path.
 
 import type { BunPlugin } from "bun";
-import { dirname } from "node:path";
+import { dirname, sep } from "node:path";
 import { rewriteEffBlocks } from "./rewrite.js";
 import { ensureCoreImports } from "./auto-import.js";
 
 // This package's own source folder. Its files mention the syntax in strings
 // and comments, and must never be rewritten.
-const OWN_FOLDER = dirname(import.meta.path);
+const OWN_FOLDER = dirname(import.meta.filename);
 
 /** True when a file might contain either comprehension syntax. */
 export function usesComprehensions(source: string): boolean {
-  return source.includes("<-") || /\beff\s*\(\s*\(\s*\$\s*\)/.test(source);
+  return source.includes("<-") || /\beff\s*(?:<|\(\s*\(\s*\$\s*\))/.test(source);
 }
 
 /** Rewrite comprehensions and add the core imports the result needs. */
@@ -29,7 +29,10 @@ export function createTransformPlugin(name = "perfect-transform"): BunPlugin {
     name,
     setup(build) {
       build.onLoad({ filter: /\.(c|m)?tsx?$/ }, async (args) => {
-        if (args.path.includes("/node_modules/") || args.path.startsWith(OWN_FOLDER)) {
+        if (
+          args.path.includes(sep + "node_modules" + sep) ||
+          args.path.startsWith(OWN_FOLDER + sep)
+        ) {
           return undefined;
         }
         const source = await Bun.file(args.path).text();

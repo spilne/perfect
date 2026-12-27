@@ -35,3 +35,8 @@ describe("ensureCoreImports", () => {
     expect(process(src)).toBe(src);
   });
 });
+
+test("a for-comprehension using local sync does not acquire a Perfect dependency", () => {
+  const out = process("const sync = () => [1]; const p = for { n <- sync() } yield n;");
+  expect(out).not.toContain("@spilne/perfect-core");
+});

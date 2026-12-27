@@ -31,7 +31,8 @@ export default defineConfig({
   },
 
   head: [
-    ["meta", { name: "theme-color", content: "#3c8772" }],
+    ["link", { rel: "icon", href: "/perfect/perfect.svg", type: "image/svg+xml" }],
+    ["meta", { name: "theme-color", content: "#076b5f" }],
     ["meta", { property: "og:type", content: "website" }],
     ["meta", { property: "og:title", content: "Perfect" }],
     [
@@ -44,32 +45,43 @@ export default defineConfig({
   ],
 
   themeConfig: {
+    logo: "/perfect.svg",
     nav: [
       { text: "Guide", link: "/01-getting-started" },
       { text: "Playground", link: "/playground" },
       { text: "Comparison", link: "/comparison" },
-      { text: "GitHub", link: REPO_URL },
+      { text: "Streams", link: "/09-streams" },
     ],
 
     sidebar: [
       {
-        text: "Guide",
+        text: "First steps",
         items: [
           { text: "Getting started", link: "/01-getting-started" },
           { text: "Effects", link: "/02-effects" },
           { text: "Syntax", link: "/03-syntax" },
           { text: "Services and Layers", link: "/04-services-and-layers" },
           { text: "Error handling", link: "/05-error-handling" },
+        ],
+      },
+      {
+        text: "Running effects",
+        items: [
           { text: "Concurrency", link: "/06-concurrency" },
           { text: "Resources and scopes", link: "/07-resources-and-scopes" },
           { text: "Retry and schedule", link: "/08-retry-and-schedule" },
           { text: "Streams", link: "/09-streams" },
           { text: "Testing", link: "/10-testing" },
           {
-            text: "Resilience + Coordination",
+            text: "Resilience and coordination",
             link: "/11-resilience-and-coordination",
           },
           { text: "Utilities", link: "/12-utilities" },
+        ],
+      },
+      {
+        text: "Building services",
+        items: [
           { text: "HTTP", link: "/13-http" },
           { text: "HTTP — OpenTelemetry", link: "/14-http-otel" },
           { text: "Observability", link: "/15-observability" },
@@ -113,6 +125,20 @@ export default defineConfig({
         }
         return defaultNormalize(url);
       };
+
+      // Keep shared setup one click away when a guide shows just part of an example.
+      md.core.ruler.after("block", "example-source", (state) => {
+        let file: string | undefined;
+        for (const token of state.tokens) {
+          if (token.type !== "html_block") continue;
+          const match = token.content.match(/^<!-- @embed (packages\/[\w-]+\/examples\/[\w-]+\.ts)#/);
+          if (match) file = match[1];
+          if (file && token.content.trim() === "<!-- @end -->") {
+            token.content = `<a class="example-source" href="${REPO_URL}/blob/${BRANCH}/${file}">View full example on GitHub ↗</a>\n`;
+            file = undefined;
+          }
+        }
+      });
 
       // `:::: syntax-tabs` (outer, 4 colons) — wraps paired snippets.
       // `::: syntax generator|chainable` (inner, 3 colons) — labels each branch.
