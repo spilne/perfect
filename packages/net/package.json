@@ -67,7 +67,7 @@
   },
   "peerDependencies": {
     "@bufbuild/protobuf": "^2.0.0",
-    "msgpackr": "^2.1.4",
+    "msgpackr": "^2.1.0",
     "multicast-dns": "^7.2.0"
   },
   "peerDependenciesMeta": {
