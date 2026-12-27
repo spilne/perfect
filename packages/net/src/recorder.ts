@@ -66,6 +66,9 @@ export const Recorder = {
       return {
         connection: {
           remote: connection.remote,
+          get peer() {
+            return connection.peer;
+          },
           // Written down before sending: the reply can arrive while the send
           // is still waiting for the socket to drain.
           send: (message) =>
