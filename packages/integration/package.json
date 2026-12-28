@@ -21,7 +21,7 @@
     "postgres": "^4.3.0"
   },
   "devDependencies": {
-    "@platformatic/kafka": "^2.23.0",
+    "@platformatic/kafka": "^2.24.0",
     "@testcontainers/kafka": "^12.2.3",
     "@types/debug": "^4.1.12",
     "kafkajs": "^2.2.4",

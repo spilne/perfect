@@ -45,7 +45,7 @@
     "@spilne/perfect-kafka": "^0.13.0"
   },
   "devDependencies": {
-    "@platformatic/kafka": "^2.23.0"
+    "@platformatic/kafka": "^2.24.0"
   },
   "peerDependencies": {
     "@platformatic/kafka": "^2.14.0"
