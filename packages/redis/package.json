@@ -47,7 +47,7 @@
     "@spilne/perfect-core": "^0.13.0"
   },
   "devDependencies": {
-    "ioredis": "^5.7.0",
+    "ioredis": "^6.2.0",
     "testcontainers": "^12.2.0"
   }
 }
