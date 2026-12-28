@@ -1,3 +1,33 @@
+## 0.13.0 (2026-12-28)
+
+### 🚀 Features
+
+- **ledger:** Merkle log, canonical encoding and signed checkpoints ([4f05a71](https://github.com/spilne/perfect/commit/4f05a71))
+- **net:** Ed25519 identities, authenticated connections, richer simulator faults ([8bc5b7f](https://github.com/spilne/perfect/commit/8bc5b7f))
+
+### 🩹 Fixes
+
+- **net:** harden framing, multiplexer, gossip and resource cleanup ([71ec820](https://github.com/spilne/perfect/commit/71ec820))
+
+### 📦 Dependencies
+
+- bump postgres from 3.4.9 to 4.3.0 ([20c1328](https://github.com/spilne/perfect/commit/20c1328))
+- bump swc_core from 82.0.0 to 87.0.1 in /crates/swc-plugin-perfect in the swc group across 1 directory ([f4ec5f1](https://github.com/spilne/perfect/commit/f4ec5f1))
+- bump serde from 1.0.229 to 1.0.230 in /crates/swc-plugin-perfect ([41cc6ab](https://github.com/spilne/perfect/commit/41cc6ab))
+- bump the dev-minor-patch group across 1 directory with 18 updates ([b22c4af](https://github.com/spilne/perfect/commit/b22c4af))
+- bump nx and @nx/js from 23.2.1 to 24.0.4 ([ff46e5d](https://github.com/spilne/perfect/commit/ff46e5d))
+
+### Upgrade steps
+
+- **Multiplexer:** upgrade both ends of every multiplexed connection to 0.13.0 together. This includes peers that use `ShardedEntities`. The wire format changed, and 0.12 and 0.13 can't talk to each other: a new client waits forever on an old server, and an old client gets no reply from a new server. Rolling upgrades don't work here, whichever side goes first.
+- Gossip itself is not affected. Members on 0.12 and 0.13 can share a cluster.
+- `@spilne/perfect-postgres` now uses version 4 of the `postgres` driver. If you also depend on `postgres` directly, move to version 4.
+
+### Behavior changes
+
+- `Multiplexer`: at most 1024 channels may be open on a connection. Past that, `open` fails with `ChannelLimitExceeded`, and channels the other side opens are refused. Set `maxChannels` to change it.
+- `Multiplexer`: a malformed frame from the other side, such as a credit frame that is cut short, now stops the multiplexer and closes the connection.
+
 ## 0.12.0 (2026-12-23)
 
 ### 🩹 Fixes

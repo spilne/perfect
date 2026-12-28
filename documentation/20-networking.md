@@ -305,9 +305,9 @@ channel id, an unknown frame kind, a short frame) stops the whole
 multiplexer with a `MessageError` and the connection is closed. Closed
 channels leave the tables at once; late frames for them are ignored.
 `mux.stats` shows the open and pending channels and how many were
-refused. The wire format changed (OPEN carries the window, and the
-accepting side answers with a CREDIT frame), so both ends must run the same
-version.
+refused. The wire format changed in 0.13.0 (OPEN carries the window, and the
+accepting side answers with a CREDIT frame). Versions before and after it
+can't talk to each other, so upgrade both ends together.
 
 ## Reconnecting
 
